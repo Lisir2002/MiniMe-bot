@@ -245,7 +245,7 @@ class CloudSessionApi(context: Context) {
         val request = authorizedRequest(
             path = "/api/v1/sessions/$sessionId/stream?afterSeq=$afterSeq",
             accept = "text/event-stream",
-        )
+        ).build()
         val call = client.newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()

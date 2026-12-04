@@ -57,10 +57,12 @@ import com.mini.bot.feature.settings.domain.model.AIProviderConfig
 import com.mini.bot.feature.settings.domain.model.ProviderType
 import com.mini.bot.feature.settings.presentation.component.settingsPageBackground
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.ArrowLeft
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val RECONNECT_DELAY_MS = 3_000L
+private const val SESSION_TITLE = "云端会话"
 
 /**
  * 单个云容器里的会话页。
