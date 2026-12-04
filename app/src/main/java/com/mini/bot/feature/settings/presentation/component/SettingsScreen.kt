@@ -1545,12 +1545,7 @@ fun SettingsScreen(
                     }
                 )
                 SettingsSection.CloudDeploy -> CloudDeployScreen(
-                    onNavigateBack = { section = SettingsSection.Container },
-                    onOpenCloudSession = { section = SettingsSection.CloudWorkspace }
-                )
-                SettingsSection.CloudWorkspace -> com.mini.bot.feature.cloud.presentation.CloudWorkspaceScreen(
-                    providers = providers,
-                    onNavigateBack = { section = SettingsSection.Menu }
+                    onNavigateBack = { section = SettingsSection.Container }
                 )
                 SettingsSection.ContainerDownloads -> ContainerImageDownloadSection(
                     catalog = imageCatalog,
@@ -2413,12 +2408,6 @@ internal fun SettingsMenu(
                 icon = FeatherIcons.HardDrive,
                 title = stringResource(SettingsSection.Container.titleRes),
                 onClick = { onOpen(SettingsSection.Container) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Cloud,
-                title = stringResource(SettingsSection.CloudWorkspace.titleRes),
-                onClick = { onOpen(SettingsSection.CloudWorkspace) }
             )
             SettingsDivider()
             SettingsRow(

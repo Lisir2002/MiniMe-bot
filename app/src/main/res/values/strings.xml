@@ -2487,4 +2487,5 @@
     <string name="cloud_new_session_pick_container">选择云端容器</string>
     <string name="cloud_new_session_no_container">还没有可用的云端容器，先去「部署云端容器」创建一个。</string>
     <string name="cloud_new_session_cancel">取消</string>
+    <string name="cloud_session_unsupported">云端会话暂不支持这个入口，先用对话让云端执行</string>
 </resources>

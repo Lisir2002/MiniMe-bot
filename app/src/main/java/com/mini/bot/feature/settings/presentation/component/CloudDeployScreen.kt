@@ -97,7 +97,6 @@ private enum class CloudDeployStep {
 @Composable
 internal fun CloudDeployScreen(
     onNavigateBack: () -> Unit,
-    onOpenCloudSession: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val applicationContext = context.applicationContext
@@ -233,7 +232,6 @@ internal fun CloudDeployScreen(
                     endpoint = endpoint,
                     container = createdContainer,
                     onBackToContainer = onNavigateBack,
-                    onOpenCloudSession = onOpenCloudSession
                 )
             }
         }
@@ -1047,7 +1045,6 @@ private fun DoneStep(
     endpoint: CloudControlPlaneEndpoint?,
     container: CloudContainerSummary?,
     onBackToContainer: () -> Unit,
-    onOpenCloudSession: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1089,14 +1086,6 @@ private fun DoneStep(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.semanticColors.subtleText
         )
-        Button(
-            onClick = onOpenCloudSession,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = Spacing.md)
-        ) {
-            Text(stringResource(R.string.cloud_workspace_open_session))
-        }
         TextButton(
             onClick = onBackToContainer,
             modifier = Modifier.fillMaxWidth()

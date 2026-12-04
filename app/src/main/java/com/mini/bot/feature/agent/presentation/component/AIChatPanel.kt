@@ -957,8 +957,9 @@ fun AIChatPanel(
     }
     val activeModel = activeProvider?.effectiveModel.orEmpty()
     val activeModelMetadata = activeProvider?.let { modelMetadata[modelMetadataKey(it.id, activeModel)] }
-    val canUploadFiles = projectRoot.isNotBlank() && activeModelMetadata?.supportsTools == true
-    val canUploadImages = projectRoot.isNotBlank()
+    // 云端会话暂时只支持文本对话，附件上传先关掉，避免选了文件却没有接收方。
+    val canUploadFiles = activeCloudSession == null && projectRoot.isNotBlank() && activeModelMetadata?.supportsTools == true
+    val canUploadImages = activeCloudSession == null && projectRoot.isNotBlank()
     val reasoningEffort by viewModel.currentSessionReasoningEffort.collectAsStateWithLifecycle()
     val fastMode by viewModel.currentSessionFastMode.collectAsStateWithLifecycle()
 
@@ -1618,8 +1619,28 @@ fun AIChatPanel(
                 onNewChat = {
                     if (viewModel.isCloudConfigured()) showNewSessionSource = true else viewModel.newSession()
                 },
-                onNavigateToTerminal = onNavigateToTerminal,
-                onNavigateToGit = onNavigateToGit,
+                onNavigateToTerminal = {
+                    if (activeCloudSession != null) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.cloud_session_unsupported),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        onNavigateToTerminal()
+                    }
+                },
+                onNavigateToGit = {
+                    if (activeCloudSession != null) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.cloud_session_unsupported),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        onNavigateToGit()
+                    }
+                },
                 onEnterTouchLock = onEnterTouchLock,
                 currentMode = currentMode,
                 onToggleMode = { viewModel.setSessionMode(it) },

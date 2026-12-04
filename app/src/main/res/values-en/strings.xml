@@ -2487,4 +2487,5 @@
     <string name="cloud_new_session_pick_container">Pick a cloud container</string>
     <string name="cloud_new_session_no_container">No cloud container yet. Create one in "Deploy cloud container" first.</string>
     <string name="cloud_new_session_cancel">Cancel</string>
+    <string name="cloud_session_unsupported">Not available for cloud sessions yet. Ask in chat instead.</string>
 </resources>
