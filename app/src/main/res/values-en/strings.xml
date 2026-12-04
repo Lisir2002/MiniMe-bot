@@ -2481,7 +2481,7 @@
     <string name="cloud_drawer_group">Cloud</string>
     <string name="cloud_new_session_title">New session</string>
     <string name="cloud_new_session_local">Local container</string>
-    <string name="cloud_new_session_local_desc">Runs in this device's workspace; data and sessions stay on device</string>
+    <string name="cloud_new_session_local_desc">Runs in the local workspace; data and sessions stay on this device</string>
     <string name="cloud_new_session_cloud">Cloud container</string>
     <string name="cloud_new_session_cloud_desc">Runs on a cloud machine; data and sessions live in the cloud</string>
     <string name="cloud_new_session_pick_container">Pick a cloud container</string>
