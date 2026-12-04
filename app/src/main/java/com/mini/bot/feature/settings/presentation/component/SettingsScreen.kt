@@ -200,7 +200,6 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     PluginPage(R.string.settings_plugin_page_title),
     Container(R.string.settings_container),
     CloudDeploy(R.string.cloud_deploy_title),
-    CloudWorkspace(R.string.cloud_workspace_title),
     ContainerDownloads(R.string.container_download_image),
     Proxy(R.string.proxy_title),
     Log(R.string.settings_log),
