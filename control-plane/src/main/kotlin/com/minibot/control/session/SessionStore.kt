@@ -10,6 +10,9 @@ interface SessionStore {
         modelBindingId: String? = null,
     ): SessionRecord
 
+    /** 改写会话绑定的模型；null 表示解除绑定。 */
+    fun updateModelBinding(sessionId: String, modelBindingId: String?)
+
     fun listSessions(): List<SessionRecord>
 
     fun findSession(sessionId: String): SessionRecord?

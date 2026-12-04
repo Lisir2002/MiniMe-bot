@@ -38,6 +38,11 @@ data class TurnCreatedResponse(
 )
 
 @Serializable
+data class SetSessionModelBindingRequest(
+    val modelBindingId: String? = null,
+)
+
+@Serializable
 data class EventEnvelope(
     val id: String,
     val sessionId: String,
@@ -94,6 +99,17 @@ fun Route.sessionRoutes(
                         status = creation.turn.status.name,
                     ),
                 )
+            } catch (error: SessionException) {
+                call.respondSessionError(error)
+            }
+        }
+
+        post("/{id}/model-binding") {
+            if (!call.requireSessionDevice(pairingService)) return@post
+            val sessionId = call.sessionId() ?: return@post
+            val request = call.receive<SetSessionModelBindingRequest>()
+            try {
+                call.respond(sessions.setModelBinding(sessionId, request.modelBindingId))
             } catch (error: SessionException) {
                 call.respondSessionError(error)
             }

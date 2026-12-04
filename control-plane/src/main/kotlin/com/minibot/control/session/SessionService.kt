@@ -27,6 +27,9 @@ interface SessionOperations {
     fun listSessions(): List<SessionRecord>
     fun snapshot(sessionId: String): SessionSnapshot
     fun createTurn(sessionId: String, request: CreateTurnRequest): TurnCreation
+    /** 切换会话使用的模型绑定；下一轮生效，不中断进行中的轮次。 */
+    fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord
+
     fun cancelTurn(sessionId: String, turnId: String): TurnRecord
     fun events(sessionId: String, afterSeq: Long, limit: Int): List<StoredEvent>
 }
@@ -69,6 +72,22 @@ class SessionService(
             }
         }
         return store.createSession(profileId, workspaceId, title, modelBindingId)
+    }
+
+    override fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord {
+        val session = findSession(sessionId)
+        val binding = modelBindingId?.trim()?.takeIf { it.isNotBlank() }
+        if (binding != null && models != null) {
+            try {
+                models.resolve(binding, session.profileId)
+            } catch (error: ModelException) {
+                throw SessionException(
+                    SessionError(code = error.code, message = error.message ?: "Model binding is unavailable", status = error.status),
+                )
+            }
+        }
+        store.updateModelBinding(sessionId, binding)
+        return findSession(sessionId)
     }
 
     override fun listSessions(): List<SessionRecord> = store.listSessions()

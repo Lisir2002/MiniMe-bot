@@ -60,6 +60,20 @@ class SessionServiceTest {
     }
 
     @Test
+    fun `set model binding updates the session without touching history`() {
+        val session = service.createSession(CreateSessionRequest(profileId, "Test"))
+        service.createTurn(session.id, CreateTurnRequest("client-1", "你好"))
+
+        val updated = service.setModelBinding(session.id, "11111111-1111-1111-1111-111111111111")
+
+        assertEquals("11111111-1111-1111-1111-111111111111", updated.modelBindingId)
+        assertEquals(1, store.latestMessages(session.id, 100).size)
+
+        val cleared = service.setModelBinding(session.id, null)
+        assertEquals(null, cleared.modelBindingId)
+    }
+
+    @Test
     fun `cancel queued turn writes interrupted event`() {
         val session = service.createSession(CreateSessionRequest(profileId, "Test"))
         val creation = service.createTurn(session.id, CreateTurnRequest("client-1", "你好"))

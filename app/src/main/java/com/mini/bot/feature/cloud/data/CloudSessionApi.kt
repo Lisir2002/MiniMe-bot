@@ -51,7 +51,18 @@ data class CloudSessionSummary(
     val lastSeq: Long = 0,
     val createdAt: String = "",
     val updatedAt: String = "",
-)
+    /** 会话当前绑定的模型；列表接口不返回时为 null，进入会话后由本地记录补齐。 */
+    val model: String? = null,
+) {
+    /** 列表分组与本地会话复用同一套行组件，需要这一层转成 [ChatSession]。 */
+    fun toChatSession(updatedAtMillis: Long): com.mini.bot.feature.agent.domain.model.ChatSession =
+        com.mini.bot.feature.agent.domain.model.ChatSession(
+            id = id,
+            title = title.ifBlank { "云端会话" },
+            createdAt = updatedAtMillis,
+            updatedAt = updatedAtMillis,
+        )
+}
 
 @Serializable
 data class CloudSnapshot(
@@ -119,6 +130,11 @@ private data class CloudCreateDefinitionBody(
     val model: String,
     val displayName: String,
     val contextWindow: Int = 32_768,
+)
+
+@Serializable
+private data class CloudSetModelBindingBody(
+    val modelBindingId: String,
 )
 
 @Serializable
@@ -231,6 +247,19 @@ class CloudSessionApi(context: Context) {
         getJson("/api/v1/sessions/$sessionId/events?afterSeq=$afterSeq").let { body ->
             json.decodeFromString(ListSerializer(CloudEvent.serializer()), body)
         }
+
+    suspend fun cancelTurn(sessionId: String, turnId: String) {
+        postJson("/api/v1/sessions/$sessionId/turns/$turnId/cancel", "{}")
+    }
+
+    /** 切换会话使用的模型绑定；服务端下一轮生效，不动已有消息。 */
+    suspend fun setModelBinding(sessionId: String, modelBindingId: String) {
+        val body = json.encodeToString(
+            CloudSetModelBindingBody.serializer(),
+            CloudSetModelBindingBody(modelBindingId),
+        )
+        postJson("/api/v1/sessions/$sessionId/model-binding", body)
+    }
 
     suspend fun decideApproval(turnId: String, approvalId: String, approve: Boolean) {
         val body = json.encodeToString(

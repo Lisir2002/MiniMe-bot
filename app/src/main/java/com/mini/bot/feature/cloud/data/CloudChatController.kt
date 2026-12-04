@@ -1,0 +1,237 @@
+package com.mini.bot.feature.cloud.data
+
+import android.content.Context
+import com.mini.bot.feature.agent.domain.model.MessageRole
+import com.mini.bot.feature.agent.presentation.AgentUIMessage
+import com.mini.bot.feature.agent.presentation.MessageOrigin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** 云端待审批：一条高风险工具调用正卡在服务端等用户决定。 */
+data class CloudPendingApproval(
+    val turnId: String,
+    val approvalId: String,
+    val command: String,
+    val risk: String,
+)
+
+data class CloudChatState(
+    val session: CloudSessionSummary? = null,
+    val messages: List<AgentUIMessage> = emptyList(),
+    val loading: Boolean = false,
+    val connected: Boolean = false,
+    val running: Boolean = false,
+    val pendingApproval: CloudPendingApproval? = null,
+    val error: String? = null,
+)
+
+/**
+ * 云端会话的数据源：把控制面的 Turn/事件流映射成本地聊天页直接可渲染的 [AgentUIMessage]。
+ *
+ * 会话正文只存在服务端，这里不落库；[open] 时用快照式读法（事件全量回放）重建内容，
+ * 之后靠 SSE 增量，断线按 lastSeq 续读。消息的角色、工具参数与服务端事件一一对应，
+ * 因此本地那套气泡与工具卡片可以原样复用。
+ */
+class CloudChatController(
+    context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val api = CloudSessionApi(context)
+    private val reducer = CloudChatReducer()
+
+    private val _state = MutableStateFlow(CloudChatState())
+    val state: StateFlow<CloudChatState> = _state.asStateFlow()
+
+    private var items: List<CloudChatItem> = emptyList()
+    private var lastSeq = 0L
+    private var runningTurnId: String? = null
+    private var streamJob: Job? = null
+
+    val isConfigured: Boolean
+        get() = api.isConfigured
+
+    fun open(session: CloudSessionSummary) {
+        if (_state.value.session?.id == session.id) return
+        streamJob?.cancel()
+        items = emptyList()
+        lastSeq = 0
+        runningTurnId = null
+        _state.value = CloudChatState(session = session, loading = true)
+        streamJob = scope.launch {
+            // 先补齐历史事件：重开页面时能直接看到之前的对话、工具过程与审批结果。
+            runCatching { api.events(session.id, 0) }
+                .onSuccess { history ->
+                    history.forEach { applyEvent(it) }
+                    _state.value = _state.value.copy(loading = false)
+                }
+                .onFailure {
+                    _state.value = _state.value.copy(loading = false, error = it.describe())
+                }
+            while (true) {
+                try {
+                    api.stream(session.id, lastSeq).collect { event -> applyEvent(event) }
+                } catch (error: Exception) {
+                    _state.value = _state.value.copy(connected = false)
+                }
+                delay(RECONNECT_DELAY_MS)
+            }
+        }
+    }
+
+    fun close() {
+        streamJob?.cancel()
+        streamJob = null
+        items = emptyList()
+        lastSeq = 0
+        runningTurnId = null
+        _state.value = CloudChatState()
+    }
+
+    fun reload() {
+        val session = _state.value.session ?: return
+        _state.value = _state.value.copy(session = null)
+        open(session)
+    }
+
+    fun send(text: String) {
+        val session = _state.value.session ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || _state.value.running) return
+        _state.value = _state.value.copy(error = null)
+        scope.launch {
+            runCatching { api.createTurn(session.id, trimmed) }
+                .onSuccess { created ->
+                    runningTurnId = created.turnId
+                    _state.value = _state.value.copy(running = true)
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+        }
+    }
+
+    fun stop() {
+        val session = _state.value.session ?: return
+        val turnId = runningTurnId ?: return
+        scope.launch {
+            runCatching { api.cancelTurn(session.id, turnId) }
+                .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+        }
+    }
+
+    fun decideApproval(approve: Boolean) {
+        val pending = _state.value.pendingApproval ?: return
+        scope.launch {
+            runCatching { api.decideApproval(pending.turnId, pending.approvalId, approve) }
+                .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+            _state.value = _state.value.copy(pendingApproval = null)
+        }
+    }
+
+    /** 切换会话所用模型：把本地提供商同步成云端绑定，再改写会话绑定。 */
+    fun switchModel(
+        provider: com.mini.bot.feature.settings.domain.model.AIProviderConfig,
+        onResult: (String?) -> Unit = {},
+    ) {
+        val session = _state.value.session ?: return
+        scope.launch {
+            val binding = runCatching { api.syncModel(provider, session.profileId) }
+                .getOrElse {
+                    onResult(it.describe())
+                    return@launch
+                }
+            runCatching { api.setModelBinding(session.id, binding.id) }
+                .onSuccess {
+                    _state.value = _state.value.copy(
+                        session = session.copy(
+                            model = provider.selectedModel.ifBlank { provider.defaultModel },
+                        ),
+                    )
+                    onResult(null)
+                }
+                .onFailure { onResult(it.describe()) }
+        }
+    }
+
+    private fun applyEvent(event: CloudEvent) {
+        if (event.seq in 1..lastSeq) return
+        if (event.seq > lastSeq) lastSeq = event.seq
+        items = reducer.apply(items, event)
+        val pending = items.lastOrNull {
+            it.kind == CloudChatItem.Kind.Approval && it.status == "PENDING"
+        }
+        val running = when (event.type) {
+            "turn.created", "turn.started", "turn.waiting_approval", "approval.requested", "tool.started" -> true
+            "turn.completed", "turn.failed", "turn.interrupted" -> false
+            else -> _state.value.running
+        }
+        if (event.type == "turn.completed" || event.type == "turn.failed" || event.type == "turn.interrupted") {
+            runningTurnId = null
+        }
+        if (event.type == "approval.requested") {
+            runningTurnId = event.turnId ?: runningTurnId
+        }
+        _state.value = _state.value.copy(
+            messages = items.toUiMessages(),
+            running = running,
+            connected = true,
+            pendingApproval = pending?.let {
+                CloudPendingApproval(
+                    turnId = it.turnId.ifBlank { event.turnId.orEmpty() },
+                    approvalId = it.approvalId,
+                    command = it.text,
+                    risk = it.risk,
+                )
+            },
+        )
+    }
+
+    private fun List<CloudChatItem>.toUiMessages(): List<AgentUIMessage> = mapNotNull { item ->
+        when (item.kind) {
+            CloudChatItem.Kind.User -> AgentUIMessage(
+                id = item.id,
+                role = MessageRole.USER,
+                content = item.text,
+                origin = MessageOrigin.CLOUD,
+            )
+            CloudChatItem.Kind.Assistant -> AgentUIMessage(
+                id = item.id,
+                role = MessageRole.ASSISTANT,
+                content = item.text,
+                origin = MessageOrigin.CLOUD,
+            )
+            CloudChatItem.Kind.Tool -> AgentUIMessage(
+                id = item.id,
+                role = MessageRole.TOOL,
+                content = item.output,
+                toolName = SHELL_TOOL_NAME,
+                toolArgs = buildJsonObject { put("command", item.command) }.toString(),
+                isError = item.status == "FAILED",
+                origin = MessageOrigin.CLOUD,
+            )
+            CloudChatItem.Kind.Notice -> AgentUIMessage(
+                id = item.id,
+                role = MessageRole.ASSISTANT,
+                content = item.text,
+                origin = MessageOrigin.CLOUD,
+            )
+            // 审批不走消息流：由聊天页在输入框上方单独渲染决策条。
+            CloudChatItem.Kind.Approval -> null
+        }
+    }
+
+    private fun Throwable.describe(): String = message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
+
+    private companion object {
+        const val RECONNECT_DELAY_MS = 3_000L
+
+        /** 服务端工具名是 `shell.exec`，本地工具卡按 `bash` 识别终端图标与行内提示。 */
+        const val SHELL_TOOL_NAME = "bash"
+    }
+}

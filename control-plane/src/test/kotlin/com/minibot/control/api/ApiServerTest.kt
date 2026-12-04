@@ -194,6 +194,7 @@ private object NoopSessionOperations : SessionOperations {
     override fun listSessions(): List<SessionRecord> = emptyList()
     override fun snapshot(sessionId: String): SessionSnapshot = unsupported()
     override fun createTurn(sessionId: String, request: CreateTurnRequest): TurnCreation = unsupported()
+    override fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord = unsupported()
     override fun cancelTurn(sessionId: String, turnId: String): TurnRecord = unsupported()
     override fun events(sessionId: String, afterSeq: Long, limit: Int): List<StoredEvent> = emptyList()
 

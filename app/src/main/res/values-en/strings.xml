@@ -2478,4 +2478,13 @@
     <string name="cloud_session_syncing">Syncing local model to cloud…</string>
     <string name="cloud_session_send_failed">Send failed: %1$s</string>
     <string name="cloud_workspace_open_session">Open cloud session</string>
+    <string name="cloud_drawer_group">Cloud</string>
+    <string name="cloud_new_session_title">New session</string>
+    <string name="cloud_new_session_local">Local container</string>
+    <string name="cloud_new_session_local_desc">Runs in this device's workspace; data and sessions stay on device</string>
+    <string name="cloud_new_session_cloud">Cloud container</string>
+    <string name="cloud_new_session_cloud_desc">Runs on a cloud machine; data and sessions live in the cloud</string>
+    <string name="cloud_new_session_pick_container">Pick a cloud container</string>
+    <string name="cloud_new_session_no_container">No cloud container yet. Create one in "Deploy cloud container" first.</string>
+    <string name="cloud_new_session_cancel">Cancel</string>
 </resources>

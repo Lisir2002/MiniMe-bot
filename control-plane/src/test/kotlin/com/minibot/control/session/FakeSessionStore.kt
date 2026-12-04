@@ -33,6 +33,11 @@ class FakeSessionStore : SessionStore {
         return session
     }
 
+    override fun updateModelBinding(sessionId: String, modelBindingId: String?) {
+        val session = sessions[sessionId] ?: return
+        sessions[sessionId] = session.copy(modelBindingId = modelBindingId)
+    }
+
     override fun listSessions(): List<SessionRecord> = sessions.values.toList()
 
     override fun findSession(sessionId: String): SessionRecord? = sessions[sessionId]

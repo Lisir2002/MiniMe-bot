@@ -112,6 +112,11 @@ import com.mini.bot.feature.agent.domain.skill.Skill
 import com.mini.bot.feature.agent.presentation.AgentAttachment
 import com.mini.bot.feature.agent.presentation.notification.AgentLiveNotificationManager
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager
+import com.mini.bot.feature.cloud.data.CloudChatController
+import com.mini.bot.feature.cloud.data.CloudChatState
+import com.mini.bot.feature.cloud.data.CloudPendingApproval
+import com.mini.bot.feature.cloud.data.CloudSessionApi
+import com.mini.bot.feature.cloud.data.CloudSessionSummary
 import com.mini.bot.feature.agent.presentation.run.AgentRunManager
 import com.mini.bot.feature.agent.presentation.run.ReasoningDurationEvent
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
@@ -200,12 +205,27 @@ class AIAgentViewModel @Inject constructor(
     private val workflowRegistry: AgentWorkflowRegistry,
     private val externalSessionStore: ExternalSessionStore,
     private val externalSessionService: ExternalSessionService,
+    private val providerRepository: com.mini.bot.feature.settings.domain.repository.AIProviderRepository,
     @param:ApplicationContext private val context: Context
 ) : ViewModel(), SlashCommandContext {
 
     private val streamingAssistantOwner = Any()
     private val _currentSessionId = MutableStateFlow<String?>(null)
-    val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
+
+    /** 云端会话数据源；打开云端会话后聊天页改读它的消息流，本地逻辑不受影响。 */
+    private val cloudChat by lazy { CloudChatController(context, viewModelScope) }
+
+    val cloudState: StateFlow<CloudChatState> get() = cloudChat.state
+
+    /**
+     * 聊天页当前的会话 id：云端会话优先。云端消息不落 Room，页面用它判断「消息是否已就绪」，
+     * 因此这里必须切到云会话 id，否则云端会话永远停在加载态。
+     */
+    val currentSessionId: StateFlow<String?> = kotlinx.coroutines.flow.combine(
+        _currentSessionId,
+        cloudChat.state,
+    ) { local, cloud -> cloud.session?.id ?: local }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private fun updateSelectedSessionId(sessionId: String?) {
         agentRunManager.setSelectedLocalSession(streamingAssistantOwner, sessionId)
@@ -278,14 +298,14 @@ class AIAgentViewModel @Inject constructor(
             (v as? String)?.takeIf { it.isNotEmpty() }?.let { k to it }
         }.toMap()
     )
-    val inputDraft: StateFlow<String> = _currentSessionId
+    val inputDraft: StateFlow<String> = currentSessionId
         .flatMapLatest { id ->
             if (id == null) flowOf("") else _inputDrafts.map { it[id].orEmpty() }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
     fun updateInputDraft(text: String) {
-        val id = _currentSessionId.value ?: return
+        val id = currentSessionId.value ?: return
         val editor = draftPrefs.edit()
         if (text.isEmpty()) {
             _inputDrafts.value = _inputDrafts.value - id
@@ -298,7 +318,7 @@ class AIAgentViewModel @Inject constructor(
     }
 
     fun clearInputDraft() {
-        val id = _currentSessionId.value ?: return
+        val id = currentSessionId.value ?: return
         _inputDrafts.value = _inputDrafts.value - id
         draftPrefs.edit().remove(id).apply()
         updateAttachmentDraft(emptyList(), id)
@@ -307,7 +327,7 @@ class AIAgentViewModel @Inject constructor(
     private val attachmentDraftPrefs = context.getSharedPreferences("agent_input_attachment_drafts", Context.MODE_PRIVATE)
     private val attachmentDraftJson = Json { ignoreUnknownKeys = true }
     private val _attachmentDrafts = MutableStateFlow<Map<String, List<PendingUploadAttachment>>>(emptyMap())
-    internal val attachmentDraft: StateFlow<List<PendingUploadAttachment>> = _currentSessionId
+    internal val attachmentDraft: StateFlow<List<PendingUploadAttachment>> = currentSessionId
         .flatMapLatest { id ->
             if (id == null) flowOf(emptyList()) else _attachmentDrafts.map { it[id].orEmpty() }
         }
@@ -1390,19 +1410,30 @@ class AIAgentViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, Pair(null, null))
 
+    /** [messagesState] 的组合入参：区分本地、插件外部会话与云端三种消息来源。 */
+    private data class MessagesSource(
+        val localSessionId: String?,
+        val limit: Int,
+        val externalState: ChatMessagesState?,
+        val cloud: CloudChatState,
+    )
+
     /**
-     * 当前会话的消息状态：Room/AgentMessageDao 分页流。
+     * 当前会话的消息状态：本地走 Room 分页流，外部会话与云端会话走各自的内存状态。
      */
     val messagesState: StateFlow<ChatMessagesState> = combine(
         _currentSessionId,
         _messageLimit,
         _activeExternalSession,
-        _externalMessagesState
-    ) { id, limitMap, ext, extState ->
-        Triple(id, limitMap[id] ?: defaultLimit, if (ext != null) extState else null)
+        _externalMessagesState,
+        cloudChat.state
+    ) { id, limitMap, ext, extState, cloud ->
+        MessagesSource(id, limitMap[id] ?: defaultLimit, if (ext != null) extState else null, cloud)
     }
-        .flatMapLatest { (id, limit, extState) ->
-            if (extState != null) {
+        .flatMapLatest { (id, limit, extState, cloud) ->
+            if (cloud.session != null) {
+                flowOf(ChatMessagesState(cloud.session.id, cloud.messages, loaded = !cloud.loading))
+            } else if (extState != null) {
                 flowOf(extState)
             } else if (id == null) {
                 flowOf(ChatMessagesState(null, emptyList(), loaded = false))
@@ -1529,6 +1560,9 @@ class AIAgentViewModel @Inject constructor(
 
     private companion object {
         const val TAG = "AIAgentViewModel"
+
+        /** 云端新建会话的默认标题；控制面允许用户后续改名。 */
+        const val CLOUD_SESSION_TITLE = "云端会话"
         const val MAX_CACHED_TURN_KEY_SESSIONS = 8
         const val MAX_REASONING_SCROLL_STATES = 24
 
@@ -1698,6 +1732,11 @@ class AIAgentViewModel @Inject constructor(
         persistUserMessage: Boolean = true,
         targetSessionId: String? = null
     ) {
+        // 云端会话：请求直接投给控制面，本地队列与运行器不参与。
+        if (targetSessionId == null && cloudChat.state.value.session != null) {
+            cloudChat.send(request)
+            return
+        }
         val ext = _activeExternalSession.value
         if (ext != null && (targetSessionId == null || targetSessionId == ext.id)) {
             sendExternalTurn(ext, request, modelRequest, projectRoot)
@@ -1765,6 +1804,10 @@ class AIAgentViewModel @Inject constructor(
      * 并把「执行中」的工具占位行收尾为「已停止」，避免悬挂的 spinner 与孤儿记录。
      */
     fun stopAgent() {
+        if (cloudChat.state.value.session != null) {
+            cloudChat.stop()
+            return
+        }
         val sessionId = _currentSessionId.value ?: return
         stopAgentSession(sessionId)
     }
@@ -1795,6 +1838,7 @@ class AIAgentViewModel @Inject constructor(
     /** 新建会话；工作区里已有空会话时直接切过去复用（当前会话为空则优先），避免堆积空会话。 */
     fun newSession() = viewModelScope.launch {
         leaveExternalSessionForLocalSwitch()
+        closeCloudSession()
         val ws = _currentWorkspace.value
         if (ws.isBlank()) return@launch
         val curId = _currentSessionId.value
@@ -1816,6 +1860,7 @@ class AIAgentViewModel @Inject constructor(
 
     fun setCurrentSessionId(id: String) {
         leaveExternalSessionForLocalSwitch()
+        closeCloudSession()
         if (_currentSessionId.value == id) return
         updateSelectedSessionId(id)
     }
@@ -1887,6 +1932,14 @@ class AIAgentViewModel @Inject constructor(
     }
 
     fun setSessionProviderModel(providerId: String, model: String) {
+        if (cloudChat.state.value.session != null) {
+            viewModelScope.launch {
+                providerRepository.getProviderById(providerId)?.let { provider ->
+                    cloudChat.switchModel(provider.copy(selectedModel = model))
+                }
+            }
+            return
+        }
         val ext = _activeExternalSession.value
         if (ext != null) {
             val updated = ext.copy(providerId = providerId, model = model)
@@ -2020,9 +2073,122 @@ class AIAgentViewModel @Inject constructor(
 
     fun selectSession(id: String) {
         leaveExternalSessionForLocalSwitch()
+        closeCloudSession()
         if (_currentSessionId.value == id) return
         updateSelectedSessionId(id)
     }
+
+    // region 云端会话
+
+    private val _cloudSessions = MutableStateFlow<List<CloudSessionSummary>>(emptyList())
+    val cloudSessions: StateFlow<List<CloudSessionSummary>> = _cloudSessions.asStateFlow()
+
+    private val _cloudSessionsLoading = MutableStateFlow(false)
+    val cloudSessionsLoading: StateFlow<Boolean> = _cloudSessionsLoading.asStateFlow()
+
+    private val _cloudSessionsError = MutableStateFlow<String?>(null)
+    val cloudSessionsError: StateFlow<String?> = _cloudSessionsError.asStateFlow()
+
+    val activeCloudSession: StateFlow<CloudSessionSummary?> = cloudChat.state
+        .map { it.session }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val cloudPendingApproval: StateFlow<CloudPendingApproval?> = cloudChat.state
+        .map { it.pendingApproval }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val cloudChatRunning: StateFlow<Boolean> = cloudChat.state
+        .map { it.running }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private var cloudApi: CloudSessionApi? = null
+
+    private fun cloudApi(): CloudSessionApi =
+        cloudApi ?: CloudSessionApi(context).also { cloudApi = it }
+
+    fun isCloudConfigured(): Boolean = cloudApi().isConfigured
+
+    /** 拉取控制面上的云容器列表，供新建会话时选择运行位置。 */
+    fun refreshCloudContainers(onResult: (List<com.mini.bot.feature.cloud.data.CloudContainer>) -> Unit = {}) {
+        if (!cloudApi().isConfigured) return
+        viewModelScope.launch {
+            runCatching { cloudApi().listContainers() }
+                .onSuccess(onResult)
+                .onFailure { FileLogger.w(TAG, "读取云端容器失败", it) }
+        }
+    }
+
+    fun refreshCloudSessions() {
+        if (!cloudApi().isConfigured) {
+            _cloudSessions.value = emptyList()
+            return
+        }
+        if (_cloudSessionsLoading.value) return
+        _cloudSessionsLoading.value = true
+        viewModelScope.launch {
+            runCatching { cloudApi().listSessions() }
+                .onSuccess {
+                    _cloudSessions.value = it
+                    _cloudSessionsError.value = null
+                }
+                .onFailure {
+                    _cloudSessionsError.value = it.message ?: it.javaClass.simpleName
+                }
+            _cloudSessionsLoading.value = false
+        }
+    }
+
+    fun openCloudSession(session: CloudSessionSummary) {
+        leaveExternalSessionForLocalSwitch()
+        cloudChat.open(session)
+    }
+
+    fun closeCloudSession() {
+        cloudChat.close()
+    }
+
+    fun resolveCloudApproval(approve: Boolean) {
+        cloudChat.decideApproval(approve)
+    }
+
+    /**
+     * 在指定云端容器里新建会话：先把本地提供商同步成云端绑定，再建会话并直接打开。
+     * 模型与本地一样按会话保存，后续可在会话里切换。
+     */
+    fun createCloudSession(
+        profileId: String,
+        providerId: String,
+        model: String,
+        onError: (String) -> Unit = {},
+    ) {
+        val api = cloudApi()
+        viewModelScope.launch {
+            val provider = runCatching { providerRepository.getProviderById(providerId) }.getOrNull()
+            if (provider == null) {
+                onError("找不到该提供商")
+                return@launch
+            }
+            val prepared = if (model.isNotBlank() && model != provider.selectedModel) {
+                provider.copy(selectedModel = model)
+            } else {
+                provider
+            }
+            val binding = runCatching { api.syncModel(prepared, profileId) }
+                .getOrElse {
+                    onError(it.message ?: it.javaClass.simpleName)
+                    return@launch
+                }
+            val session = runCatching { api.createSession(profileId, CLOUD_SESSION_TITLE, binding.id) }
+                .getOrElse {
+                    onError(it.message ?: it.javaClass.simpleName)
+                    return@launch
+                }
+            openCloudSession(session)
+            refreshCloudSessions()
+        }
+    }
+
+    // endregion
 
     // region 外部会话源
 

@@ -72,6 +72,7 @@ import com.mini.bot.core.theme.Spacing
 import com.mini.bot.core.theme.semanticColors
 import com.mini.bot.feature.agent.domain.session.SessionUseCase
 import com.mini.bot.feature.agent.presentation.AgentUIMessage
+import com.mini.bot.feature.agent.presentation.MessageOrigin
 import com.mini.bot.core.ui.ExpandableChevronIcon
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
@@ -224,6 +225,8 @@ internal fun ToolMessageBody(
         ) {
             ToolStatusIcon(running = running, isError = message.isError, toolName = message.toolName)
             Spacer(Modifier.width(Spacing.sm))
+            ToolOriginIcon(origin = message.origin)
+            Spacer(Modifier.width(Spacing.xs))
             Row(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically
@@ -564,6 +567,21 @@ private suspend fun AwaitPointerEventScope.awaitTapOrSwipe(
  * 免得同一行出现两个图标、行首位置还随成败跳动。色弱用户靠 [statusLabel]（读屏）分辨成败。
  */
 @Composable
+/**
+ * 执行来源角标：云端容器与本地容器用不同图标，一眼区分这条工具跑在哪里。
+ * 只做视觉区分，尺寸压到 12dp，不抢工具名与路径的位置。
+ */
+@Composable
+private fun ToolOriginIcon(origin: MessageOrigin) {
+    val cloud = origin == MessageOrigin.CLOUD
+    Icon(
+        imageVector = if (cloud) FeatherIcons.Cloud else FeatherIcons.HardDrive,
+        contentDescription = if (cloud) "云端容器执行" else "本地容器执行",
+        tint = if (cloud) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(12.dp)
+    )
+}
+
 internal fun ToolStatusIcon(running: Boolean, isError: Boolean, toolName: String?) {
     val tint = when {
         isError -> DiffRemoveText

@@ -59,6 +59,20 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         return findSession(sessionId) ?: error("Session insert did not persist")
     }
 
+    override fun updateModelBinding(sessionId: String, modelBindingId: String?) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                UPDATE sessions SET model_binding_id = ?, updated_at = now() WHERE id = ?
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setString(1, modelBindingId)
+                statement.setObject(2, UUID.fromString(sessionId))
+                statement.executeUpdate()
+            }
+        }
+    }
+
     override fun listSessions(): List<SessionRecord> {
         dataSource.connection.use { connection ->
             connection.prepareStatement(

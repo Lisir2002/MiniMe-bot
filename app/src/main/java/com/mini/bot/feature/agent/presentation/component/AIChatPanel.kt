@@ -88,6 +88,7 @@ import com.mini.bot.feature.agent.presentation.AgentUIMessage
 import com.mini.bot.feature.agent.presentation.AgentUIState
 import com.mini.bot.feature.agent.presentation.AIAgentViewModel
 import com.mini.bot.feature.agent.presentation.MessageRole
+import com.mini.bot.feature.cloud.data.CloudContainer
 import com.mini.bot.feature.agent.presentation.QueuedRequest
 import com.mini.bot.feature.agent.presentation.StreamingAssistantMessage
 import com.mini.bot.feature.agent.presentation.hasVisibleContent
@@ -741,6 +742,10 @@ fun AIChatPanel(
     val subAgentCards by viewModel.subAgentCards.collectAsStateWithLifecycle()
 
     val currentSessionId by viewModel.currentSessionId.collectAsStateWithLifecycle()
+    // 云端会话：新建时先选容器来源（本地/云端），云端再选具体容器
+    var showNewSessionSource by remember { mutableStateOf(false) }
+    var showCloudPicker by remember { mutableStateOf(false) }
+    var cloudPickerContainers by remember { mutableStateOf<List<CloudContainer>?>(null) }
     // 工具卡片入场调度：只排本次浏览期间新追加到尾部的 TOOL 消息，逐个错开淡入。
     // 换会话时调度器重建，新会话的存量消息不入场。
     val entryScheduler = remember(currentSessionId) { MessageEntryScheduler() }
@@ -873,7 +878,8 @@ fun AIChatPanel(
         viewModel.clearRewindConflicts()
     }
 
-    val isBusy = agentState is AgentUIState.Loading || agentState is AgentUIState.Streaming
+    val cloudRunning by viewModel.cloudChatRunning.collectAsStateWithLifecycle()
+    val isBusy = agentState is AgentUIState.Loading || agentState is AgentUIState.Streaming || cloudRunning
     // 拆块 + 工具分组：超长助手消息展开成多条有界 item（单条滚动轴、外观连续），
     // 连续的工具调用折成一个「N 次工具调用」分组；chatItems 的顺序即 LazyColumn item 顺序。
     // 提到这里（而不是 LazyColumn 分支内）是因为 isFarFromBottom 的「布局是否对应当前消息」判定
@@ -1606,7 +1612,9 @@ fun AIChatPanel(
                     keyboardController?.hide()
                     onOpenDrawer()
                 },
-                onNewChat = { viewModel.newSession() },
+                onNewChat = {
+                    if (viewModel.isCloudConfigured()) showNewSessionSource = true else viewModel.newSession()
+                },
                 onNavigateToTerminal = onNavigateToTerminal,
                 onNavigateToGit = onNavigateToGit,
                 onEnterTouchLock = onEnterTouchLock,
@@ -1842,6 +1850,72 @@ fun AIChatPanel(
                         sessionTitle = planApprovalSessionTitle
                     )
                 }
+            }
+
+            val cloudApproval by viewModel.cloudPendingApproval.collectAsStateWithLifecycle()
+            val cloudApprovalForBar = rememberLastNonNull(cloudApproval)
+            AnimatedVisibility(
+                visible = cloudApproval != null,
+                modifier = Modifier.graphicsLayer { alpha = floatingPanelAlpha },
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                cloudApprovalForBar?.let { approval ->
+                    CloudApprovalBar(
+                        approval = approval,
+                        onApprove = { viewModel.resolveCloudApproval(true) },
+                        onReject = { viewModel.resolveCloudApproval(false) }
+                    )
+                }
+            }
+
+            if (showNewSessionSource) {
+                NewSessionSourceDialog(
+                    cloudAvailable = true,
+                    cloudHint = null,
+                    onDismiss = { showNewSessionSource = false },
+                    onLocal = {
+                        showNewSessionSource = false
+                        viewModel.newSession()
+                    },
+                    onCloud = {
+                        showNewSessionSource = false
+                        cloudPickerContainers = null
+                        showCloudPicker = true
+                        viewModel.refreshCloudContainers { list -> cloudPickerContainers = list }
+                    }
+                )
+            }
+
+            if (showCloudPicker) {
+                CloudContainerPickerDialog(
+                    containers = cloudPickerContainers,
+                    onDismiss = { showCloudPicker = false },
+                    onPick = { container ->
+                        val provider = activeProvider ?: providers.firstOrNull()
+                        if (provider == null) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.cloud_workspace_no_provider),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            showCloudPicker = false
+                            viewModel.createCloudSession(
+                                profileId = container.profile.id,
+                                providerId = provider.id,
+                                model = provider.effectiveModel,
+                                onError = { message ->
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.cloud_session_send_failed, message),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            )
+                        }
+                    }
+                )
             }
 
             ChatInputBar(

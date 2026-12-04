@@ -53,6 +53,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import java.time.Instant
 import androidx.compose.material3.ProgressIndicatorDefaults
 import com.mini.bot.core.ui.AdaptiveModalBottomSheet
 import androidx.compose.material3.Surface
@@ -105,6 +106,7 @@ import com.mini.bot.feature.settings.presentation.component.SettingsRow
 import com.mini.bot.feature.settings.presentation.component.settingsPageBackground
 import com.mini.bot.feature.agent.domain.model.ChatSession
 import com.mini.bot.feature.agent.presentation.ExternalSessionUiMapper
+import com.mini.bot.feature.cloud.data.CloudSessionSummary
 import com.mini.bot.feature.agent.presentation.AgentUIState
 import com.mini.bot.feature.plugin.domain.session.ExternalSessionGroup
 import com.mini.bot.feature.plugin.domain.session.ExternalSessionSummary
@@ -145,7 +147,6 @@ import compose.icons.feathericons.X
 import androidx.compose.ui.res.stringResource
 import com.mini.bot.R
 import java.text.SimpleDateFormat
-import java.time.Instant
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -179,6 +180,11 @@ private fun DrawerProgressIndicator(
 @Composable
 fun ChatDrawerContent(
     sessions: List<ChatSession>,
+    cloudSessions: List<CloudSessionSummary> = emptyList(),
+    cloudSessionsLoading: Boolean = false,
+    currentCloudSessionId: String? = null,
+    onSelectCloudSession: (CloudSessionSummary) -> Unit = {},
+    onRefreshCloudSessions: () -> Unit = {},
     externalSessionGroups: List<ExternalSessionGroup> = emptyList(),
     currentExternalSessionId: String? = null,
     onSelectExternalSession: (ExternalSessionSummary) -> Unit = {},
@@ -314,6 +320,11 @@ fun ChatDrawerContent(
             when (selectedTab) {
                 0 -> SessionListTab(
                     sessions = sessions,
+                    cloudSessions = cloudSessions,
+                    cloudSessionsLoading = cloudSessionsLoading,
+                    currentCloudSessionId = currentCloudSessionId,
+                    onSelectCloudSession = onSelectCloudSession,
+                    onRefreshCloudSessions = onRefreshCloudSessions,
                     externalSessionGroups = externalSessionGroups,
                     currentExternalSessionId = currentExternalSessionId,
                     onSelectExternalSession = onSelectExternalSession,
@@ -660,6 +671,11 @@ fun ChatDrawerContent(
 @Composable
 private fun SessionListTab(
     sessions: List<ChatSession>,
+    cloudSessions: List<CloudSessionSummary>,
+    cloudSessionsLoading: Boolean,
+    currentCloudSessionId: String?,
+    onSelectCloudSession: (CloudSessionSummary) -> Unit,
+    onRefreshCloudSessions: () -> Unit,
     externalSessionGroups: List<ExternalSessionGroup>,
     currentExternalSessionId: String?,
     onSelectExternalSession: (ExternalSessionSummary) -> Unit,
@@ -681,6 +697,11 @@ private fun SessionListTab(
     if (searchQuery.isBlank()) {
         SessionListContent(
             sessions = sessions,
+            cloudSessions = cloudSessions,
+            cloudSessionsLoading = cloudSessionsLoading,
+            currentCloudSessionId = currentCloudSessionId,
+            onSelectCloudSession = onSelectCloudSession,
+            onRefreshCloudSessions = onRefreshCloudSessions,
             externalSessionGroups = externalSessionGroups,
             currentExternalSessionId = currentExternalSessionId,
             onSelectExternalSession = onSelectExternalSession,
@@ -707,6 +728,11 @@ private fun SessionListTab(
 @Composable
 private fun SessionListContent(
     sessions: List<ChatSession>,
+    cloudSessions: List<CloudSessionSummary>,
+    cloudSessionsLoading: Boolean,
+    currentCloudSessionId: String?,
+    onSelectCloudSession: (CloudSessionSummary) -> Unit,
+    onRefreshCloudSessions: () -> Unit,
     externalSessionGroups: List<ExternalSessionGroup>,
     currentExternalSessionId: String?,
     onSelectExternalSession: (ExternalSessionSummary) -> Unit,
@@ -722,7 +748,9 @@ private fun SessionListContent(
     onSelect: (ChatSession) -> Unit,
     onLongClick: (ChatSession) -> Unit
 ) {
-    if (sessions.isEmpty() && externalSessionGroups.isEmpty()) {
+    LaunchedEffect(Unit) { onRefreshCloudSessions() }
+
+    if (sessions.isEmpty() && externalSessionGroups.isEmpty() && cloudSessions.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -771,6 +799,37 @@ private fun SessionListContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = if (selectionMode) 80.dp else 0.dp)
     ) {
+        if (cloudSessions.isNotEmpty() || cloudSessionsLoading) {
+            val cloudGroupKey = "cloud"
+            val cloudExpanded = cloudGroupKey !in collapsedGroupKeys
+            item(key = "group-$cloudGroupKey", contentType = "group-header") {
+                CollapsibleSessionGroupHeader(
+                    text = stringResource(R.string.cloud_drawer_group),
+                    count = cloudSessions.size,
+                    expanded = cloudExpanded,
+                    loading = cloudSessionsLoading,
+                    onClick = { toggleGroup(cloudGroupKey) }
+                )
+            }
+            if (cloudExpanded) {
+                itemsIndexed(
+                    items = cloudSessions,
+                    key = { _, cloud -> "cloud-${cloud.id}" },
+                    contentType = { _, _ -> "session" }
+                ) { index, cloud ->
+                    Column {
+                        if (index > 0) SettingsDivider()
+                        ChatSessionRow(
+                            session = cloud.toChatSession(remember(cloud.updatedAt) { parseCloudTimestamp(cloud.updatedAt) }),
+                            selected = currentCloudSessionId == cloud.id,
+                            onClick = { onSelectCloudSession(cloud) },
+                            onLongClick = {}
+                        )
+                    }
+                }
+            }
+        }
+
         externalSessionGroups.forEach { extGroup ->
             val groupKey = "external:${extGroup.pluginId}"
             val expanded = groupKey !in collapsedGroupKeys
@@ -1982,3 +2041,7 @@ private fun sessionGroupLabel(groupKey: String, anchorSession: ChatSession): Str
         Locale.getDefault()
     ).format(Date(anchorSession.updatedAt))
 }
+
+/** 云端会话的 ISO 时间转成本地排序用的毫秒；解析失败按 0 处理，不让异常影响列表。 */
+private fun parseCloudTimestamp(raw: String): Long =
+    runCatching { Instant.parse(raw).toEpochMilli() }.getOrDefault(0L)

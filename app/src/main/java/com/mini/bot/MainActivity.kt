@@ -640,6 +640,9 @@ fun AppNavigation(
     val sessions by agentViewModel.sessions.collectAsStateWithLifecycle()
     val externalSessionGroups by agentViewModel.externalSessionGroups.collectAsStateWithLifecycle()
     val activeExternalSession by agentViewModel.activeExternalSession.collectAsStateWithLifecycle()
+    val cloudSessions by agentViewModel.cloudSessions.collectAsStateWithLifecycle()
+    val cloudSessionsLoading by agentViewModel.cloudSessionsLoading.collectAsStateWithLifecycle()
+    val activeCloudSession by agentViewModel.activeCloudSession.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) {
         agentViewModel.refreshExternalSessions()
     }
@@ -879,6 +882,14 @@ fun AppNavigation(
         CompositionLocalProvider(LocalChatAnimationsEnabled provides animationsEnabled) {
         ChatDrawerContent(
             sessions = sessions,
+            cloudSessions = cloudSessions,
+            cloudSessionsLoading = cloudSessionsLoading,
+            currentCloudSessionId = activeCloudSession?.id,
+            onSelectCloudSession = { session ->
+                agentViewModel.openCloudSession(session)
+                if (permanentDrawer.not()) scope.launch { drawerState.close() }
+            },
+            onRefreshCloudSessions = { agentViewModel.refreshCloudSessions() },
             externalSessionGroups = externalSessionGroups,
             currentExternalSessionId = activeExternalSession?.id,
             onSelectExternalSession = { session ->

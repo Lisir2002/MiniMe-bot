@@ -153,6 +153,9 @@ data class StreamingAssistantMessage(
 )
 
 @Immutable
+/** 消息来自哪一侧的执行环境：本地容器或云端容器，工具卡头部据此显示来源图标。 */
+enum class MessageOrigin { LOCAL, CLOUD }
+
 data class AgentUIMessage(
     val id: String,
     val role: MessageRole,
@@ -177,7 +180,9 @@ data class AgentUIMessage(
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
     // 仅 ASSISTANT 消息：本次调用输入中命中服务端缓存的 token 数，气泡下方据此算缓存命中率。
-    val cachedInputTokens: Int = 0
+    val cachedInputTokens: Int = 0,
+    // 执行位置：本地容器或云端容器。只影响展示（来源图标），不参与上下文。
+    val origin: MessageOrigin = MessageOrigin.LOCAL
 )
 
 @Immutable
