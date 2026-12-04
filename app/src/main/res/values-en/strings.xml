@@ -2488,4 +2488,6 @@
     <string name="cloud_new_session_no_container">No cloud container yet. Create one in "Deploy cloud container" first.</string>
     <string name="cloud_new_session_cancel">Cancel</string>
     <string name="cloud_session_unsupported">Not available for cloud sessions yet. Ask in chat instead.</string>
+    <string name="cloud_new_session_failed">Could not create the cloud session: %1$s</string>
+    <string name="cloud_provider_no_model">Pick a model for the provider first, then create a cloud session.</string>
 </resources>

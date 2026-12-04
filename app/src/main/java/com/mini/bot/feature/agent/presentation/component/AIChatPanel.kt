@@ -1923,6 +1923,13 @@ fun AIChatPanel(
                                 context.getString(R.string.cloud_workspace_no_provider),
                                 Toast.LENGTH_SHORT
                             ).show()
+                        } else if (provider.effectiveModel.isBlank()) {
+                            // 没选模型就发到云端只会拿到服务端的「缺少模型名」，先在本地拦下并指路
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.cloud_provider_no_model),
+                                Toast.LENGTH_SHORT
+                            ).show()
                         } else {
                             showCloudPicker = false
                             viewModel.createCloudSession(
@@ -1932,7 +1939,7 @@ fun AIChatPanel(
                                 onError = { message ->
                                     Toast.makeText(
                                         context,
-                                        context.getString(R.string.cloud_session_send_failed, message),
+                                        context.getString(R.string.cloud_new_session_failed, message),
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 }
