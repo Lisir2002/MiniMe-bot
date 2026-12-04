@@ -38,6 +38,12 @@ class FakePairingStore(
     override fun findDeviceByTokenHash(tokenHash: String): DeviceRecord? {
         return activeDevice?.takeIf { it.tokenHash == tokenHash }
     }
+
+    override fun revokeActiveDevice(): Int {
+        val hadDevice = activeDevice != null
+        activeDevice = null
+        return if (hadDevice) 1 else 0
+    }
 }
 
 fun fixedClock(): Clock = Clock.fixed(Instant.parse("2026-11-24T00:00:00Z"), ZoneOffset.UTC)

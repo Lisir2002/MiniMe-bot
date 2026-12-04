@@ -26,6 +26,12 @@ curl -fsSL https://github.com/Lisir2002/MiniMe-bot/releases/download/control-pla
   --access ip
 ```
 
+换绑设备时在服务器上执行（会撤销当前设备并打印新的配对令牌）：
+
+```bash
+bash -c 'set -a; . /etc/minibot/control.env; set +a; /opt/minibot/bin/minibot-control reset-device'
+```
+
 需要 HTTPS 时把 `--access ip` 换成：
 
 ```bash

@@ -46,7 +46,7 @@ POST /api/v1/pair/claim
 
 - 第一版只允许一个设备
 - 已绑定后再次 claim 返回 409
-- 换设备需服务器本地 CLI 重置
+- 换设备在服务器本地执行 `minibot-control reset-device`：撤销当前设备并生成新的配对令牌
 
 ### 请求头
 
@@ -158,6 +158,7 @@ DELETE /api/v1/model-bindings/{id}
 - 云端只接受 `CLOUD_SERVER` 凭据；本地凭据不进入云端运行时
 - 模型调用失败只记录错误码、耗时和 token 用量，不写完整 prompt 或密钥
 - 目前只支持 OpenAI-compatible 流式接口；Anthropic/Gemini 适配器后续接入
+- `baseUrl` 接受 `https` 与 `http`；`http` 仅用于内网/私有测试端点，控制面写入时会记录告警，Ke y 在链路上是明文
 
 ## 4. 会话与 Turn
 

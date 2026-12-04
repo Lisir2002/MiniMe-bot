@@ -32,6 +32,18 @@ class ModelServiceTest {
     }
 
     @Test
+    fun `http base url is accepted for private test endpoints`() {
+        val summary = service.createCredential(
+            CreateCredentialRequest(
+                provider = "custom",
+                baseUrl = "http://38.55.155.120:7863/v1",
+                secret = "sk-test",
+            ),
+        )
+        assertEquals("UNASSIGNED", summary.status)
+    }
+
+    @Test
     fun `binding activates credential and resolves for its container`() {
         val credential = service.createCredential(
             CreateCredentialRequest("openai", "https://api.openai.com/v1", "sk-test"),

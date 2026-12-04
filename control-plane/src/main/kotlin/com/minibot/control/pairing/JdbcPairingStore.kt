@@ -143,6 +143,16 @@ class JdbcPairingStore(private val dataSource: DataSource) : PairingStore {
         }
     }
 
+    override fun revokeActiveDevice(): Int {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "UPDATE server_device SET revoked_at = now() WHERE revoked_at IS NULL",
+            ).use { statement ->
+                return statement.executeUpdate()
+            }
+        }
+    }
+
     override fun findDeviceByTokenHash(tokenHash: String): DeviceRecord? {
         dataSource.connection.use { connection ->
             connection.prepareStatement(

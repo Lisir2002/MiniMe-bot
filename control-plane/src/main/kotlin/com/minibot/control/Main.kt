@@ -37,7 +37,12 @@ object BuildInfo {
 
 private val logger = LoggerFactory.getLogger("com.minibot.control.Main")
 
-fun main() {
+fun main(args: Array<String>) {
+    if (args.firstOrNull() == "reset-device") {
+        resetDevice()
+        return
+    }
+
     val config = AppConfig.fromEnv()
     val masterKey = MasterKey.loadOrCreate(config.masterKeyPath)
     logger.info(
@@ -172,4 +177,24 @@ fun main() {
             version = BuildInfo.VERSION,
         )
     }.start(wait = true)
+}
+
+
+/**
+ * 服务器本地换绑：撤销当前设备并重新生成一次性配对令牌。
+ *
+ * 不打印旧设备信息，只输出新令牌和新令牌文件路径，避免换绑过程泄露旧凭据。
+ */
+private fun resetDevice() {
+    val config = AppConfig.fromEnv()
+    val database = Database(config)
+    database.migrate()
+    val store = JdbcPairingStore(database.dataSource)
+    store.ensureServer(config.serverName, config.timezone)
+
+    val revoked = store.revokeActiveDevice()
+    val token = BootstrapToken.reset(config, store)
+    println("Reset device: revoked=$revoked")
+    println("Bootstrap token: $token")
+    println("Token file: ${config.bootstrapTokenFile}")
 }

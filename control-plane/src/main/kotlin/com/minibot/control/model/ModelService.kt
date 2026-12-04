@@ -8,12 +8,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import java.net.URI
 import java.util.UUID
+import org.slf4j.LoggerFactory
 
 class ModelService(
     private val store: ModelStore,
     private val vault: SecretVault,
     private val containers: ContainerService,
 ) {
+    private val logger = LoggerFactory.getLogger(ModelService::class.java)
+
     fun createCredential(request: CreateCredentialRequest): CredentialSummary {
         val provider = request.provider.trim().lowercase()
         val baseUrl = request.baseUrl.trim().trimEnd('/')
@@ -21,8 +24,13 @@ class ModelService(
         if (provider.length !in 1..64) throw badRequest("invalid_provider", "Provider is required")
         if (baseUrl.length > 512) throw badRequest("invalid_base_url", "baseUrl is too long")
         val baseUri = runCatching { URI.create(baseUrl) }.getOrNull()
-        if (baseUri == null || baseUri.scheme != "https" || baseUri.host.isNullOrBlank()) {
-            throw badRequest("invalid_base_url", "baseUrl must be an https URL")
+        val scheme = baseUri?.scheme?.lowercase()
+        if (baseUri == null || scheme !in setOf("https", "http") || baseUri.host.isNullOrBlank()) {
+            throw badRequest("invalid_base_url", "baseUrl must be an http or https URL")
+        }
+        if (scheme == "http") {
+            // 明文接口只适合测试环境：Key 会以明文经过链路，正式部署应换成 https。
+            logger.warn("Credential for provider {} uses plain http baseUrl {}", provider, baseUrl)
         }
         if (secret.isBlank() || secret.length > 8_192) {
             throw badRequest("invalid_secret", "A secret is required")

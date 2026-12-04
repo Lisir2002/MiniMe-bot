@@ -16,4 +16,7 @@ interface PairingStore {
     ): ClaimStoreResult
 
     fun findDeviceByTokenHash(tokenHash: String): DeviceRecord?
+
+    /** 撤销当前绑定设备，返回受影响的行数。用于服务器本地换绑。 */
+    fun revokeActiveDevice(): Int
 }

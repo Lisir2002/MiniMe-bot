@@ -40,6 +40,22 @@ object BootstrapToken {
         return token
     }
 
+    /**
+     * 换绑时重新生成令牌：不关心当前是否已有设备，直接落文件并登记有效期。
+     *
+     * 旧令牌文件内容会被覆盖，旧设备需要重新配对。
+     */
+    fun reset(config: AppConfig, store: PairingStore, clock: Clock = Clock.systemUTC()): String {
+        val token = TokenHasher.randomToken(24)
+        writeFile(config.bootstrapTokenFile, token)
+        store.seedPairingToken(
+            tokenHash = TokenHasher.sha256Hex(token),
+            expiresAt = Instant.now(clock).plusSeconds(config.pairingTtlSeconds),
+        )
+        logger.info("Regenerated bootstrap token at {}", config.bootstrapTokenFile)
+        return token
+    }
+
     fun clear(path: Path) {
         try {
             Files.deleteIfExists(path)
