@@ -168,9 +168,21 @@ POST /api/v1/sessions
 GET  /api/v1/sessions/{id}/snapshot
 POST /api/v1/sessions/{id}/turns
 POST /api/v1/sessions/{id}/turns/{turnId}/cancel
+POST /api/v1/sessions/{id}/model-binding
 GET  /api/v1/sessions/{id}/events?afterSeq=123
 GET  /api/v1/sessions/{id}/stream?afterSeq=123
 ```
+
+### 切换会话模型
+
+会话的模型绑定可以随时改写，历史事件与消息不受影响，下一轮起按新绑定解析模型；传 `null` 表示清除绑定、回到默认模型。
+
+```
+POST /api/v1/sessions/{id}/model-binding
+{ "modelBindingId": "mb_..." }
+```
+
+响应返回更新后的会话对象。绑定 id 非法或不属于当前 profile 时返回 400。
 
 ### 发消息
 
