@@ -77,7 +77,10 @@ fun main() {
         volumes = VolumeManager(config.dataDir),
         serverId = serverId,
     )
-    val deploymentCatalog = DeploymentCatalog()
+    val deploymentCatalog = DeploymentCatalog(
+        registryUsername = config.registryUsername,
+        registryToken = config.registryToken,
+    )
     val modelStore = JdbcModelStore(database.dataSource)
     val modelService = ModelService(
         store = modelStore,

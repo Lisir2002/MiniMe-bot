@@ -20,9 +20,9 @@
 控制面发布资产由 `.github/workflows/control-plane-release.yml` 在 `control-plane-v*` 标签上生成。发布后的推荐安装方式是：
 
 ```bash
-curl -fsSL https://github.com/Lisir2002/MiniMe-bot/releases/download/control-plane-v0.1.1/install.sh | \
+curl -fsSL https://github.com/Lisir2002/MiniMe-bot/releases/download/control-plane-v0.1.2/install.sh | \
   sudo bash -s -- \
-  --dist-url https://github.com/Lisir2002/MiniMe-bot/releases/download/control-plane-v0.1.1/minibot-control-dist.tar.gz \
+  --dist-url https://github.com/Lisir2002/MiniMe-bot/releases/download/control-plane-v0.1.2/minibot-control-dist.tar.gz \
   --access ip
 ```
 
@@ -239,7 +239,9 @@ Debian × amd64/arm64
 
 ### 4.4 当前发布状态
 
-截至 2026-11-24，GHCR 只发布了 `ghcr.io/lisir2002/minibot-base:alpine-amd64`，其余五个矩阵镜像尚未发布。该包当前是私有包，部署服务器必须配置 `MINIBOT_REGISTRY_*` 凭据；匿名拉取会失败。等 CI 补齐六个镜像并改为公开包后，普通用户才能直接选择任意镜像部署。
+截至 2026-12-04，GHCR 只发布了 `ghcr.io/lisir2002/minibot-base:alpine-amd64`，其余五个矩阵镜像尚未发布。该包当前是私有包，部署服务器必须配置 `MINIBOT_REGISTRY_*` 凭据；匿名拉取会失败。
+
+控制面从 `control-plane-v0.1.2` 起，`GET /api/v1/deploy/options` 会先读取镜像仓库里真实存在的标签，只列出确实能拉取的镜像；探测失败时退回完整列表，不会把选项清空。镜像拉取报“不存在”时返回 `unsupported_image`，不再落成笼统的 `container_deploy_failed`。因此在镜像补齐之前，App 里只会看到 Alpine，这是预期行为。
 
 ## 5. 包管理
 

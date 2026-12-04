@@ -87,19 +87,35 @@ class ContainerManager(
             )
             return summary(profile, store.findInstance(profileId))
         } catch (error: Exception) {
+            val detail = error.message ?: error::class.simpleName.orEmpty()
             store.updateInstance(
                 profileId = profileId,
                 phase = ContainerPhase.ERROR,
-                lastError = error.message ?: error::class.simpleName,
+                lastError = detail,
             )
+            // 镜像不存在时给出可操作的错误码，避免 App 只看到笼统的部署失败。
+            if (isImageMissing(detail)) {
+                throw ContainerException(
+                    ContainerError(
+                        code = "unsupported_image",
+                        message = "Image ${profile.imageRef} is not available in the registry",
+                        status = 409,
+                    ),
+                )
+            }
             throw ContainerException(
                 ContainerError(
                     code = "container_deploy_failed",
-                    message = "Failed to deploy container: ${error.message ?: error::class.simpleName}",
+                    message = "Failed to deploy container: $detail",
                     status = 500,
                 ),
             )
         }
+    }
+
+    private fun isImageMissing(detail: String): Boolean {
+        val markers = listOf("not found", "manifest unknown", "failed to resolve reference")
+        return markers.any { detail.contains(it, ignoreCase = true) }
     }
 
     override fun list(): List<ContainerSummary> {
