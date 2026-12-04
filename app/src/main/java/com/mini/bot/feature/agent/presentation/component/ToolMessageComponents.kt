@@ -84,11 +84,13 @@ import compose.icons.feathericons.Database
 import compose.icons.feathericons.Edit3
 import compose.icons.feathericons.FileText
 import compose.icons.feathericons.Globe
+import compose.icons.feathericons.HardDrive
 import compose.icons.feathericons.HelpCircle
 import compose.icons.feathericons.Image
 import compose.icons.feathericons.Search
 import compose.icons.feathericons.Terminal
 import compose.icons.feathericons.Tool
+import compose.icons.feathericons.UploadCloud
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -567,7 +569,7 @@ private suspend fun AwaitPointerEventScope.awaitTapOrSwipe(
 private fun ToolOriginIcon(origin: MessageOrigin) {
     val cloud = origin == MessageOrigin.CLOUD
     Icon(
-        imageVector = if (cloud) FeatherIcons.Server else FeatherIcons.HardDrive,
+        imageVector = if (cloud) FeatherIcons.UploadCloud else FeatherIcons.HardDrive,
         contentDescription = if (cloud) "云端容器执行" else "本地容器执行",
         tint = if (cloud) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.size(12.dp)
