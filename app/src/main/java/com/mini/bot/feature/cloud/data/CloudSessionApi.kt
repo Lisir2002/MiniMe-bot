@@ -1,0 +1,422 @@
+package com.mini.bot.feature.cloud.data
+
+import android.content.Context
+import com.mini.bot.feature.settings.data.local.CloudDeployStore
+import com.mini.bot.feature.settings.domain.model.AIProviderConfig
+import com.mini.bot.feature.settings.domain.model.ProviderType
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+@Serializable
+data class CloudContainer(
+    val profile: CloudContainerProfile,
+    val instance: CloudContainerInstance,
+)
+
+@Serializable
+data class CloudContainerProfile(
+    val id: String,
+    val name: String = "",
+    val imageRef: String = "",
+)
+
+@Serializable
+data class CloudContainerInstance(
+    val id: String = "",
+    val profileId: String = "",
+    val containerId: String? = null,
+    val phase: String = "",
+)
+
+@Serializable
+data class CloudSessionSummary(
+    val id: String,
+    val profileId: String = "",
+    val title: String = "",
+    val lastSeq: Long = 0,
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+
+@Serializable
+data class CloudSnapshot(
+    val session: CloudSessionSummary,
+    val messages: List<CloudMessage> = emptyList(),
+    val lastSeq: Long = 0,
+    val pendingApprovals: List<String> = emptyList(),
+    val modelBindingId: String? = null,
+)
+
+@Serializable
+data class CloudMessage(
+    val id: String = "",
+    val role: String = "",
+    val content: String = "",
+    val turnId: String? = null,
+)
+
+@Serializable
+data class CloudEvent(
+    val seq: Long = 0,
+    val turnId: String? = null,
+    val type: String = "",
+    val payload: JsonObject? = null,
+)
+
+@Serializable
+data class CloudTurnCreated(
+    val turnId: String,
+    val seq: Long = 0,
+    val status: String = "",
+)
+
+@Serializable
+private data class CloudCreateSessionBody(
+    val profileId: String,
+    val title: String,
+    val modelBindingId: String? = null,
+)
+
+@Serializable
+private data class CloudCreateTurnBody(
+    val clientMessageId: String,
+    val content: String,
+    val attachments: List<String> = emptyList(),
+)
+
+@Serializable
+private data class CloudApprovalDecisionBody(
+    val decision: String,
+    val reason: String? = null,
+)
+
+@Serializable
+private data class CloudCreateCredentialBody(
+    val provider: String,
+    val baseUrl: String,
+    val secret: String,
+    val displayName: String? = null,
+)
+
+@Serializable
+private data class CloudCreateDefinitionBody(
+    val provider: String,
+    val model: String,
+    val displayName: String,
+    val contextWindow: Int = 32_768,
+)
+
+@Serializable
+private data class CloudCreateBindingBody(
+    val profileId: String,
+    val modelDefinitionId: String,
+    val credentialId: String,
+)
+
+@Serializable
+data class CloudCredential(
+    val id: String,
+    val provider: String = "",
+    val baseUrl: String = "",
+    val status: String = "",
+)
+
+@Serializable
+data class CloudModelDefinition(
+    val id: String,
+    val provider: String = "",
+    val model: String = "",
+)
+
+@Serializable
+data class CloudModelBinding(
+    val id: String,
+    val profileId: String = "",
+    val modelDefinitionId: String = "",
+    val credentialId: String = "",
+    val status: String = "",
+)
+
+@Serializable
+private data class CloudApiError(
+    val code: String = "",
+    val message: String = "",
+)
+
+class CloudSessionException(
+    val code: String,
+    override val message: String,
+) : Exception(message)
+
+/**
+ * 云容器与会话的最小客户端。
+ *
+ * 连接参数取自部署向导写入的同一份本地状态（地址明文、设备令牌加密），
+ * 因此配对一次后所有云端操作共用同一个身份。会话事件走 SSE，断线后按 seq 续读。
+ */
+class CloudSessionApi(context: Context) {
+    private val store = CloudDeployStore(context)
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    val isConfigured: Boolean
+        get() = store.loadEndpoint().isNotBlank() && !store.loadDeviceToken().isNullOrBlank()
+
+    val serverUrl: String
+        get() = store.loadEndpoint()
+
+    suspend fun listContainers(): List<CloudContainer> =
+        getJson("/api/v1/containers").let { body ->
+            json.decodeFromString(ListSerializer(CloudContainer.serializer()), body)
+        }
+
+    suspend fun listSessions(): List<CloudSessionSummary> =
+        getJson("/api/v1/sessions").let { body ->
+            json.decodeFromString(ListSerializer(CloudSessionSummary.serializer()), body)
+        }
+
+    suspend fun createSession(profileId: String, title: String, modelBindingId: String?): CloudSessionSummary {
+        val body = json.encodeToString(
+            CloudCreateSessionBody.serializer(),
+            CloudCreateSessionBody(profileId, title, modelBindingId),
+        )
+        return json.decodeFromString(
+            CloudSessionSummary.serializer(),
+            postJson("/api/v1/sessions", body),
+        )
+    }
+
+    suspend fun snapshot(sessionId: String): CloudSnapshot = json.decodeFromString(
+        CloudSnapshot.serializer(),
+        getJson("/api/v1/sessions/$sessionId/snapshot"),
+    )
+
+    suspend fun createTurn(sessionId: String, text: String): CloudTurnCreated {
+        val body = json.encodeToString(
+            CloudCreateTurnBody.serializer(),
+            CloudCreateTurnBody(clientMessageId = "app-${System.currentTimeMillis()}", content = text),
+        )
+        return json.decodeFromString(
+            CloudTurnCreated.serializer(),
+            postJson("/api/v1/sessions/$sessionId/turns", body),
+        )
+    }
+
+    suspend fun events(sessionId: String, afterSeq: Long): List<CloudEvent> =
+        getJson("/api/v1/sessions/$sessionId/events?afterSeq=$afterSeq").let { body ->
+            json.decodeFromString(ListSerializer(CloudEvent.serializer()), body)
+        }
+
+    suspend fun decideApproval(turnId: String, approvalId: String, approve: Boolean) {
+        val body = json.encodeToString(
+            CloudApprovalDecisionBody.serializer(),
+            CloudApprovalDecisionBody(decision = if (approve) "approve" else "reject"),
+        )
+        postJson("/api/v1/turns/$turnId/approvals/$approvalId", body)
+    }
+
+    /** 订阅会话事件流；调用方按 seq 去重，断开后可用 afterSeq 续读。 */
+    fun stream(sessionId: String, afterSeq: Long): Flow<CloudEvent> = callbackFlow {
+        val request = authorizedRequest(
+            path = "/api/v1/sessions/$sessionId/stream?afterSeq=$afterSeq",
+            accept = "text/event-stream",
+        )
+        val call = client.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+            .newCall(request)
+        val thread = Thread {
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        close(CloudSessionException("stream_failed", "HTTP ${response.code}"))
+                        return@use
+                    }
+                    val source = response.body?.source() ?: return@use
+                    while (true) {
+                        val firstLine = source.readUtf8Line() ?: break
+                        val event = readFrame(firstLine, source::readUtf8Line) ?: continue
+                        trySend(event)
+                    }
+                    close()
+                }
+            } catch (error: Exception) {
+                close(error)
+            }
+        }.apply { isDaemon = true }
+        thread.start()
+        awaitClose {
+            call.cancel()
+            thread.interrupt()
+        }
+    }
+
+    // ── 模型同步：把本地提供商配置搬成云端凭据 + 定义 + 绑定 ──
+
+    suspend fun syncModel(provider: AIProviderConfig, profileId: String): CloudModelBinding {
+        require(provider.type == ProviderType.OPENAI) {
+            "云端当前只支持 OpenAI 兼容接口"
+        }
+        require(provider.apiKey.isNotBlank()) { "本地提供商缺少 API Key" }
+        val baseUrl = normalizeBaseUrl(provider.baseUrl)
+        val model = provider.selectedModel.ifBlank { provider.defaultModel }
+        require(model.isNotBlank()) { "本地提供商缺少模型名" }
+
+        val credentials = listCredentials()
+        val credential = credentials.firstOrNull { it.provider == provider.type.name.lowercase() && it.baseUrl == baseUrl }
+            ?: createCredential(provider, baseUrl)
+
+        val definitions = listDefinitions()
+        val definition = definitions.firstOrNull {
+            it.provider == provider.type.name.lowercase() && it.model == model
+        } ?: createDefinition(provider, model)
+
+        val bindings = listBindings(profileId)
+        bindings.firstOrNull {
+            it.modelDefinitionId == definition.id && it.credentialId == credential.id && it.status == "ACTIVE"
+        }?.let { return it }
+
+        val body = json.encodeToString(
+            CloudCreateBindingBody.serializer(),
+            CloudCreateBindingBody(profileId, definition.id, credential.id),
+        )
+        return json.decodeFromString(CloudModelBinding.serializer(), postJson("/api/v1/model-bindings", body))
+    }
+
+    private suspend fun createCredential(provider: AIProviderConfig, baseUrl: String): CloudCredential {
+        val body = json.encodeToString(
+            CloudCreateCredentialBody.serializer(),
+            CloudCreateCredentialBody(
+                provider = provider.type.name.lowercase(),
+                baseUrl = baseUrl,
+                secret = provider.apiKey,
+                displayName = provider.name,
+            ),
+        )
+        return json.decodeFromString(CloudCredential.serializer(), postJson("/api/v1/model-credentials", body))
+    }
+
+    private suspend fun createDefinition(provider: AIProviderConfig, model: String): CloudModelDefinition {
+        val body = json.encodeToString(
+            CloudCreateDefinitionBody.serializer(),
+            CloudCreateDefinitionBody(
+                provider = provider.type.name.lowercase(),
+                model = model,
+                displayName = "$model",
+            ),
+        )
+        return json.decodeFromString(CloudModelDefinition.serializer(), postJson("/api/v1/model-definitions", body))
+    }
+
+    // ── HTTP 基础 ──
+
+    private suspend fun getJson(path: String): String = execute(
+        authorizedRequest(path = path, accept = "application/json").get().build(),
+    )
+
+    private suspend fun postJson(path: String, body: String): String = execute(
+        authorizedRequest(path = path, accept = "application/json")
+            .post(body.toRequestBody(JSON_MEDIA))
+            .build(),
+    )
+
+    private suspend fun listCredentials(): List<CloudCredential> =
+        json.decodeFromString(ListSerializer(CloudCredential.serializer()), getJson("/api/v1/model-credentials"))
+
+    private suspend fun listDefinitions(): List<CloudModelDefinition> =
+        json.decodeFromString(ListSerializer(CloudModelDefinition.serializer()), getJson("/api/v1/model-definitions"))
+
+    private suspend fun listBindings(profileId: String): List<CloudModelBinding> =
+        json.decodeFromString(
+            ListSerializer(CloudModelBinding.serializer()),
+            getJson("/api/v1/model-bindings?profileId=$profileId"),
+        )
+
+    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
+        client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val error = runCatching {
+                    json.decodeFromString(CloudApiError.serializer(), body)
+                }.getOrNull()
+                throw CloudSessionException(
+                    code = error?.code.orEmpty().ifBlank { "http_${response.code}" },
+                    message = error?.message.orEmpty().ifBlank { "HTTP ${response.code}" },
+                )
+            }
+            body
+        }
+    }
+
+    private fun authorizedRequest(path: String, accept: String): Request.Builder {
+        val token = store.loadDeviceToken()
+        if (token.isNullOrBlank()) throw CloudSessionException("not_paired", "请先在部署向导完成配对")
+        val baseUrl = store.loadEndpoint().trimEnd('/')
+        if (baseUrl.isBlank()) throw CloudSessionException("not_paired", "请先在部署向导填写控制面地址")
+        return Request.Builder()
+            .url("$baseUrl$path")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", accept)
+            .header("User-Agent", "Mini-AIBOT-Android")
+    }
+
+    private fun normalizeBaseUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        return when {
+            trimmed.endsWith("/chat/completions") -> trimmed.removeSuffix("/chat/completions")
+            Regex("/v\\d+$").containsMatchIn(trimmed) -> trimmed
+            else -> "$trimmed/v1"
+        }
+    }
+
+    /** 读一帧 SSE：复用 id/event/data 行，空行结束；返回 null 表示该帧是心跳或无法解析。 */
+    private fun readFrame(firstLine: String?, nextLine: () -> String?): CloudEvent? {
+        var data = StringBuilder()
+        var line = firstLine
+        while (line != null) {
+            if (line.isEmpty()) break
+            when {
+                line.startsWith("data:") -> data.append(line.removePrefix("data:").trim())
+                line.startsWith(":") -> Unit
+            }
+            line = nextLine()
+        }
+        if (data.isEmpty()) return null
+        return runCatching {
+            json.decodeFromString(CloudEvent.serializer(), data.toString())
+        }.getOrNull()
+    }
+
+    private companion object {
+        val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    }
+}
+
+fun JsonObject.string(key: String): String? = this[key]?.let { element ->
+    runCatching { element.jsonPrimitive.content }.getOrNull()
+}

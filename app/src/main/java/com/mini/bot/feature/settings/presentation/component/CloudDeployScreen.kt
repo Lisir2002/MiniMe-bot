@@ -96,7 +96,8 @@ private enum class CloudDeployStep {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CloudDeployScreen(
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onOpenCloudSession: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val applicationContext = context.applicationContext
@@ -231,7 +232,8 @@ internal fun CloudDeployScreen(
                 CloudDeployStep.Done -> DoneStep(
                     endpoint = endpoint,
                     container = createdContainer,
-                    onBackToContainer = onNavigateBack
+                    onBackToContainer = onNavigateBack,
+                    onOpenCloudSession = onOpenCloudSession
                 )
             }
         }
@@ -1044,7 +1046,8 @@ private fun SelectableRow(
 private fun DoneStep(
     endpoint: CloudControlPlaneEndpoint?,
     container: CloudContainerSummary?,
-    onBackToContainer: () -> Unit
+    onBackToContainer: () -> Unit,
+    onOpenCloudSession: () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -1087,10 +1090,16 @@ private fun DoneStep(
             color = MaterialTheme.semanticColors.subtleText
         )
         Button(
-            onClick = onBackToContainer,
+            onClick = onOpenCloudSession,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = Spacing.md)
+        ) {
+            Text(stringResource(R.string.cloud_workspace_open_session))
+        }
+        TextButton(
+            onClick = onBackToContainer,
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(stringResource(R.string.cloud_deploy_back_to_container))
         }

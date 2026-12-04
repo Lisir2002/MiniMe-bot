@@ -200,6 +200,7 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     PluginPage(R.string.settings_plugin_page_title),
     Container(R.string.settings_container),
     CloudDeploy(R.string.cloud_deploy_title),
+    CloudWorkspace(R.string.cloud_workspace_title),
     ContainerDownloads(R.string.container_download_image),
     Proxy(R.string.proxy_title),
     Log(R.string.settings_log),
@@ -1544,7 +1545,12 @@ fun SettingsScreen(
                     }
                 )
                 SettingsSection.CloudDeploy -> CloudDeployScreen(
-                    onNavigateBack = { section = SettingsSection.Container }
+                    onNavigateBack = { section = SettingsSection.Container },
+                    onOpenCloudSession = { section = SettingsSection.CloudWorkspace }
+                )
+                SettingsSection.CloudWorkspace -> com.mini.bot.feature.cloud.presentation.CloudWorkspaceScreen(
+                    providers = providers,
+                    onNavigateBack = { section = SettingsSection.Menu }
                 )
                 SettingsSection.ContainerDownloads -> ContainerImageDownloadSection(
                     catalog = imageCatalog,
@@ -2407,6 +2413,12 @@ internal fun SettingsMenu(
                 icon = FeatherIcons.HardDrive,
                 title = stringResource(SettingsSection.Container.titleRes),
                 onClick = { onOpen(SettingsSection.Container) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Cloud,
+                title = stringResource(SettingsSection.CloudWorkspace.titleRes),
+                onClick = { onOpen(SettingsSection.CloudWorkspace) }
             )
             SettingsDivider()
             SettingsRow(

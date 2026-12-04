@@ -2412,7 +2412,7 @@
     <string name="cloud_deploy_ip_warning">HTTP sends device tokens and session content in plaintext. Use it only briefly for testing.</string>
     <string name="cloud_deploy_finish">Finish and save</string>
     <string name="cloud_deploy_done_title">Cloud container created</string>
-    <string name="cloud_deploy_done_desc">The container has been created. Cloud sessions, files, and terminal access will follow in later versions.</string>
+    <string name="cloud_deploy_done_desc">Container created. Open the cloud session and let the remote agent work inside the container.</string>
     <string name="cloud_deploy_back_to_container">Back to Container &amp; Images</string>
     <string name="cloud_deploy_error_empty">Enter a server address</string>
     <string name="cloud_deploy_error_https">Domains require HTTPS; enter example.com or https://example.com</string>
@@ -2456,4 +2456,26 @@
     <string name="cloud_deploy_error_network">Cannot reach the control plane. Check the network, address, and certificate.</string>
     <string name="cloud_deploy_error_server">Operation failed (%1$s)</string>
     <string name="cloud_deploy_change_address">Change address</string>
+    <string name="cloud_workspace_title">Cloud sessions</string>
+    <string name="cloud_workspace_entry_title">Cloud sessions</string>
+    <string name="cloud_workspace_entry_desc">Open a cloud container and let the remote agent work</string>
+    <string name="cloud_workspace_not_paired">Pair a control plane first in "Deploy cloud container".</string>
+    <string name="cloud_workspace_empty">No cloud container yet. Create one in "Deploy cloud container".</string>
+    <string name="cloud_workspace_open">Open</string>
+    <string name="cloud_workspace_refresh">Refresh</string>
+    <string name="cloud_workspace_model">Model: %1$s</string>
+    <string name="cloud_workspace_change_model">Switch model</string>
+    <string name="cloud_workspace_new_session">New session</string>
+    <string name="cloud_workspace_no_provider">Add an OpenAI-compatible provider (URL, key, model) in settings first; the cloud reuses this configuration.</string>
+    <string name="cloud_session_input_hint">Ask the cloud container to do something…</string>
+    <string name="cloud_session_send">Send</string>
+    <string name="cloud_session_approval_title">Approval required</string>
+    <string name="cloud_session_approval_approve">Approve</string>
+    <string name="cloud_session_approval_reject">Reject</string>
+    <string name="cloud_session_connecting">Connecting to cloud…</string>
+    <string name="cloud_session_connected">Connected</string>
+    <string name="cloud_session_reconnecting">Disconnected, reconnecting…</string>
+    <string name="cloud_session_syncing">Syncing local model to cloud…</string>
+    <string name="cloud_session_send_failed">Send failed: %1$s</string>
+    <string name="cloud_workspace_open_session">Open cloud session</string>
 </resources>

@@ -2411,7 +2411,7 @@
     <string name="cloud_deploy_ip_warning">HTTP 会明文传输设备令牌和会话内容，只建议测试阶段短时间使用。</string>
     <string name="cloud_deploy_finish">完成并保存</string>
     <string name="cloud_deploy_done_title">云端容器已创建</string>
-    <string name="cloud_deploy_done_desc">容器已创建。云会话、文件与终端接入将在后续版本继续完善。</string>
+    <string name="cloud_deploy_done_desc">容器已创建。可以直接进入云端会话，让云端的 Agent 在容器里干活。</string>
     <string name="cloud_deploy_back_to_container">返回容器与镜像</string>
     <string name="cloud_deploy_error_empty">请输入服务器地址</string>
     <string name="cloud_deploy_error_https">域名需要 HTTPS，请填 example.com 或 https://example.com</string>
@@ -2455,4 +2455,27 @@
     <string name="cloud_deploy_error_network">无法连接控制面，请检查网络、地址和证书</string>
     <string name="cloud_deploy_error_server">操作失败（%1$s）</string>
     <string name="cloud_deploy_change_address">返回修改地址</string>
+
+    <string name="cloud_workspace_title">云端会话</string>
+    <string name="cloud_workspace_entry_title">云端会话</string>
+    <string name="cloud_workspace_entry_desc">进入云端容器，让云端的 Agent 干活</string>
+    <string name="cloud_workspace_not_paired">还没有配对控制面，先在「部署云端容器」里完成配对。</string>
+    <string name="cloud_workspace_empty">还没有可用的云端容器，先在「部署云端容器」里创建一个。</string>
+    <string name="cloud_workspace_open">进入</string>
+    <string name="cloud_workspace_refresh">刷新</string>
+    <string name="cloud_workspace_model">模型：%1$s</string>
+    <string name="cloud_workspace_change_model">切换模型</string>
+    <string name="cloud_workspace_new_session">新建会话</string>
+    <string name="cloud_workspace_no_provider">先在设置里添加一个 OpenAI 兼容提供商（填写地址、Key 和模型），云端会复用这份配置。</string>
+    <string name="cloud_session_input_hint">让云端容器执行点什么…</string>
+    <string name="cloud_session_send">发送</string>
+    <string name="cloud_session_approval_title">需要你确认</string>
+    <string name="cloud_session_approval_approve">同意执行</string>
+    <string name="cloud_session_approval_reject">拒绝</string>
+    <string name="cloud_session_connecting">正在连接云端…</string>
+    <string name="cloud_session_connected">已连接</string>
+    <string name="cloud_session_reconnecting">连接中断，正在重连…</string>
+    <string name="cloud_session_syncing">正在把本地模型同步到云端…</string>
+    <string name="cloud_session_send_failed">发送失败：%1$s</string>
+    <string name="cloud_workspace_open_session">进入云端会话</string>
 </resources>
