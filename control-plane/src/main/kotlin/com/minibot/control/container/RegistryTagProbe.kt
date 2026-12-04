@@ -3,6 +3,11 @@ package com.minibot.control.container
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 
 /**
@@ -14,6 +19,7 @@ import org.slf4j.LoggerFactory
  */
 object RegistryTagProbe {
     private val logger = LoggerFactory.getLogger(RegistryTagProbe::class.java)
+    private val json = Json { ignoreUnknownKeys = true }
 
     fun list(imageRegistry: String, username: String?, token: String?): Set<String>? {
         val reference = imageRegistry.trim().removeSuffix("/")
@@ -43,18 +49,26 @@ object RegistryTagProbe {
         } ?: return null
 
         val body = httpGet(tokenUrl, basicAuth = basicAuth(username, token)) ?: return null
-        return JSON_TOKEN.find(body)?.groupValues?.get(1)
-            ?: JSON_ACCESS_TOKEN.find(body)?.groupValues?.get(1)
+        return tokenFromJson(body)
     }
 
     private fun fetchTags(host: String, repository: String, authToken: String?): Set<String> {
-        val url = "https://$host/v2/$repository/tags/list?n=200"
-        val body = httpGet(url, bearer = authToken) ?: return emptySet()
-        val raw = JSON_TAGS.find(body)?.groupValues?.get(1).orEmpty()
-        return raw.split(',')
-            .map { it.trim().trim('"') }
-            .filter { it.isNotEmpty() }
-            .toSet()
+        val body = httpGet("https://$host/v2/$repository/tags/list?n=200", bearer = authToken) ?: return emptySet()
+        return tagsFromJson(body)
+    }
+
+    /** 从 token 响应里取出 bearer 令牌，GHCR 用 token 字段，Docker Hub 用 access_token 字段。 */
+    internal fun tokenFromJson(body: String): String? {
+        val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return null
+        return root["token"]?.jsonPrimitive?.contentOrNull
+            ?: root["access_token"]?.jsonPrimitive?.contentOrNull
+    }
+
+    /** 从 tags 响应里取出标签集合；格式异常时返回空集合。 */
+    internal fun tagsFromJson(body: String): Set<String> {
+        val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull() ?: return emptySet()
+        val tags = root["tags"]?.jsonArray ?: return emptySet()
+        return tags.mapNotNull { it.jsonPrimitive.contentOrNull }.toSet()
     }
 
     private fun httpGet(url: String, basicAuth: String? = null, bearer: String? = null): String? {
@@ -68,8 +82,11 @@ object RegistryTagProbe {
             bearer?.let { setRequestProperty("Authorization", "Bearer $it") }
         }
         return try {
-            if (connection.responseCode !in 200..299) return null
-            connection.inputStream.bufferedReader().use { it.readText() }
+            if (connection.responseCode !in 200..299) {
+                null
+            } else {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            }
         } finally {
             connection.disconnect()
         }
@@ -80,8 +97,4 @@ object RegistryTagProbe {
         val raw = "$username:$token".toByteArray(Charsets.UTF_8)
         return Base64.getEncoder().encodeToString(raw)
     }
-
-    private val JSON_TOKEN = Regex(""""token"\s*:\s*"([^"]+)"""")
-    private val JSON_ACCESS_TOKEN = Regex(""""access_token"\s*:\s*"([^"]+)"""")
-    private val JSON_TAGS = Regex(""""tags"\s*:\s*\[([^\]]*)\]"""")
 }
