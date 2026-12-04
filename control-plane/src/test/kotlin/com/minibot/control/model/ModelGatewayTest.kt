@@ -126,16 +126,54 @@ class ModelGatewayTest {
         }
     }
 
+    @Test
+    fun `arbitrary provider names use the openai compatible endpoint`() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newSingleThreadExecutor()
+        server.createContext("/v1/chat/completions") { exchange ->
+            exchange.requestBody.use { it.readBytes() }
+            exchange.responseHeaders.add("Content-Type", "text/event-stream")
+            exchange.sendResponseHeaders(200, 0)
+            val events = "data: {\"choices\":[{\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            exchange.responseBody.use { it.write(events.toByteArray()) }
+        }
+        server.start()
+        try {
+            val service = service("http://127.0.0.1:${server.address.port}/v1", provider = "mimo")
+            val result = gateway(service).stream(
+                binding = service.resolve(BINDING_ID, PROFILE_ID),
+                request = ModelCallRequest(
+                    model = "mimo-v2.6-flash",
+                    messages = listOf(ModelGatewayMessage("user", "你好")),
+                ),
+            ) { }
+            assertEquals("好", result.text)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `anthropic provider is rejected as unsupported`() = runBlocking {
+        val service = service("https://api.anthropic.com/v1", provider = "anthropic")
+        assertFailsWith<ModelException> {
+            gateway(service).stream(
+                binding = service.resolve(BINDING_ID, PROFILE_ID),
+                request = ModelCallRequest("claude", listOf(ModelGatewayMessage("user", "hi"))),
+            ) { }
+        }
+    }
+
     private fun gateway(service: ModelService): ModelGateway = ModelGateway(service)
 
-    private fun service(baseUrl: String): ModelService {
+    private fun service(baseUrl: String, provider: String = "openai"): ModelService {
         val store = FakeModelStore()
         val vault = SecretVault(KEY)
         val encrypted = vault.encrypt("sk-test")
         val credential = ProviderCredential(
             id = UUID.randomUUID().toString(),
             scope = CredentialScope.CLOUD_SERVER,
-            provider = "openai",
+            provider = provider,
             baseUrl = baseUrl,
             encryptedSecret = encrypted.ciphertext,
             secretNonce = encrypted.nonce,
@@ -147,7 +185,7 @@ class ModelGatewayTest {
         store.credentials[credential.id] = credential
         store.definitions[DEFINITION_ID] = ModelDefinition(
             id = DEFINITION_ID,
-            provider = "openai",
+            provider = provider,
             model = "gpt-4o-mini",
             displayName = "GPT-4o mini",
             capabilitiesJson = "[]",

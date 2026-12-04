@@ -36,7 +36,9 @@ class ModelGateway(
         request: ModelCallRequest,
         onDelta: suspend (String) -> Unit,
     ): ModelCallResult {
-        if (binding.credential.provider !in OPENAI_COMPATIBLE_PROVIDERS) {
+        // 除明确走非 OpenAI 协议的 provider 外，其余一律按 OpenAI 兼容接口调用；
+        // 自定义端点的 provider 名由用户自由填写，不能因此拒绝。
+        if (binding.credential.provider in NON_OPENAI_PROVIDERS) {
             throw ModelException(
                 "model_not_supported",
                 "Provider ${binding.credential.provider} is not supported by this runtime",
@@ -241,12 +243,11 @@ class ModelGateway(
     private companion object {
         const val MAX_RETRIES = 2
         const val RETRY_BASE_MS = 1_000L
-        val OPENAI_COMPATIBLE_PROVIDERS = setOf(
-            "openai",
-            "openai_compatible",
-            "custom",
-            "deepseek",
-            "moonshot",
+        val NON_OPENAI_PROVIDERS = setOf(
+            "anthropic",
+            "claude",
+            "gemini",
+            "google",
         )
     }
 }

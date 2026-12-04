@@ -1,5 +1,6 @@
 package com.minibot.control.container
 
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
@@ -22,6 +23,7 @@ class VolumeManager(private val dataDir: Path) {
         ).forEach { directory ->
             Files.createDirectories(directory)
             setDirectoryPermissions(directory)
+            alignOwnerWithContainerUser(directory)
         }
 
         return VolumeLayout(
@@ -52,6 +54,21 @@ class VolumeManager(private val dataDir: Path) {
         return volumesRoot.resolve(uuid.toString()).normalize()
     }
 
+    // 容器内以 minibot(1000:1000) 运行；控制面进程用户与之不同（例如以 root 启动）时，
+    // 需要把挂载目录交给容器用户，否则容器内对 /workspace 无读写权限。
+    private fun alignOwnerWithContainerUser(path: Path) {
+        try {
+            Files.setAttribute(path, "unix:uid", CONTAINER_UID)
+            Files.setAttribute(path, "unix:gid", CONTAINER_GID)
+        } catch (_: IOException) {
+            // 当前进程无权调整归属时保持现状，由服务运行用户保证一致。
+        } catch (_: UnsupportedOperationException) {
+            // 非 POSIX 文件系统。
+        } catch (_: IllegalArgumentException) {
+            // 不支持 unix:* 属性的文件系统。
+        }
+    }
+
     private fun setDirectoryPermissions(path: Path) {
         try {
             Files.setPosixFilePermissions(
@@ -68,5 +85,10 @@ class VolumeManager(private val dataDir: Path) {
         } catch (_: UnsupportedOperationException) {
             // Non-POSIX filesystem.
         }
+    }
+
+    private companion object {
+        const val CONTAINER_UID = 1000
+        const val CONTAINER_GID = 1000
     }
 }
