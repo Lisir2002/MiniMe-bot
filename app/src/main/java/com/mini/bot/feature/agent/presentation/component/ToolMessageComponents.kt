@@ -560,14 +560,6 @@ private suspend fun AwaitPointerEventScope.awaitTapOrSwipe(
 }
 
 /**
- * 工具状态图标：按工具类型给出字形（文件 / 终端 / 搜索 / 任务…），并按状态着色——
- * 运行中脉冲、失败整枚图标转红、成功回到中性色（满屏绿色会抢注意力）。
- *
- * 失败不再额外挂一枚警示图标：行首图标格保持一枚字形，状态只由颜色与读屏语义表达，
- * 免得同一行出现两个图标、行首位置还随成败跳动。色弱用户靠 [statusLabel]（读屏）分辨成败。
- */
-@Composable
-/**
  * 执行来源角标：云端容器与本地容器用不同图标，一眼区分这条工具跑在哪里。
  * 只做视觉区分，尺寸压到 12dp，不抢工具名与路径的位置。
  */
@@ -575,13 +567,21 @@ private suspend fun AwaitPointerEventScope.awaitTapOrSwipe(
 private fun ToolOriginIcon(origin: MessageOrigin) {
     val cloud = origin == MessageOrigin.CLOUD
     Icon(
-        imageVector = if (cloud) FeatherIcons.Cloud else FeatherIcons.HardDrive,
+        imageVector = if (cloud) FeatherIcons.Server else FeatherIcons.HardDrive,
         contentDescription = if (cloud) "云端容器执行" else "本地容器执行",
         tint = if (cloud) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.size(12.dp)
     )
 }
 
+/**
+ * 工具状态图标：按工具类型给出字形（文件 / 终端 / 搜索 / 任务…），并按状态着色——
+ * 运行中脉冲、失败整枚图标转红、成功回到中性色（满屏绿色会抢注意力）。
+ *
+ * 失败不再额外挂一枚警示图标：行首图标格保持一枚字形，状态只由颜色与读屏语义表达，
+ * 免得同一行出现两个图标、行首位置还随成败跳动。色弱用户靠 [statusLabel]（读屏）分辨成败。
+ */
+@Composable
 internal fun ToolStatusIcon(running: Boolean, isError: Boolean, toolName: String?) {
     val tint = when {
         isError -> DiffRemoveText

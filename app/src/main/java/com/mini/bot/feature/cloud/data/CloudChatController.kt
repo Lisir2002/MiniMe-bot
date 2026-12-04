@@ -1,7 +1,7 @@
 package com.mini.bot.feature.cloud.data
 
 import android.content.Context
-import com.mini.bot.feature.agent.domain.model.MessageRole
+import com.mini.bot.feature.agent.presentation.MessageRole
 import com.mini.bot.feature.agent.presentation.AgentUIMessage
 import com.mini.bot.feature.agent.presentation.MessageOrigin
 import kotlinx.coroutines.CoroutineScope
