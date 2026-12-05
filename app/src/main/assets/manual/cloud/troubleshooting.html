@@ -49,6 +49,8 @@ journalctl -u minibot-control -f           # 实时跟踪
 <p>容器可能已停止或崩溃。<code>docker ps -a | grep minibot-</code> 看状态，<code>docker logs minibot-xxxx --tail 100</code> 看原因，必要时在手机端重启容器。</p>
 <p><strong>模型返回 <code>Model connection failed</code></strong></p>
 <p>凭据或地址有问题：确认服务器能访问该接口地址（<code>curl -v &lt;接口地址&gt;</code>），确认模型名在服务端存在，必要时重新同步。</p>
+<p><strong>云端会话跑到一半提示工具步数用尽</strong></p>
+<p>控制面给单轮对话设了模型调用轮数上限，默认 200 轮。本地 Agent 不设这个上限，所以同一个任务在手机上能跑完、在云端却会中途停下。确实需要更长时，在 <code>/etc/minibot/control.env</code> 里把 <code>MINIBOT_MAX_MODEL_STEPS</code> 调大（最大 1000）并重启服务。</p>
 <p><strong>配对失败提示 <code>device_already_paired</code></strong></p>
 <p>服务端已绑定过一台设备，先解除再配对，见<a href="pairing.html">配对与设备</a>。</p>
 <p><strong>打不开 8787 端口</strong></p>

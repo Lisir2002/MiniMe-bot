@@ -117,6 +117,7 @@ fun main(args: Array<String>) {
             models = modelService,
             gateway = modelGateway,
             tools = toolExecutor,
+            maxModelSteps = config.maxModelSteps,
         ),
     )
     val sessionService = SessionService(
@@ -128,6 +129,10 @@ fun main(args: Array<String>) {
         approvals = approvalService,
     )
     turnScheduler.approvalStatus = { approvalId -> approvalService.find(approvalId)?.status }
+    logger.info(
+        "Turn loop limit: maxModelSteps={} (MINIBOT_MAX_MODEL_STEPS)",
+        config.maxModelSteps,
+    )
     approvalService.onResolved = { approval ->
         if (approval.status in setOf(
                 ApprovalStatus.APPROVED,

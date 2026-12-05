@@ -35,6 +35,10 @@ journalctl -u minibot-control -f           # 实时跟踪
 
 凭据或地址有问题：确认服务器能访问该接口地址（`curl -v <接口地址>`），确认模型名在服务端存在，必要时重新同步。
 
+**云端会话跑到一半提示工具步数用尽**
+
+控制面给单轮对话设了模型调用轮数上限，默认 200 轮。本地 Agent 不设这个上限，所以同一个任务在手机上能跑完、在云端却会中途停下。确实需要更长时，在 `/etc/minibot/control.env` 里把 `MINIBOT_MAX_MODEL_STEPS` 调大（最大 1000）并重启服务。
+
 **配对失败提示 `device_already_paired`**
 
 服务端已绑定过一台设备，先解除再配对，见[配对与设备](/cloud/pairing)。

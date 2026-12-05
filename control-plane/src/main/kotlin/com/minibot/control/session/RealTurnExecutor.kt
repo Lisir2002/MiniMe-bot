@@ -32,6 +32,7 @@ class RealTurnExecutor(
     private val models: ModelService,
     private val gateway: ModelGateway,
     private val tools: ToolExecutor? = null,
+    private val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -67,7 +68,7 @@ class RealTurnExecutor(
             }
         }
 
-        while (step < MAX_MODEL_STEPS) {
+        while (step < maxModelSteps) {
             step++
             val messageId = UUID.randomUUID().toString()
             store.createMessage(
@@ -200,7 +201,7 @@ class RealTurnExecutor(
 
         throw ModelException(
             "tool_loop_limit",
-            "The model exceeded the maximum number of tool steps",
+            "The model exceeded the maximum number of tool steps ($maxModelSteps)",
             409,
         )
     }
@@ -395,7 +396,7 @@ class RealTurnExecutor(
     }
 
     private companion object {
-        const val MAX_MODEL_STEPS = 8
+        const val DEFAULT_MAX_MODEL_STEPS = 200
     }
 }
 
