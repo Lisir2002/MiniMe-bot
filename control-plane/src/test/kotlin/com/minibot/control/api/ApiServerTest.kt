@@ -144,7 +144,9 @@ class ApiServerTest {
         val response = client.get("/api/v1/sessions") {
             header(HttpHeaders.Authorization, "Bearer ${body.deviceToken}")
         }
+        // 列表非空才走 SessionSummary 的元素序列化；空列表会绕过它，所以这里必须带一条记录。
         assertEquals(HttpStatusCode.OK, response.status)
+        assertTrue(response.bodyAsText().contains(NoopSessionOperations.SEEDED_SESSION_ID))
     }
 
     @Test
@@ -190,8 +192,21 @@ class ApiServerTest {
 
 
 private object NoopSessionOperations : SessionOperations {
+    const val SEEDED_SESSION_ID = "11111111-1111-1111-1111-111111111111"
+
     override fun createSession(request: CreateSessionRequest): SessionRecord = unsupported()
-    override fun listSessions(): List<SessionRecord> = emptyList()
+    override fun listSessions(): List<SessionRecord> = listOf(
+        SessionRecord(
+            id = SEEDED_SESSION_ID,
+            profileId = "profile-1",
+            workspaceId = null,
+            title = "seeded",
+            modelBindingId = null,
+            lastSeq = 0,
+            createdAt = "2026-12-05T00:00:00Z",
+            updatedAt = "2026-12-05T00:00:00Z",
+        )
+    )
     override fun snapshot(sessionId: String): SessionSnapshot = unsupported()
     override fun createTurn(sessionId: String, request: CreateTurnRequest): TurnCreation = unsupported()
     override fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord = unsupported()

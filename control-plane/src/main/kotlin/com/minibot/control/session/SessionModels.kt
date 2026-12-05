@@ -118,6 +118,7 @@ data class CreateTurnRequest(
     val attachments: List<String> = emptyList(),
 )
 
+@Serializable
 data class SessionSummary(
     val id: String,
     val profileId: String,
