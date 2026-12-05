@@ -70,7 +70,11 @@ object LinkOpener {
 
     private fun confirmExternal(context: Context, url: String) {
         val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
-        val dialogContext = context.activityOrNull() ?: context
+        // 插件这类只有 Application Context 的调用方弹不出对话框，直接交给系统浏览器。
+        val dialogContext = context.activityOrNull() ?: run {
+            openExternal(context, url)
+            return
+        }
         AlertDialog.Builder(dialogContext)
             .setTitle(R.string.link_open_external_title)
             .setMessage(
