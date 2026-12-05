@@ -110,6 +110,7 @@ internal fun MarkdownContent(
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val semantic = MaterialTheme.semanticColors
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     // markdownColor / markdownTypography / markdownPadding / markdownDimens / markdownComponents
     // 都是库提供的 @Composable 工厂函数（内部自带 remember 记忆化），不能也无需再套一层
@@ -304,6 +305,11 @@ internal fun MarkdownContent(
                 },
             )
 
+            // 正文链接统一交给 LinkOpener：按偏好走内置浏览器，外部浏览器首次要确认。
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalUriHandler provides
+                    com.mini.bot.core.util.LinkOpener.uriHandler(context),
+            ) {
             Markdown(
                 state = renderState,
                 modifier = modifier,
@@ -317,6 +323,7 @@ internal fun MarkdownContent(
                 components = mdComponents,
                 success = successRenderer,
             )
+            }
         } else if (loading != null) {
             loading()
         } else {

@@ -35,11 +35,16 @@ class SessionServiceTest {
             ),
         )
         assertEquals(TurnStatus.QUEUED, creation.turn.status)
-        assertEquals(1L, creation.turn.createdSeq)
+        // 序号被前一条 session.renamed 占掉，turn.created 顺延到 2。
+        assertEquals(2L, creation.turn.createdSeq)
         assertEquals(1, store.listTurns(session.id).size)
         assertEquals(1, store.latestMessages(session.id, 100).size)
         assertEquals(1, enqueued.size)
-        assertEquals("turn.created", store.listEvents(session.id, 0, 10).first().type)
+        // 首条消息会先派生标题并广播 session.renamed，再发 turn.created。
+        val events = store.listEvents(session.id, 0, 10)
+        assertEquals("session.renamed", events.first().type)
+        assertTrue(events.any { it.type == "turn.created" })
+        assertEquals("你好", store.findSession(session.id)?.title)
     }
 
     @Test

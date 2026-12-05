@@ -62,9 +62,7 @@ class ManualActivity : ComponentActivity() {
                     return when (url.scheme) {
                         "file" -> false
                         "http", "https" -> {
-                            runCatching {
-                                startActivity(Intent(Intent.ACTION_VIEW, url))
-                            }
+                            com.mini.bot.core.util.LinkOpener.open(this@ManualActivity, url.toString())
                             true
                         }
                         else -> true

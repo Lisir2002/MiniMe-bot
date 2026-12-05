@@ -24,6 +24,21 @@ internal const val DEFAULT_SFTP_CHANNEL_LIMIT = 3
 internal const val MIN_SFTP_CHANNEL_LIMIT = 1
 internal const val MAX_SFTP_CHANNEL_LIMIT = 20
 
+/** 聊天里的链接点开时用哪个浏览器。 */
+enum class LinkOpenMode {
+    /** 应用内置浏览器页，不离开 App。 */
+    INTERNAL,
+
+    /** 交给系统浏览器；首次会问「仅此一次 / 始终」。 */
+    EXTERNAL
+}
+
+/** 外部浏览器的确认结果；ASK 表示每次先问。 */
+enum class ExternalLinkChoice {
+    ASK,
+    ALWAYS
+}
+
 /** App 启动（含切换工作区）时进入哪个会话。 */
 enum class StartupSessionMode {
     /** 新开会话：复用当前工作区里还没发过消息的空会话，否则新建。 */
@@ -62,6 +77,8 @@ class GeneralSettingsRepository @Inject constructor(
         val GOAL_MAX_TURNS_KEY = intPreferencesKey("goal_max_turns")
         val GOAL_MAX_TOKENS_KEY = intPreferencesKey("goal_max_tokens")
         val DELETE_EXTERNAL_WORKSPACE_SESSIONS_KEY = booleanPreferencesKey("delete_external_workspace_sessions")
+        val LINK_OPEN_MODE_KEY = stringPreferencesKey("link_open_mode")
+        val EXTERNAL_LINK_CHOICE_KEY = stringPreferencesKey("external_link_choice")
         /** 「提示词」页使用说明公告已展示内容的哈希；无值或与当前内容哈希不一致时重新弹出。 */
         val PROMPTS_ANNOUNCEMENT_SHOWN_HASH_KEY = stringPreferencesKey("prompts_announcement_shown_hash")
 
@@ -96,6 +113,30 @@ class GeneralSettingsRepository @Inject constructor(
     }
 
     /** 启动时会话偏好流；未设置或值无法识别时回退到 [StartupSessionMode.NEW_SESSION]。 */
+    /** 链接打开方式；默认用内置浏览器，避免聊天里点一下就被系统浏览器打断。 */
+    val linkOpenModeFlow: Flow<LinkOpenMode> = context.generalDataStore.data.map { prefs ->
+        when (prefs[LINK_OPEN_MODE_KEY]) {
+            LinkOpenMode.EXTERNAL.name -> LinkOpenMode.EXTERNAL
+            else -> LinkOpenMode.INTERNAL
+        }
+    }
+
+    suspend fun setLinkOpenMode(mode: LinkOpenMode) {
+        context.generalDataStore.edit { it[LINK_OPEN_MODE_KEY] = mode.name }
+    }
+
+    /** 外部浏览器是否已经选了「始终」；没选过时每次都要确认。 */
+    val externalLinkChoiceFlow: Flow<ExternalLinkChoice> = context.generalDataStore.data.map { prefs ->
+        when (prefs[EXTERNAL_LINK_CHOICE_KEY]) {
+            ExternalLinkChoice.ALWAYS.name -> ExternalLinkChoice.ALWAYS
+            else -> ExternalLinkChoice.ASK
+        }
+    }
+
+    suspend fun setExternalLinkChoice(choice: ExternalLinkChoice) {
+        context.generalDataStore.edit { it[EXTERNAL_LINK_CHOICE_KEY] = choice.name }
+    }
+
     val startupSessionModeFlow: Flow<StartupSessionMode> = context.generalDataStore.data.map { prefs ->
         when (prefs[STARTUP_SESSION_MODE_KEY]) {
             StartupSessionMode.RECENT_SESSION.name -> StartupSessionMode.RECENT_SESSION

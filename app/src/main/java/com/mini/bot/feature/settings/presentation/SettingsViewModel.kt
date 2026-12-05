@@ -92,6 +92,7 @@ import com.mini.bot.feature.settings.data.repository.LogSettingsRepository
 import com.mini.bot.feature.settings.data.repository.ProxyConfig
 import com.mini.bot.feature.settings.data.repository.ProxySettingsRepository
 import com.mini.bot.feature.settings.data.repository.ScreenOnSettingsRepository
+import com.mini.bot.feature.settings.data.repository.LinkOpenMode
 import com.mini.bot.feature.settings.data.repository.StartupSessionMode
 import com.mini.bot.feature.settings.data.repository.ThemeSettingsRepository
 import com.mini.bot.feature.settings.data.repository.ToolSafetySettingsRepository
@@ -629,6 +630,9 @@ class SettingsViewModel @Inject constructor(
     private val _deleteExternalWorkspaceSessions = MutableStateFlow(false)
     val deleteExternalWorkspaceSessions: StateFlow<Boolean> = _deleteExternalWorkspaceSessions.asStateFlow()
 
+    private val _linkOpenMode = MutableStateFlow(LinkOpenMode.INTERNAL)
+    val linkOpenMode: StateFlow<LinkOpenMode> = _linkOpenMode.asStateFlow()
+
     private val _themeMode = MutableStateFlow(AppThemeMode.AUTO)
     val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
 
@@ -1082,6 +1086,12 @@ class SettingsViewModel @Inject constructor(
             launch {
                 generalSettingsRepository.deleteExternalWorkspaceSessionsFlow.collectLatest {
                     _deleteExternalWorkspaceSessions.value = it
+                }
+            }
+
+            launch {
+                generalSettingsRepository.linkOpenModeFlow.collectLatest {
+                    _linkOpenMode.value = it
                 }
             }
 
@@ -2577,6 +2587,13 @@ class SettingsViewModel @Inject constructor(
     fun setStartupSessionMode(mode: StartupSessionMode) {
         viewModelScope.launch {
             generalSettingsRepository.setStartupSessionMode(mode)
+        }
+    }
+
+    /** 聊天链接用内置浏览器还是外部浏览器；外部浏览器首次确认结果单独存。 */
+    fun setLinkOpenMode(mode: LinkOpenMode) {
+        viewModelScope.launch {
+            generalSettingsRepository.setLinkOpenMode(mode)
         }
     }
 

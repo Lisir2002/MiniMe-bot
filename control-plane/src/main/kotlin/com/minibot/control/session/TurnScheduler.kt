@@ -4,6 +4,7 @@ import com.minibot.control.container.ContainerException
 import com.minibot.control.container.ContainerService
 import com.minibot.control.model.ModelException
 import com.minibot.control.tool.ApprovalStatus
+import com.minibot.kernel.TurnEventTypes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,9 +49,28 @@ class TurnScheduler(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
-        val interrupted = runCatching { store.markRunningTurnsInterrupted() }
+        // 重启后先续跑，只有续跑次数用完的才落中断：模型与工具过程都在库里，
+        // 没有理由让用户重进会话只见一句「被中断」。
+        val requeued = runCatching { store.requeueRecoverableTurns() }
             .getOrElse {
-                logger.warn("Failed to recover interrupted turns", it)
+                logger.warn("Failed to requeue resumed turns", it)
+                emptyList()
+            }
+        requeued.forEach { turn ->
+            logger.info("Resuming turn {} after control plane restart", turn.id)
+            events.append(
+                sessionId = turn.sessionId,
+                turnId = turn.id,
+                messageId = null,
+                type = TurnEventTypes.TURN_RECOVERED,
+                payloadJson = buildJsonObject {
+                    put("reason", "control_plane_restarted")
+                }.toString(),
+            )
+        }
+        val interrupted = runCatching { store.interruptUnrecoverableTurns() }
+            .getOrElse {
+                logger.warn("Failed to interrupt exhausted turns", it)
                 emptyList()
             }
         interrupted.forEach { turn ->
@@ -58,9 +78,9 @@ class TurnScheduler(
                 sessionId = turn.sessionId,
                 turnId = turn.id,
                 messageId = null,
-                type = "turn.interrupted",
+                type = TurnEventTypes.TURN_INTERRUPTED,
                 payloadJson = buildJsonObject {
-                    put("reason", "control_plane_restarted")
+                    put("reason", "restart_retry_exhausted")
                 }.toString(),
             )
         }

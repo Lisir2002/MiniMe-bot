@@ -6,6 +6,8 @@ import com.minibot.control.container.DockerEngine
 import com.minibot.control.session.EventStore
 import com.minibot.control.session.SessionRecord
 import com.minibot.control.session.TurnRecord
+import com.minibot.kernel.ToolClass
+import com.minibot.kernel.ToolPolicy
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.BufferedWriter
@@ -59,7 +61,13 @@ class DockerToolExecutor(
         approvalId: String?,
     ): ToolResult {
         val startedAt = System.currentTimeMillis()
-        val risk = ShellRiskClassifier.classify(request.command)
+        // 只有 shell 命令需要按内容判风险；文件读写走内核里的固定分类，
+        // 读操作永远不会因为文件名里带 sudo 之类的词就被要求审批。
+        val risk = when (ToolPolicy.classOf(request.tool)) {
+            ToolClass.READ -> ToolRisk.SAFE
+            ToolClass.WRITE -> ToolRisk.DANGER
+            ToolClass.EXEC -> ShellRiskClassifier.classify(request.command)
+        }
         val timeoutMs = request.timeoutMs.coerceIn(1_000L, 600_000L)
         try {
             validate(request)
@@ -231,7 +239,7 @@ class DockerToolExecutor(
     }
 
     private fun validate(request: ToolRequest) {
-        if (request.tool != "shell.exec") {
+        if (request.tool !in SUPPORTED_TOOLS) {
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")
         }
         if (request.command.isBlank() || request.command.length > 32_768) {
@@ -289,6 +297,16 @@ class DockerToolExecutor(
             put("stdoutPreview", result.stdoutPreview.take(32_768))
             put("stderrPreview", result.stderrPreview.take(16_384))
         }.toString()
+    }
+
+    private companion object {
+        val SUPPORTED_TOOLS = setOf(
+            ToolPolicy.SHELL_EXEC,
+            ToolPolicy.FS_READ,
+            ToolPolicy.FS_LIST,
+            ToolPolicy.FS_SEARCH,
+            ToolPolicy.FS_WRITE,
+        )
     }
 }
 

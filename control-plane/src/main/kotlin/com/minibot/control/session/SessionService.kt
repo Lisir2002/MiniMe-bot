@@ -5,6 +5,8 @@ import com.minibot.control.container.ContainerService
 import com.minibot.control.model.ModelException
 import com.minibot.control.model.ModelService
 import com.minibot.control.tool.ApprovalService
+import com.minibot.kernel.TitlePolicy
+import com.minibot.kernel.TurnEventTypes
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -91,7 +93,16 @@ class SessionService(
         return findSession(sessionId)
     }
 
-    override fun listSessions(): List<SessionRecord> = store.listSessions()
+    override fun listSessions(): List<SessionRecord> {
+        val active = runCatching { store.activeTurnStatuses() }.getOrDefault(emptyMap())
+        val pending = runCatching { store.sessionsWithPendingApproval() }.getOrDefault(emptySet())
+        return store.listSessions().map { session ->
+            session.copy(
+                activeTurnStatus = active[session.id],
+                pendingApproval = session.id in pending,
+            )
+        }
+    }
 
     override fun snapshot(sessionId: String): SessionSnapshot {
         val session = findSession(sessionId)
@@ -149,6 +160,21 @@ class SessionService(
                 },
             )
         }.toString()
+        // 首条消息直接当标题，和本地列表一致：创建会话时先看到一句能检索的话，
+        // 之后由执行器在轮次结束时调用模型精修。
+        val firstMessage = content.isNotBlank() && store.latestMessages(sessionId, 1).isEmpty()
+        if (firstMessage) {
+            val title = TitlePolicy.derive(content)
+            if (store.updateSessionTitle(sessionId, title) != null) {
+                events.append(
+                    sessionId = sessionId,
+                    turnId = null,
+                    messageId = null,
+                    type = TurnEventTypes.SESSION_RENAMED,
+                    payloadJson = buildJsonObject { put("title", title) }.toString(),
+                )
+            }
+        }
         val creation = store.createTurn(sessionId, clientMessageId, content, contentJson)
         if (creation.events.isNotEmpty()) events.publish(creation.events)
         scheduler.enqueue(creation.turn)

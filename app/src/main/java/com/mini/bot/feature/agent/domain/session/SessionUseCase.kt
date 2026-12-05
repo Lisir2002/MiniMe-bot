@@ -118,11 +118,8 @@ class SessionUseCase @Inject constructor(
         return chatSessionDao.claimLegacySessions(sessionIds, workspaceRef.backendInstanceId, workspaceRef.workspaceId)
     }
 
-    fun deriveTitle(request: String): String {
-        val clean = request.trim().replace(Regex("\\s+"), " ")
-        return if (clean.length <= TITLE_MAX) clean.ifBlank { "新对话" }
-        else clean.take(TITLE_MAX) + "…"
-    }
+    /** 标题规则与云端共用 [com.minibot.kernel.TitlePolicy]，避免两边截断口径不一致。 */
+    fun deriveTitle(request: String): String = com.minibot.kernel.TitlePolicy.derive(request)
 
     /** 删除会话及其全部子代理会话（消息 + 会话记录一并删除）。返回被删除的会话 id 列表。 */
     suspend fun deleteSession(id: String): List<String> {

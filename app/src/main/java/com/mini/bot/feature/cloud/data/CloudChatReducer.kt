@@ -1,5 +1,6 @@
 package com.mini.bot.feature.cloud.data
 
+import com.minibot.kernel.TurnEventTypes
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -16,6 +17,7 @@ data class CloudChatItem(
     val output: String = "",
     val status: String = "",
     val risk: String = "",
+    val toolName: String = "",
     val approvalId: String = "",
     val turnId: String = "",
 ) {
@@ -33,19 +35,19 @@ class CloudChatReducer {
     fun apply(items: List<CloudChatItem>, event: CloudEvent): List<CloudChatItem> {
         val payload = event.payload ?: JsonObject(emptyMap())
         return when (event.type) {
-            "message.completed" -> onMessageCompleted(items, event, payload)
-            "message.delta" -> onDelta(items, event, payload)
-            "tool.started" -> onToolStarted(items, event, payload)
-            "tool.output" -> onToolOutput(items, event, payload)
-            "tool.completed", "tool.failed" -> onToolFinished(items, event, payload)
-            "approval.requested" -> onApprovalRequested(items, event, payload)
-            "approval.resolved" -> onApprovalResolved(items, payload)
-            "turn.failed" -> items + CloudChatItem(
+            TurnEventTypes.MESSAGE_COMPLETED -> onMessageCompleted(items, event, payload)
+            TurnEventTypes.MESSAGE_DELTA -> onDelta(items, event, payload)
+            TurnEventTypes.TOOL_STARTED -> onToolStarted(items, event, payload)
+            TurnEventTypes.TOOL_OUTPUT -> onToolOutput(items, event, payload)
+            TurnEventTypes.TOOL_COMPLETED, TurnEventTypes.TOOL_FAILED -> onToolFinished(items, event, payload)
+            TurnEventTypes.APPROVAL_REQUESTED -> onApprovalRequested(items, event, payload)
+            TurnEventTypes.APPROVAL_RESOLVED -> onApprovalResolved(items, payload)
+            TurnEventTypes.TURN_FAILED -> items + CloudChatItem(
                 id = "failed-${event.seq}",
                 kind = CloudChatItem.Kind.Notice,
                 text = cloudModelFailureText(payload.string("message").orEmpty()),
             )
-            "turn.completed" -> items.map {
+            TurnEventTypes.TURN_COMPLETED -> items.map {
                 if (it.streaming) it.copy(streaming = false) else it
             }
             else -> items
@@ -175,6 +177,7 @@ class CloudChatReducer {
             kind = CloudChatItem.Kind.Approval,
             text = payload.string("command").orEmpty(),
             risk = payload.string("risk").orEmpty(),
+            toolName = payload.string("tool").orEmpty(),
             approvalId = approvalId,
             turnId = event.turnId.orEmpty(),
             status = "PENDING",
@@ -212,6 +215,7 @@ class CloudChatReducer {
             id = "tool-${callId.ifBlank { command.hashCode().toString() }}",
             kind = CloudChatItem.Kind.Tool,
             text = tool,
+            toolName = tool,
             toolCallId = callId,
             command = command,
             status = "RUNNING",

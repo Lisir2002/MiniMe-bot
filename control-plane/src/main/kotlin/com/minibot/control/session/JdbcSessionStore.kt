@@ -73,6 +73,21 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         }
     }
 
+    override fun updateSessionTitle(sessionId: String, title: String): SessionRecord? {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                UPDATE sessions SET title = ?, updated_at = now() WHERE id = ?
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setString(1, title)
+                statement.setObject(2, UUID.fromString(sessionId))
+                if (statement.executeUpdate() == 0) return null
+            }
+        }
+        return findSession(sessionId)
+    }
+
     override fun listSessions(): List<SessionRecord> {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
@@ -103,6 +118,52 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                 statement.setObject(1, UUID.fromString(sessionId))
                 statement.executeQuery().use { result ->
                     return if (result.next()) result.toSession() else null
+                }
+            }
+        }
+    }
+
+    override fun activeTurnStatuses(): Map<String, String> {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                SELECT session_id, status FROM turns
+                WHERE status IN ('QUEUED', 'WAITING_RUNTIME', 'RUNNING', 'WAITING_APPROVAL')
+                """.trimIndent(),
+            ).use { statement ->
+                statement.executeQuery().use { result ->
+                    val out = mutableMapOf<String, String>()
+                    while (result.next()) {
+                        val sessionId = result.getObject(1).toString()
+                        val status = result.getString(2)
+                        // 一个会话可能有排队轮次：优先展示更能说明问题的那个状态。
+                        val previous = out[sessionId]
+                        if (previous == null || rank(status) > rank(previous)) out[sessionId] = status
+                    }
+                    return out
+                }
+            }
+        }
+    }
+
+    private fun rank(status: String): Int = when (status) {
+        "WAITING_APPROVAL" -> 4
+        "RUNNING" -> 3
+        "WAITING_RUNTIME" -> 2
+        else -> 1
+    }
+
+    override fun sessionsWithPendingApproval(): Set<String> {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                SELECT DISTINCT session_id FROM approvals WHERE status = 'PENDING'
+                """.trimIndent(),
+            ).use { statement ->
+                statement.executeQuery().use { result ->
+                    val out = mutableSetOf<String>()
+                    while (result.next()) out += result.getObject(1).toString()
+                    return out
                 }
             }
         }
@@ -526,13 +587,41 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         }
     }
 
-    override fun markRunningTurnsInterrupted(): List<TurnRecord> {
+    override fun requeueRecoverableTurns(): List<TurnRecord> {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
                 UPDATE turns
-                SET status = 'INTERRUPTED', finished_at = now()
+                SET status = 'QUEUED',
+                    started_at = NULL,
+                    finished_at = NULL,
+                    resume_count = resume_count + 1
                 WHERE status IN ('RUNNING', 'WAITING_RUNTIME')
+                  AND resume_count < 2
+                RETURNING id, session_id, client_message_id, status, queue_order, created_seq,
+                          created_at, started_at, finished_at, error_code, error_message
+                """.trimIndent(),
+            ).use { statement ->
+                statement.executeQuery().use { result ->
+                    val turns = mutableListOf<TurnRecord>()
+                    while (result.next()) turns += result.toTurn()
+                    return turns
+                }
+            }
+        }
+    }
+
+    override fun interruptUnrecoverableTurns(): List<TurnRecord> {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                UPDATE turns
+                SET status = 'INTERRUPTED',
+                    finished_at = now(),
+                    error_code = COALESCE(error_code, 'restart_retry_exhausted'),
+                    error_message = COALESCE(error_message, 'Turn could not be resumed after repeated restarts')
+                WHERE status IN ('RUNNING', 'WAITING_RUNTIME')
+                  AND resume_count >= 2
                 RETURNING id, session_id, client_message_id, status, queue_order, created_seq,
                           created_at, started_at, finished_at, error_code, error_message
                 """.trimIndent(),

@@ -2081,7 +2081,7 @@ fun AIChatPanel(
             val cloudPermission = cloudApproval?.let { approval ->
                 PendingToolPermission(
                     id = approval.approvalId,
-                    toolName = "bash",
+                    toolName = approval.toolName.ifBlank { "bash" },
                     title = stringResource(R.string.cloud_session_approval_title),
                     summary = approval.risk.ifBlank { approval.command },
                     details = approval.command,

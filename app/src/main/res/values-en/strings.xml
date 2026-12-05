@@ -2542,4 +2542,17 @@
     <string name="cloud_deploy_reinstall">Deploy another one</string>
     <string name="plugin_text_action_desc">Plugin actions</string>
     <string name="project_tools_all_settings">All settings</string>
+    <string name="settings_link_open_mode">Open links in</string>
+    <string name="settings_link_open_mode_desc">Choose the built-in browser or your system browser for links in chats</string>
+    <string name="settings_link_open_internal">Built-in browser</string>
+    <string name="settings_link_open_external">System browser</string>
+    <string name="link_open_external_title">Open in system browser?</string>
+    <string name="link_open_external_once">Just once</string>
+    <string name="link_open_external_always">Always</string>
+    <string name="link_open_external_cancel">Cancel</string>
+    <string name="link_open_external_message">You are leaving Mini-AIBOT to open:</string>
+    <string name="link_browser_title">Browser</string>
+    <string name="link_browser_open_external">Open in system browser</string>
+    <string name="link_browser_back">Back</string>
+    <string name="link_browser_failed">Page failed to load</string>
 </resources>

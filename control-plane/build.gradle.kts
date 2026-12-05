@@ -49,6 +49,9 @@ dependencies {
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
 }
 
+// 与 App 共用同一份轮次协议、状态机与工具策略：源码目录直接挂进来，避免复制两份漂移。
+kotlin.sourceSets["main"].kotlin.srcDir("../kernel/src/main/kotlin")
+
 tasks.test {
     useJUnitPlatform()
 }

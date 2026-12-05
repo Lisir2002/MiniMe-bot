@@ -1743,8 +1743,10 @@ class AgentRunManager @Inject constructor(
                                         )
                                     ),
                                     request
-                                )?.let {
-                                    sessionUseCase.updateTitle(sessionId, it)
+                                )?.let { raw ->
+                                    com.minibot.kernel.TitlePolicy.sanitize(raw)?.let {
+                                        sessionUseCase.updateTitle(sessionId, it)
+                                    }
                                 }
                         }
                     }

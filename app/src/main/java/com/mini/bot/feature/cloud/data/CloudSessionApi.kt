@@ -53,6 +53,10 @@ data class CloudSessionSummary(
     val updatedAt: String = "",
     /** 会话当前绑定的模型；列表接口不返回时为 null，进入会话后由本地记录补齐。 */
     val model: String? = null,
+    /** 列表页状态：QUEUED / WAITING_RUNTIME / RUNNING / WAITING_APPROVAL，空闲为 null。 */
+    val activeTurnStatus: String? = null,
+    /** 是否有等待用户决定的审批。 */
+    val pendingApproval: Boolean = false,
 ) {
     /** 列表分组与本地会话复用同一套行组件，需要这一层转成 [ChatSession]。 */
     fun toChatSession(updatedAtMillis: Long): com.mini.bot.feature.agent.domain.model.ChatSession =

@@ -26,8 +26,11 @@ data class AppConfig(
     val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
 ) {
     companion object {
-        /** 单轮对话允许的模型调用轮数；本地 Agent 不设这个上限，云端按需放宽。 */
-        const val DEFAULT_MAX_MODEL_STEPS = 200
+        /**
+         * 单轮对话允许的模型调用轮数。0 表示不设上限——与本地容器的循环保持一致，
+         * 需要兜底时用 MINIBOT_MAX_MODEL_STEPS 临时收紧。
+         */
+        const val DEFAULT_MAX_MODEL_STEPS = 0
         const val MAX_MODEL_STEPS_LIMIT = 1000
 
         fun fromEnv(env: Map<String, String> = System.getenv()): AppConfig {
@@ -59,7 +62,7 @@ data class AppConfig(
                 publicUrl = env["MINIBOT_PUBLIC_URL"]?.trim()?.takeIf { it.isNotBlank() },
                 domain = env["MINIBOT_DOMAIN"]?.trim()?.takeIf { it.isNotBlank() },
                 maxModelSteps = (env["MINIBOT_MAX_MODEL_STEPS"]?.toIntOrNull()
-                    ?: DEFAULT_MAX_MODEL_STEPS).coerceIn(1, MAX_MODEL_STEPS_LIMIT),
+                    ?: DEFAULT_MAX_MODEL_STEPS).coerceIn(0, MAX_MODEL_STEPS_LIMIT),
             )
         }
     }

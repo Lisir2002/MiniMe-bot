@@ -13,7 +13,16 @@ interface SessionStore {
     /** 改写会话绑定的模型；null 表示解除绑定。 */
     fun updateModelBinding(sessionId: String, modelBindingId: String?)
 
+    /** 改写会话标题；返回 null 表示会话不存在。 */
+    fun updateSessionTitle(sessionId: String, title: String): SessionRecord?
+
     fun listSessions(): List<SessionRecord>
+
+    /** 会话 id -> 未结束轮次的状态，用于列表页显示「运行中 / 待审批」。 */
+    fun activeTurnStatuses(): Map<String, String>
+
+    /** 当前有 PENDING 审批的会话 id。 */
+    fun sessionsWithPendingApproval(): Set<String>
 
     fun findSession(sessionId: String): SessionRecord?
 
@@ -74,7 +83,11 @@ interface SessionStore {
 
     fun listEvents(sessionId: String, afterSeq: Long, limit: Int): List<StoredEvent>
 
-    fun markRunningTurnsInterrupted(): List<TurnRecord>
+    /** 重启后把还能续跑的活跃轮次改回 QUEUED，返回被重新排队的轮次。 */
+    fun requeueRecoverableTurns(): List<TurnRecord>
+
+    /** 续跑次数已经用完的活跃轮次落成 INTERRUPTED。 */
+    fun interruptUnrecoverableTurns(): List<TurnRecord>
 
     fun saveCheckpoint(turnId: String, sessionId: String, payloadJson: String): TurnCheckpoint
 

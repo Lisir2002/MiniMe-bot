@@ -37,6 +37,7 @@ import com.mini.bot.core.ui.AppSwitch
 import com.mini.bot.core.ui.AppTextField
 import com.mini.bot.feature.settings.data.repository.MAX_SFTP_CHANNEL_LIMIT
 import com.mini.bot.feature.settings.data.repository.MIN_SFTP_CHANNEL_LIMIT
+import com.mini.bot.feature.settings.data.repository.LinkOpenMode
 import com.mini.bot.feature.settings.data.repository.StartupSessionMode
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Check
@@ -71,9 +72,12 @@ internal fun GeneralSettingsSection(
     goalMaxTokens: Int,
     onSetGoalMaxTokens: (Int) -> Unit,
     deleteExternalWorkspaceSessions: Boolean,
-    onToggleDeleteExternalWorkspaceSessions: (Boolean) -> Unit
+    onToggleDeleteExternalWorkspaceSessions: (Boolean) -> Unit,
+    linkOpenMode: LinkOpenMode,
+    onSelectLinkOpenMode: (LinkOpenMode) -> Unit
 ) {
     var showStartupSessionSheet by remember { mutableStateOf(false) }
+    var showLinkOpenModeSheet by remember { mutableStateOf(false) }
     var editingFirstByteTimeout by remember { mutableStateOf(false) }
     var editingStreamIdleTimeout by remember { mutableStateOf(false) }
     var editingMaxNetworkRetries by remember { mutableStateOf(false) }
@@ -129,6 +133,20 @@ internal fun GeneralSettingsSection(
                 trailing = {
                     Text(
                         text = stringResource(startupSessionMode.labelRes()),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.semanticColors.subtleText
+                    )
+                }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = null,
+                title = stringResource(R.string.settings_link_open_mode),
+                subtitle = stringResource(R.string.settings_link_open_mode_desc),
+                onClick = { showLinkOpenModeSheet = true },
+                trailing = {
+                    Text(
+                        text = stringResource(linkOpenMode.labelRes()),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.semanticColors.subtleText
                     )
@@ -300,6 +318,17 @@ internal fun GeneralSettingsSection(
         )
     }
 
+    if (showLinkOpenModeSheet) {
+        LinkOpenModeSheet(
+            selected = linkOpenMode,
+            onSelect = {
+                onSelectLinkOpenMode(it)
+                showLinkOpenModeSheet = false
+            },
+            onDismiss = { showLinkOpenModeSheet = false }
+        )
+    }
+
     if (editingFirstByteTimeout) {
         NumberInputDialog(
             title = stringResource(R.string.settings_first_byte_timeout),
@@ -463,6 +492,74 @@ private fun NumberInputDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+/** 链接打开方式的文案：内置浏览器 / 外部浏览器。 */
+internal fun LinkOpenMode.labelRes(): Int = when (this) {
+    LinkOpenMode.INTERNAL -> R.string.settings_link_open_internal
+    LinkOpenMode.EXTERNAL -> R.string.settings_link_open_external
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LinkOpenModeSheet(
+    selected: LinkOpenMode,
+    onSelect: (LinkOpenMode) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AdaptiveModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(),
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = Spacing.xl)
+        ) {
+            Text(
+                text = stringResource(R.string.settings_link_open_mode),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.lg)
+                    .padding(bottom = Spacing.md)
+            )
+            LinkOpenMode.entries.forEach { mode ->
+                val isSelected = mode == selected
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(mode) }
+                        .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(mode.labelRes()),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isSelected) {
+                        Icon(
+                            imageVector = FeatherIcons.Check,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+            Text(
+                text = stringResource(R.string.link_open_external_title),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.xs)
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

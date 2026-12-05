@@ -50,6 +50,13 @@
             android:excludeFromRecents="true"
             android:theme="@style/Theme.MINIBOT" />
 
+        <!-- 内置浏览器：承接聊天/插件/手册里的外链，保持「点链接不离开 App」。 -->
+        <activity
+            android:name=".feature.browser.presentation.LinkBrowserActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|uiMode"
+            android:theme="@style/Theme.MINIBOT" />
+
         <!-- 离线使用手册：加载 assets/manual 的整站页面，无需联网；深浅色切换与字体缩放跟随系统。 -->
         <activity
             android:name=".feature.manual.presentation.ManualActivity"

@@ -108,6 +108,7 @@ import com.mini.bot.feature.agent.domain.model.ChatSession
 import com.mini.bot.feature.agent.presentation.ExternalSessionUiMapper
 import com.mini.bot.feature.cloud.data.CloudContainer
 import com.mini.bot.feature.cloud.data.CloudSessionSummary
+import com.minibot.kernel.TurnStates
 import com.mini.bot.feature.agent.presentation.AgentUIState
 import com.mini.bot.feature.plugin.domain.session.ExternalSessionGroup
 import com.mini.bot.feature.plugin.domain.session.ExternalSessionSummary
@@ -765,6 +766,18 @@ private fun SessionListContent(
         onRefreshCloudContainers()
     }
 
+    // 有会话在跑或在等审批时轻量轮询，让列表的「运行中 / 待确认」跟着服务端走；
+    // 全部空闲就停，避免抽屉开着一直打接口。
+    val hasLiveCloud = cloudSessions.any {
+        it.activeTurnStatus?.let(TurnStates::isActive) == true || it.pendingApproval
+    }
+    LaunchedEffect(hasLiveCloud) {
+        while (hasLiveCloud) {
+            kotlinx.coroutines.delay(2_500)
+            onRefreshCloudSessions()
+        }
+    }
+
     if (sessionsLoading) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(
@@ -863,9 +876,13 @@ private fun SessionListContent(
                 ) { index, cloud ->
                     Column {
                         if (index > 0) SettingsDivider()
+                        // 云端会话也要像本地一样显示「在跑 / 待审批」，否则列表看起来全是静止的。
+                        val cloudRunning = cloud.activeTurnStatus?.let(TurnStates::isActive) == true
                         ChatSessionRow(
                             session = cloud.toChatSession(remember(cloud.updatedAt) { parseCloudTimestamp(cloud.updatedAt) }),
                             selected = currentCloudSessionId == cloud.id,
+                            isExecuting = cloudRunning,
+                            awaitingPermission = cloud.pendingApproval,
                             onClick = { onSelectCloudSession(cloud) },
                             onLongClick = {}
                         )

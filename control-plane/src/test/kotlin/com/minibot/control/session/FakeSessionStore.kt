@@ -38,6 +38,20 @@ class FakeSessionStore : SessionStore {
         sessions[sessionId] = session.copy(modelBindingId = modelBindingId)
     }
 
+    override fun updateSessionTitle(sessionId: String, title: String): SessionRecord? {
+        val session = sessions[sessionId] ?: return null
+        val updated = session.copy(title = title)
+        sessions[sessionId] = updated
+        return updated
+    }
+
+    override fun activeTurnStatuses(): Map<String, String> =
+        turns.values
+            .filter { it.status in setOf(TurnStatus.QUEUED, TurnStatus.WAITING_RUNTIME, TurnStatus.RUNNING, TurnStatus.WAITING_APPROVAL) }
+            .associate { it.sessionId to it.status.name }
+
+    override fun sessionsWithPendingApproval(): Set<String> = emptySet()
+
     override fun listSessions(): List<SessionRecord> = sessions.values.toList()
 
     override fun findSession(sessionId: String): SessionRecord? = sessions[sessionId]
@@ -267,9 +281,29 @@ class FakeSessionStore : SessionStore {
         checkpoints.remove(turnId)
     }
 
-    override fun markRunningTurnsInterrupted(): List<TurnRecord> {
-        val running = turns.values.filter { it.status == TurnStatus.RUNNING }
-        return running.map { updateTurnStatus(it.id, TurnStatus.INTERRUPTED)!! }
+    private val resumeCounts = mutableMapOf<String, Int>()
+
+    override fun requeueRecoverableTurns(): List<TurnRecord> {
+        val active = turns.values.filter {
+            it.status == TurnStatus.RUNNING || it.status == TurnStatus.WAITING_RUNTIME
+        }
+        return active.mapNotNull { turn ->
+            val count = resumeCounts[turn.id] ?: 0
+            if (count >= 2) return@mapNotNull null
+            resumeCounts[turn.id] = count + 1
+            updateTurnStatus(turn.id, TurnStatus.QUEUED)
+        }
+    }
+
+    override fun interruptUnrecoverableTurns(): List<TurnRecord> {
+        val active = turns.values.filter {
+            it.status == TurnStatus.RUNNING || it.status == TurnStatus.WAITING_RUNTIME
+        }
+        return active.mapNotNull { turn ->
+            val count = resumeCounts[turn.id] ?: 0
+            if (count < 2) return@mapNotNull null
+            updateTurnStatus(turn.id, TurnStatus.INTERRUPTED)
+        }
     }
 
     private companion object {

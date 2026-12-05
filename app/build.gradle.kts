@@ -175,6 +175,8 @@ android {
         getByName("universal") { jniLibs.srcDirs("src/_armJniLibs", "src/_x86JniLibs") }
         getByName("armsolo") { jniLibs.srcDir("src/_armJniLibs") }
         getByName("x86solo") { jniLibs.srcDir("src/_x86JniLibs") }
+        // 与云端控制面共用同一份轮次协议、状态机与工具策略（kernel 目录源码直挂）。
+        getByName("main") { java.srcDir(rootProject.file("kernel/src/main/kotlin")) }
         // 文档不放在 app/src/main/assets 下，改由 syncAiDocs 从 docs-site/docs 生成后并入
         getByName("main") { assets.srcDir(aiDocsGeneratedDir) }
     }

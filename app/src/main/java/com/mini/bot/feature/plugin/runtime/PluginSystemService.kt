@@ -100,10 +100,7 @@ class PluginSystemService @Inject constructor(
         val target = requireHttpUrl(url)
         withContext(Dispatchers.Main) {
             try {
-                context.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(target))
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
+                com.mini.bot.core.util.LinkOpener.open(context, target)
             } catch (e: ActivityNotFoundException) {
                 throw PluginHostException("NO_ACTIVITY", "no activity to open url")
             }

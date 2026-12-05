@@ -173,10 +173,7 @@ fun ProviderDashboardBar(
                         when (action) {
                             is AdaptiveCardAction.OpenUrl -> {
                                 runCatching {
-                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(action.url)).apply {
-                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                                    }
-                                    context.startActivity(intent)
+                                    com.mini.bot.core.util.LinkOpener.open(context, action.url)
                                 }.onFailure {
                                     Toast.makeText(context, context.getString(R.string.common_open_link_failed), Toast.LENGTH_SHORT).show()
                                 }

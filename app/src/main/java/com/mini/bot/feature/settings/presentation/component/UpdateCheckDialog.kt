@@ -169,9 +169,7 @@ private fun ChangelogText(changelog: String) {
 
 /** 用隐式 Intent 打开浏览器，捕获异常避免崩溃。 */
 internal fun openUrl(context: android.content.Context, url: String) {
-    runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-    }
+    com.mini.bot.core.util.LinkOpener.open(context, url)
 }
 
 /**

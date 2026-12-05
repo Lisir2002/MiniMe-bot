@@ -25,6 +25,10 @@ data class SessionRecord(
     val lastSeq: Long,
     val createdAt: String,
     val updatedAt: String,
+    /** 列表页用的活跃轮次状态；没有在跑的轮次时为 null。 */
+    val activeTurnStatus: String? = null,
+    /** 该会话是否有等待用户决定的审批，列表里画一个提示点。 */
+    val pendingApproval: Boolean = false,
 )
 
 @Serializable

@@ -145,6 +145,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -2247,7 +2248,17 @@ class AIAgentViewModel @Inject constructor(
         _cloudSessionsError.value = null
     }
 
-    fun refreshCloudSessions() {
+    /** 云端轮次状态/标题变化时静默拉一次列表，保证侧边栏的运行态和标题跟聊天页一致。 */
+    private var lastCloudListSyncAt = 0L
+
+    private fun syncCloudListSoon() {
+        val now = System.currentTimeMillis()
+        if (now - lastCloudListSyncAt < 1_500L) return
+        lastCloudListSyncAt = now
+        refreshCloudSessions(quiet = true)
+    }
+
+    fun refreshCloudSessions(quiet: Boolean = _cloudSessions.value.isNotEmpty()) {
         if (!cloudApi().isConfigured) {
             _cloudSessions.value = emptyList()
             // 控制面已解绑/清空时，持久化的云端容器不再可用，回退到本地视图。
@@ -2257,8 +2268,9 @@ class AIAgentViewModel @Inject constructor(
             }
             return
         }
+        ensureCloudListObserver()
         if (_cloudSessionsLoading.value) return
-        _cloudSessionsLoading.value = true
+        if (!quiet) _cloudSessionsLoading.value = true
         viewModelScope.launch {
             runCatching { cloudApi().listSessions() }
                 .onSuccess {
@@ -2268,7 +2280,27 @@ class AIAgentViewModel @Inject constructor(
                 .onFailure {
                     _cloudSessionsError.value = it.message ?: it.javaClass.simpleName
                 }
-            _cloudSessionsLoading.value = false
+            if (!quiet) _cloudSessionsLoading.value = false
+        }
+    }
+
+    private var cloudListObserverStarted = false
+
+    /**
+     * 会话在跑/在等审批、首条消息生成标题后，列表要跟着变，不用等用户手动刷新。
+     * 只在真正用过云会话之后才订阅，避免纯本地用户也提前构造云端控制器。
+     */
+    private fun ensureCloudListObserver() {
+        if (cloudListObserverStarted) return
+        cloudListObserverStarted = true
+        viewModelScope.launch {
+            cloudChat.state
+                .map { Triple(it.session?.id, it.session?.title, it.running) }
+                .distinctUntilChanged()
+                .collect { (sessionId, title, running) ->
+                    if (sessionId == null && title == null && !running) return@collect
+                    syncCloudListSoon()
+                }
         }
     }
 

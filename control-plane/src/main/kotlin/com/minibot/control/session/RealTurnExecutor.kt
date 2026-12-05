@@ -6,11 +6,20 @@ import com.minibot.control.model.ModelGateway
 import com.minibot.control.model.ModelGatewayMessage
 import com.minibot.control.model.ModelService
 import com.minibot.control.model.ModelToolCall
+import com.minibot.control.model.ResolvedModelBinding
 import com.minibot.control.tool.ToolCallParser
 import com.minibot.control.tool.ToolCatalog
 import com.minibot.control.tool.ToolException
 import com.minibot.control.tool.ToolExecutor
 import com.minibot.control.tool.ToolResult
+import com.minibot.kernel.LoopPolicy
+import com.minibot.kernel.TitlePolicy
+import com.minibot.kernel.TurnEventTypes
+import org.slf4j.LoggerFactory
+import com.minibot.kernel.ToolPolicy
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
@@ -37,6 +46,7 @@ class RealTurnExecutor(
     private val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
+    private val logger = LoggerFactory.getLogger(RealTurnExecutor::class.java)
 
     override suspend fun execute(turn: TurnRecord, session: SessionRecord) {
         val bindingId = session.modelBindingId
@@ -70,7 +80,8 @@ class RealTurnExecutor(
             }
         }
 
-        while (step < maxModelSteps) {
+        // limit <= 0 时不设上限，和本地容器的循环保持一致；正数仅用于运维兜底。
+        while (LoopPolicy.shouldContinue(step, maxModelSteps)) {
             // 用户点停止后立刻退出，不再发起下一次模型调用或工具执行。
             currentCoroutineContext().ensureActive()
             step++
@@ -167,47 +178,107 @@ class RealTurnExecutor(
                 toolCalls = result.toolCalls,
             )
             if (result.toolCalls.isEmpty()) {
+                refineTitleOnce(turn, session, binding)
                 return
             }
             if (tools == null) {
                 throw ModelException("tool_runtime_unavailable", "Tool runtime is not configured", 503)
             }
 
-            for (call in result.toolCalls) {
-                val toolResult = executeTool(turn, session, call)
-                if (toolResult.approvalPending) {
-                    val approvalId = toolResult.approvalId
-                        ?: throw ModelException("approval_state_lost", "Approval id is missing", 500)
-                    store.saveCheckpoint(
-                        turn.id,
-                        session.id,
-                        buildJsonObject {
-                            put("approvalId", approvalId)
-                            put("step", step)
-                            put("call", buildJsonObject {
-                                put("id", call.id)
-                                put("name", call.name)
-                                put("arguments", call.arguments)
-                            })
-                        }.toString(),
-                    )
-                    throw TurnSuspended(turn.id, approvalId)
+            // 连续的只读调用合成一批并行跑；写文件和命令按顺序串行，保证先后依赖不被打乱。
+            val byId = result.toolCalls.associateBy { it.id }
+            val batches = ToolPolicy.batches(result.toolCalls.map { it.id to it.name })
+            for (batch in batches) {
+                val pairs: List<Pair<ModelToolCall, ToolResult>> = if (batch.size > 1) {
+                    coroutineScope {
+                        batch.map { callId ->
+                            val call = byId.getValue(callId)
+                            async { call to executeTool(turn, session, call) }
+                        }.awaitAll()
+                    }
+                } else {
+                    val call = byId.getValue(batch.first())
+                    listOf(call to executeTool(turn, session, call))
                 }
-                val toolContent = persistToolMessage(turn, session, call, toolResult)
-                conversation += ModelGatewayMessage(
-                    role = "tool",
-                    content = toolContent,
-                    toolCallId = call.id,
-                    name = call.name,
-                )
+                for ((call, toolResult) in pairs) {
+                    if (toolResult.approvalPending) {
+                        val approvalId = toolResult.approvalId
+                            ?: throw ModelException("approval_state_lost", "Approval id is missing", 500)
+                        store.saveCheckpoint(
+                            turn.id,
+                            session.id,
+                            buildJsonObject {
+                                put("approvalId", approvalId)
+                                put("step", step)
+                                put("call", buildJsonObject {
+                                    put("id", call.id)
+                                    put("name", call.name)
+                                    put("arguments", call.arguments)
+                                })
+                            }.toString(),
+                        )
+                        throw TurnSuspended(turn.id, approvalId)
+                    }
+                    val toolContent = persistToolMessage(turn, session, call, toolResult)
+                    conversation += ModelGatewayMessage(
+                        role = "tool",
+                        content = toolContent,
+                        toolCallId = call.id,
+                        name = call.name,
+                    )
+                }
             }
         }
 
         throw ModelException(
             "tool_loop_limit",
-            "The model exceeded the maximum number of tool steps ($maxModelSteps)",
+            "The model exceeded the configured tool step limit ($maxModelSteps)",
             409,
         )
+    }
+
+    /**
+     * 首轮结束时用同一份提示词精修标题，规则与本地会话完全一致：
+     * 只有标题仍等于「首条消息截断」时才改写，用户手动改过名就保留用户的。
+     */
+    private suspend fun refineTitleOnce(
+        turn: TurnRecord,
+        session: SessionRecord,
+        binding: ResolvedModelBinding,
+    ) {
+        runCatching {
+            val current = store.findSession(session.id) ?: return
+            val firstUser = store.latestMessages(session.id, 200)
+                .firstOrNull { it.role == "user" && it.content.isNotBlank() }
+                ?: return
+            if (current.title != TitlePolicy.derive(firstUser.content)) return
+            val result = gateway.stream(
+                binding = binding,
+                request = ModelCallRequest(
+                    model = binding.definition.model,
+                    messages = listOf(
+                        ModelGatewayMessage(
+                            role = "user",
+                            content = TitlePolicy.instruction + "\n\n" + firstUser.content.take(4000),
+                        ),
+                    ),
+                    tools = emptyList(),
+                ),
+            ) { }
+            val title = TitlePolicy.sanitize(result.text) ?: return
+            if (title == current.title) return
+            store.updateSessionTitle(session.id, title)
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = TurnEventTypes.SESSION_RENAMED,
+                payloadJson = buildJsonObject { put("title", title) }.toString(),
+            )
+        }.onFailure { error ->
+            // 标题只是锦上添花，失败不能把已经跑完的轮次标成失败。
+            logger.debug("Title refinement skipped for turn {}", turn.id, error)
+        }
     }
 
     private suspend fun executeTool(

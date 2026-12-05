@@ -4,6 +4,8 @@ import android.content.Context
 import com.mini.bot.feature.agent.presentation.MessageRole
 import com.mini.bot.feature.agent.presentation.AgentUIMessage
 import com.mini.bot.feature.agent.presentation.MessageOrigin
+import com.minibot.kernel.TurnEventTypes
+import com.minibot.kernel.TurnStates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -13,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** 云端待审批：一条高风险工具调用正卡在服务端等用户决定。 */
@@ -21,6 +25,7 @@ data class CloudPendingApproval(
     val approvalId: String,
     val command: String,
     val risk: String,
+    val toolName: String = "",
 )
 
 data class CloudChatState(
@@ -99,8 +104,8 @@ class CloudChatController(
     private fun applySnapshot(snapshot: CloudSnapshot) {
         if (snapshot.lastSeq > lastSeq) lastSeq = snapshot.lastSeq
         val current = snapshot.currentTurn
-        val queued = snapshot.queue.any { it.status in ACTIVE_TURN_STATUSES }
-        val active = current?.takeIf { it.status in ACTIVE_TURN_STATUSES }
+        val queued = snapshot.queue.any { TurnStates.isActive(it.status) }
+        val active = current?.takeIf { TurnStates.isActive(it.status) }
         if (active != null || queued) {
             runningTurnId = active?.id?.takeIf { it.isNotBlank() } ?: runningTurnId
             _state.value = _state.value.copy(
@@ -202,22 +207,48 @@ class CloudChatController(
             it.kind == CloudChatItem.Kind.Approval && it.status == "PENDING"
         }
         val running = when (event.type) {
-            "turn.created", "turn.started", "turn.waiting_approval", "approval.requested", "tool.started" -> true
-            "turn.completed", "turn.failed", "turn.interrupted" -> false
+            TurnEventTypes.TURN_CREATED,
+            TurnEventTypes.TURN_STARTED,
+            TurnEventTypes.TURN_WAITING_APPROVAL,
+            TurnEventTypes.TURN_RECOVERED,
+            TurnEventTypes.APPROVAL_REQUESTED,
+            TurnEventTypes.TOOL_STARTED,
+            -> true
+            TurnEventTypes.TURN_COMPLETED,
+            TurnEventTypes.TURN_FAILED,
+            TurnEventTypes.TURN_INTERRUPTED,
+            -> false
             else -> _state.value.running
         }
-        if (event.type == "turn.completed" || event.type == "turn.failed" || event.type == "turn.interrupted") {
+        if (event.type == TurnEventTypes.TURN_COMPLETED ||
+            event.type == TurnEventTypes.TURN_FAILED ||
+            event.type == TurnEventTypes.TURN_INTERRUPTED
+        ) {
             runningTurnId = null
         }
-        if (event.type == "approval.requested") {
+        if (event.type == TurnEventTypes.APPROVAL_REQUESTED) {
             runningTurnId = event.turnId ?: runningTurnId
         }
         // 重进会话时事件是全量回放的：把还活着的 turn 记回来，否则「停止」按钮拿不到 turnId，
         // 云端明明在跑也停不下来（本地那套停止语义在云端就断了）。
-        if (event.type in setOf("turn.created", "turn.started") && !event.turnId.isNullOrBlank()) {
+        if (event.type in setOf(TurnEventTypes.TURN_CREATED, TurnEventTypes.TURN_STARTED) &&
+            !event.turnId.isNullOrBlank()
+        ) {
             runningTurnId = event.turnId
         }
-        _state.value = _state.value.copy(
+        // 服务端改了标题（首条消息派生 / 轮次结束精修）要立刻反映到顶栏和侧边栏。
+        val renamedTitle = if (event.type == TurnEventTypes.SESSION_RENAMED) {
+            event.payload?.get("title")?.jsonPrimitive?.contentOrNull
+        } else {
+            null
+        }
+        val current = _state.value
+        _state.value = current.copy(
+            session = if (!renamedTitle.isNullOrBlank() && current.session != null) {
+                current.session.copy(title = renamedTitle)
+            } else {
+                current.session
+            },
             messages = items.toUiMessages(),
             running = running,
             connected = true,
@@ -227,6 +258,7 @@ class CloudChatController(
                     approvalId = it.approvalId,
                     command = it.text,
                     risk = it.risk,
+                    toolName = it.toolName,
                 )
             },
         )
@@ -250,7 +282,7 @@ class CloudChatController(
                 id = item.id,
                 role = MessageRole.TOOL,
                 content = item.output,
-                toolName = SHELL_TOOL_NAME,
+                toolName = item.toolName.ifBlank { SHELL_TOOL_NAME },
                 toolArgs = buildJsonObject { put("command", item.command) }.toString(),
                 isError = item.status == "FAILED",
                 origin = MessageOrigin.CLOUD,
@@ -270,9 +302,6 @@ class CloudChatController(
 
     private companion object {
         const val RECONNECT_DELAY_MS = 3_000L
-
-        /** 与服务端 TurnStatus 对齐：这些状态说明轮次还没结束，可以取消。 */
-        val ACTIVE_TURN_STATUSES = setOf("QUEUED", "WAITING_RUNTIME", "RUNNING", "WAITING_APPROVAL")
 
         /** 服务端工具名是 `shell.exec`，本地工具卡按 `bash` 识别终端图标与行内提示。 */
         const val SHELL_TOOL_NAME = "bash"

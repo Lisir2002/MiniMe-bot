@@ -198,9 +198,7 @@ private fun WebSearchResultItem(index: Int, item: ParsedWebSearchItem) {
             modifier = Modifier
                 .clickable {
                     if (item.url.isNotBlank()) {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.url)))
-                        }
+                        com.mini.bot.core.util.LinkOpener.open(context, item.url)
                     }
                 }
                 .padding(Spacing.sm),

@@ -1553,8 +1553,8 @@ class StatefulAgentWorkflow @Inject constructor(
      */
     override suspend fun generateTitle(sessionId: String, request: String): String? = runCatching {
         val provider = resolveTitleFallbackProvider(sessionId) ?: getEffectiveProvider(sessionId)
-        val prompt = promptProvider.resolvePrompt(TITLE_GENERATOR_FILE)
-            .replace(LEADING_COMMENT, "")
+        // 提示词来自共享内核，云端标题总结用的是同一份，改口径只改一处。
+        val prompt = com.minibot.kernel.TitlePolicy.instruction
         val callStartWall = System.currentTimeMillis()
         val callStartElapsed = SystemClock.elapsedRealtime()
         var callCompleted = false

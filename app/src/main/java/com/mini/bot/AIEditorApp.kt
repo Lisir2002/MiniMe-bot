@@ -309,6 +309,10 @@ class AIEditorApp : Application(), Configuration.Provider {
     @Inject
     lateinit var providerProxyRegistry: com.mini.bot.feature.settings.data.repository.ProviderProxyRegistry
 
+    /** 链接打开方式等通用偏好：启动即订阅，点击链接时避免同步读 DataStore。 */
+    @Inject
+    lateinit var generalSettingsRepository: com.mini.bot.feature.settings.data.repository.GeneralSettingsRepository
+
     /** 进程级 AI 执行器：启动即接管运行态与订阅，Activity 被回收后任务继续。 */
     @Inject
     lateinit var agentRunManager: com.mini.bot.feature.agent.presentation.run.AgentRunManager
@@ -333,6 +337,7 @@ class AIEditorApp : Application(), Configuration.Provider {
         }
         super.onCreate()
         agentRunManager.start()
+        com.mini.bot.core.util.LinkOpener.bind(appScope, generalSettingsRepository)
         logDeviceInfo()
         // 补记 Java 未捕获异常处理器覆盖不到的异常退出（native 崩溃 / ANR / 低内存被杀 / 被信号杀死）。
         appScope.launch { reportAbnormalExits() }
