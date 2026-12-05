@@ -5,8 +5,10 @@
     python3 scripts/package-plugins.py                 # 打包全部示例
     python3 scripts/package-plugins.py capability-demo # 只打指定目录
     python3 scripts/package-plugins.py --clean         # 先清空 plugin-packages/*.zip
+    python3 scripts/package-plugins.py --asset-names   # 产物名改用下划线，供商店 Release 使用
 
 输出：plugin-packages/<插件ID>-<版本>.zip，包根目录直接包含 plugin.json。
+加 --asset-names 时输出 <插件ID>_<版本>.zip，与宿主按 {id}_{version}.zip 查找 Release 资产的规则一致。
 写入后删除同一插件 ID 的旧版本包，目录里只保留每个插件的最新产物。
 脚本只做打包，不修改清单、不执行插件代码；格式与限额以宿主 PluginPackageReader 为准。
 """
@@ -94,7 +96,7 @@ def build_samples(sample_dirs: list[Path]) -> None:
             fail(f"{sample_dir.name} 构建失败")
 
 
-def package_sample(sample_dir: Path, output_dir: Path) -> Path:
+def package_sample(sample_dir: Path, output_dir: Path, asset_names: bool = False) -> Path:
     manifest = load_manifest(sample_dir)
     plugin_id = manifest["id"]
     version = manifest["version"]
@@ -107,7 +109,8 @@ def package_sample(sample_dir: Path, output_dir: Path) -> Path:
     if len(files) > MAX_ENTRIES:
         fail(f"{sample_dir} 文件数超过 {MAX_ENTRIES}")
 
-    target = output_dir / f"{plugin_id}-{version}.zip"
+    separator = "_" if asset_names else "-"
+    target = output_dir / f"{plugin_id}{separator}{version}.zip"
     temp = target.with_name(target.name + ".tmp")
     total_bytes = 0
     try:
@@ -123,7 +126,7 @@ def package_sample(sample_dir: Path, output_dir: Path) -> Path:
     finally:
         if temp.exists():
             temp.unlink()
-    for stale in output_dir.glob(f"{plugin_id}-*.zip"):
+    for stale in output_dir.glob(f"{plugin_id}[-_]*.zip"):
         if stale.name != target.name:
             stale.unlink()
             print(f"清理旧版本 {stale.relative_to(ROOT)}")
@@ -135,6 +138,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="打包 plugins/samples 下的示例插件")
     parser.add_argument("samples", nargs="*", help="只打包指定目录名；省略则打包全部")
     parser.add_argument("--clean", action="store_true", help="打包前删除 plugin-packages 下已有的 zip")
+    parser.add_argument(
+        "--asset-names",
+        action="store_true",
+        help="产物名使用 <插件ID>_<版本>.zip，供插件商店 Release 直接上传",
+    )
     args = parser.parse_args()
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -156,7 +164,7 @@ def main() -> int:
     for sample_dir in sample_dirs:
         if not sample_dir.is_dir():
             fail(f"示例目录不存在: {sample_dir}")
-        package_sample(sample_dir, OUTPUT_DIR)
+        package_sample(sample_dir, OUTPUT_DIR, asset_names=args.asset_names)
     return 0
 
 

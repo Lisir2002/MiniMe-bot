@@ -1,0 +1,235 @@
+{
+  "schema_version": 1,
+  "plugins": [
+    {
+      "id": "demo.background-approval",
+      "name": {
+        "default": "Background Approval",
+        "zh-cn": "后台审批"
+      },
+      "description": {
+        "default": "Shows a floating ball while Mini-AIBOT is in the background and expands it into an approval panel when the AI needs permission. Foreground requests are passed straight back to the in-app dialog.",
+        "zh-cn": "Mini-AIBOT 在后台时显示悬浮球；AI 需要授权时展开审批面板。App 在前台时直接交回应用内确认框，不阻塞审批。"
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "ui",
+        "integration"
+      ],
+      "version": "1.1.2"
+    },
+    {
+      "id": "jieapi.backup-helper",
+      "name": {
+        "default": "Backup Helper",
+        "zh-cn": "备份助手"
+      },
+      "description": {
+        "default": "Adds memories, skills, MCP configs and subagents to the host backup archive, and restores them after an import. Requires the plugin-level backup event permission.",
+        "zh-cn": "把记忆、技能、MCP 配置与子代理写入宿主备份包，并在导入还原后写回。需要在插件详情中单独开启「备份与还原事件」授权。"
+      },
+      "author": "jieapi",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "ui",
+        "integration"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "demo.capabilities",
+      "name": {
+        "default": "Capability Demo",
+        "zh-cn": "能力演示"
+      },
+      "description": {
+        "default": "Demo plugin for conversation tips and plugin-level Shizuku permission.",
+        "zh-cn": "演示对话内提示条、插件级 Shizuku 授权、会话输入框写入 API 与文件/选区动作入口：可在插件配置页直接触发，也可以让 AI 调用两个演示工具。"
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "tool",
+        "ui"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "id": "demo.chat-bridge",
+      "name": {
+        "default": "Chat Bridge",
+        "zh-cn": "对话桥"
+      },
+      "description": {
+        "default": "A demo chat page for sending instructions to the AI and receiving replies. It shows the message loop and permission approval flow used by QQ/WeChat bot bridges.",
+        "zh-cn": "演示给 AI 下达指令、接收回复并在网页内处理工具授权的对话界面，可作为 QQ / 微信机器人接入的消息回路示例。"
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "ui",
+        "integration"
+      ],
+      "version": "1.2.0"
+    },
+    {
+      "id": "community.demo-kit",
+      "name": {
+        "default": "Demo Kit",
+        "zh-cn": "插件演示套件"
+      },
+      "description": {
+        "default": "A demo plugin with a skill, a read-only sub-agent, a structured workspace tool, three AI tools, a read-only lifecycle hook and a writable hook that denies .env access.",
+        "zh-cn": "演示插件系统的完整能力：一个技能、一个只读审查子代理、一个带结构化页面的项目工具、三个 AI 工具、一个只读生命周期 Hook，以及一个拒绝 .env 访问的可写 Hook。"
+      },
+      "author": "community",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "tool",
+        "skill",
+        "agent",
+        "integration"
+      ],
+      "version": "1.2.1"
+    },
+    {
+      "id": "community.dev-tools",
+      "name": {
+        "default": "Dev Tools",
+        "zh-cn": "开发工具"
+      },
+      "description": {
+        "default": "Build and clean the current Flutter or Android project.",
+        "zh-cn": "为当前 Flutter / Android 项目提供构建与清理工具。"
+      },
+      "author": "community",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "tool"
+      ],
+      "version": "1.1.1"
+    },
+    {
+      "id": "demo.external-api",
+      "name": {
+        "default": "External API",
+        "zh-cn": "外部接口"
+      },
+      "description": {
+        "default": "Stores an API key in the host's encrypted secret store and calls a Bearer-protected endpoint from an AI tool. Demonstrates host.secrets.* and host.http.request.",
+        "zh-cn": "把 API Key 存进宿主加密存储，再由 AI 工具带它对需要 Bearer 认证的接口发起请求。演示 host.secrets.* 与 host.http.request。"
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "tool",
+        "ui"
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "id": "demo.memory",
+      "name": {
+        "zh-cn": "记忆管理",
+        "en": "Memory"
+      },
+      "description": {
+        "zh-cn": "在设置中管理现有的全局与项目记忆，直接读写 ~/.minibot/memory 与工作区 .minibot/memory。",
+        "en": "Manage existing global and project memories in Settings by reading and writing ~/.minibot/memory and the workspace .minibot/memory."
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "ui"
+      ],
+      "version": "1.0.1"
+    },
+    {
+      "id": "demo.provider",
+      "name": {
+        "zh-cn": "演示提供商",
+        "en": "Demo Provider"
+      },
+      "description": {
+        "zh-cn": "启动一个本机 OpenAI 兼容服务，把对话回显给 Mini-AIBOT；用于验证插件提供商注册与请求链路。",
+        "en": "Starts a local OpenAI-compatible echo service so Mini-AIBOT can verify plugin provider registration and requests."
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "provider",
+        "tool",
+        "ui",
+        "integration"
+      ],
+      "version": "1.0.2"
+    },
+    {
+      "id": "demo.ssh-manager",
+      "name": {
+        "default": "SSH Manager",
+        "zh-cn": "SSH 管理",
+        "en": "SSH Manager"
+      },
+      "description": {
+        "default": "Resident demo plugin: connects enabled SSH servers at app startup and exposes status/exec tools to the AI.",
+        "zh-cn": "常驻示例插件：App 启动时连接启用的 SSH 服务器，并向 AI 提供状态查看与远程命令工具。"
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "tool",
+        "ui",
+        "integration"
+      ],
+      "version": "1.1.4"
+    },
+    {
+      "id": "demo.team-chat",
+      "name": {
+        "default": "Team Chat",
+        "zh-cn": "团队群聊"
+      },
+      "description": {
+        "default": "A multi-model group chat built on model handles, with tool calls, approvals and image input.",
+        "zh-cn": "用模型句柄实现的多模型群聊示例：每个成员可以配置自己的供应商、模型与提示词，并演示工具调用、审批与图片输入。"
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "ui"
+      ],
+      "version": "1.2.0"
+    },
+    {
+      "id": "demo.gallery",
+      "name": {
+        "zh-cn": "UI与配置演示",
+        "en": "UI & Config Demo"
+      },
+      "description": {
+        "zh-cn": "演示插件专属配置页面（configPage）、设置页/侧栏/顶栏槽位入口及宿主 Vue 组件库。组件与配置共用同一个加载入口，按入口路由到 #/gallery 或 #/config。",
+        "en": "Demonstrates plugin configuration page (configPage), settings/drawer/header slots and host Vue UI components. The gallery and config views share one loader page and route to #/gallery or #/config by entry."
+      },
+      "author": "demo",
+      "repository": "https://github.com/Lisir2002/MiniMe-bot",
+      "license": "MIT",
+      "tags": [
+        "ui"
+      ],
+      "version": "1.2.2"
+    }
+  ]
+}

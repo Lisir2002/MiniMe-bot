@@ -1,0 +1,56 @@
+name: Plugins Release
+
+# 插件商店的包发布：仓库内的 plugins/samples 是唯一来源，
+# 打 plugins-v* 标签时构建全部插件并把 {id}_{version}.zip 挂到该 Release。
+# 客户端按索引里的 version 在同仓库 Release 列表中精确匹配资产名。
+on:
+  push:
+    tags:
+      - 'plugins-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and release plugins
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: plugins/package-lock.json
+
+      - name: Install plugin toolchain
+        run: npm ci
+        working-directory: plugins
+
+      - name: Check store index is up to date
+        run: python3 scripts/build-plugin-index.py --check
+
+      - name: Build and package plugins
+        run: python3 scripts/package-plugins.py --clean --asset-names
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          tag="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            tag="plugins-v$(date -u +%Y%m%d%H%M)"
+          fi
+          ls -lh plugin-packages
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" plugin-packages/*.zip --clobber
+          else
+            gh release create "$tag" plugin-packages/*.zip \
+              --title "Plugins $tag" \
+              --notes "内置插件商店的应用包，资产名 {id}_{version}.zip，索引见 plugins/store/index.json。"
+          fi

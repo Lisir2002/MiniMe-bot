@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>插件商店与自建索引 · Mini-AIBOT 使用手册</title>
+<link rel="stylesheet" href="../../assets/manual.css">
+</head>
+<body data-root="../../" data-page="advanced/plugin/store.html" data-theme="light">
+<header class="topbar">
+  <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <a class="brand" href="../../index.html"><img src="../../logo.png" alt=""><span>使用手册</span></a>
+  <div class="top-actions">
+    <a class="top-action" href="../../index.html">首页</a>
+    <button class="top-action" id="search-open" type="button">搜索</button>
+    <button class="top-action close" id="manual-close" type="button">退出</button>
+  </div>
+</header>
+<div class="drawer-mask" id="mask"></div>
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <span class="sidebar-title">目录</span>
+      <button class="icon-btn" id="drawer-close" aria-label="关闭目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
+    </div>
+    <form class="sidebar-search" id="nav-search-form">
+      <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
+    </form>
+    <div id="sidebar-nav"></div>
+  </aside>
+  <main class="main">
+    <article class="vp-doc"><h1 id="插件商店与自建索引">插件商店与自建索引</h1>
+<p>插件商店不是独立仓库，索引与插件包都放在本仓库里，跟着 App 一起发布。这样做的好处是版本对得上：装到哪一版 App，看到的索引就是同一次提交里的那份。</p>
+<h2 id="目录约定">目录约定</h2>
+<pre><code>plugins/
+├── samples/            插件源码，一个目录一个插件
+└── store/
+    ├── index.json      商店索引，由脚本生成，不要手改
+    └── README.md       维护说明
+</code></pre>
+<p>索引地址固定为 <code>https://raw.githubusercontent.com/Lisir2002/MiniMe-bot/main/plugins/store/index.json</code>，App 内置的「官方」来源就指向它。</p>
+<h2 id="索引长什么样">索引长什么样</h2>
+<pre><code class="language-json">{
+  &quot;schema_version&quot;: 1,
+  &quot;plugins&quot;: [
+    {
+      &quot;id&quot;: &quot;demo.memory&quot;,
+      &quot;name&quot;: { &quot;default&quot;: &quot;Memory Manager&quot;, &quot;zh-cn&quot;: &quot;记忆管理&quot; },
+      &quot;description&quot;: { &quot;default&quot;: &quot;...&quot;, &quot;zh-cn&quot;: &quot;...&quot; },
+      &quot;author&quot;: &quot;demo&quot;,
+      &quot;repository&quot;: &quot;https://github.com/Lisir2002/MiniMe-bot&quot;,
+      &quot;license&quot;: &quot;MIT&quot;,
+      &quot;tags&quot;: [&quot;ui&quot;],
+      &quot;version&quot;: &quot;1.0.1&quot;
+    }
+  ]
+}
+</code></pre>
+<p>要点：</p>
+<ul>
+<li><code>author</code> 只允许小写字母、数字与连字符。</li>
+<li><code>repository</code> 必须是 GitHub 地址；同一仓库可以承载多个插件。</li>
+<li><code>version</code> 对应 Release 资产里的版本号，客户端据此精确匹配 <code>{id}_{version}.zip</code>。</li>
+<li><code>tags</code> 最多四个，超出或填了不认识的标签会被客户端归入 <code>other</code>。</li>
+</ul>
+<h2 id="生成与校验">生成与校验</h2>
+<p>索引由脚本从各插件的 <code>plugin.json</code> 汇总，避免手写漂移：</p>
+<pre><code class="language-bash">python3 scripts/build-plugin-index.py          # 重新生成 plugins/store/index.json
+python3 scripts/build-plugin-index.py --check  # CI 里校验索引是否与插件清单一致
+</code></pre>
+<p>改了任一 <code>plugin.json</code> 的版本或描述，都要重新生成索引并提交。</p>
+<h2 id="发布插件包">发布插件包</h2>
+<p>打包脚本从 <code>src</code> 重新构建产物，再按商店要求的资产名出包：</p>
+<pre><code class="language-bash">python3 scripts/package-plugins.py --clean --asset-names
+</code></pre>
+<p>产物在 <code>plugin-packages/</code>，形如 <code>demo.memory_1.0.1.zip</code>。打 <code>plugins-v*</code> 标签推送后，<code>Plugins Release</code> 工作流会构建全部插件、校验索引并把这些资产挂到该 Release 上，不需要另建仓库、也不用手工上传。</p>
+<p>客户端的查找方式是在同仓库的 Release 列表里按资产名精确匹配，所以插件包和应用安装包可以共用一个仓库而互不干扰。</p>
+<h2 id="上架检查清单">上架检查清单</h2>
+<ol>
+<li><code>plugin.json</code> 的 <code>id</code>、<code>version</code>、<code>publisher</code> 填好，<code>id</code> 前缀与 <code>publisher</code> 一致。</li>
+<li>跑 <code>python3 scripts/build-plugin-index.py</code> 生成索引。</li>
+<li>打 <code>plugins-vN</code> 标签，等 <code>Plugins Release</code> 绿。</li>
+<li>手机端「设置 → 插件 → 商店」刷新，确认能装、能启用、能跑通主要能力。</li>
+</ol></article>
+    <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
+  </main>
+</div>
+<script src="../../assets/nav-data.js"></script>
+<script src="../../assets/manual.js"></script>
+</body>
+</html>

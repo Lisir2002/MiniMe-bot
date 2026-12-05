@@ -5,8 +5,15 @@ import { defineConfig } from 'vitepress'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
+// GitHub Pages 部署在 /MiniMe-bot/ 子路径下，且不做无扩展名路由，
+// 因此 base 与 cleanUrls 由环境变量控制；本地 dev 与自定义域名仍用根路径。
+const base = process.env.DOCS_BASE || '/'
+const cleanUrls = process.env.DOCS_CLEAN_URLS !== '0'
+
 export default defineConfig({
   srcDir: './docs',
+  base,
+  cleanUrls,
   locales: {
     root: {
       label: '简体中文',
@@ -72,7 +79,6 @@ export default defineConfig({
   title: 'Mini-AIBOT',
   titleTemplate: ':title | Mini-AIBOT - 手机端 AI 编程工具与终端',
   description: 'Mini-AIBOT 是一款开源的 Android 端 AI 编程与移动工作站工具。内置 Linux 容器与终端环境，AI Agent 可自主读写文件、执行 Shell 命令与运行构建，深度集成 MCP 协议、Git 版本控制与远程 SSH 开发。',
-  cleanUrls: true,
   lastUpdated: true,
   sitemap: {
     hostname: 'https://aicode.murk.top'
@@ -212,7 +218,8 @@ export default defineConfig({
                     { text: '开发总览', link: '/advanced/plugin/' },
                     { text: '快速开始', link: '/advanced/plugin/quick-start' },
                     { text: 'TypeScript + Vue 开发与构建', link: '/advanced/plugin/source-build' },
-                    { text: '打包、导入与排错', link: '/advanced/plugin/packaging' }
+                    { text: '打包、导入与排错', link: '/advanced/plugin/packaging' },
+                    { text: '插件商店与自建索引', link: '/advanced/plugin/store' }
                   ]
                 },
                 {

@@ -33,7 +33,8 @@ data class PluginIndexSource(
 }
 
 object PluginIndexDefaults {
-    const val OFFICIAL_URL = "https://raw.githubusercontent.com/jieapi/AiCode-Plugins-Store/main/index.json"
+    // 商店索引随本仓库分发，插件包挂在 plugins-v* 的 Release 里，不再依赖独立仓库。
+    const val OFFICIAL_URL = "https://raw.githubusercontent.com/Lisir2002/MiniMe-bot/main/plugins/store/index.json"
     const val OFFICIAL_NAME = "Mini-AIBOT Plugins"
     const val OFFICIAL_ID = "minibot.official"
 
