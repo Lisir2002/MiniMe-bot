@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>云端模型与凭据 · Mini-AIBOT 使用手册</title>
+<link rel="stylesheet" href="../assets/manual.css">
+</head>
+<body data-root="../" data-page="cloud/models.html" data-theme="light">
+<header class="topbar">
+  <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <a class="brand" href="../index.html"><img src="../logo.png" alt=""><span>使用手册</span></a>
+  <div class="top-actions">
+    <a class="top-action" href="../index.html">首页</a>
+    <button class="top-action" id="search-open" type="button">搜索</button>
+    <button class="top-action close" id="manual-close" type="button">退出</button>
+  </div>
+</header>
+<div class="drawer-mask" id="mask"></div>
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <span class="sidebar-title">目录</span>
+      <button class="icon-btn" id="drawer-close" aria-label="关闭目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
+    </div>
+    <form class="sidebar-search" id="nav-search-form">
+      <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
+    </form>
+    <div id="sidebar-nav"></div>
+  </aside>
+  <main class="main">
+    <article class="vp-doc"><h1 id="云端模型与凭据">云端模型与凭据</h1>
+<p>云端会话不在手机上调模型，而是由服务器直接请求模型接口。因此模型配置也要落到服务端，这一节讲它是怎么过去的。</p>
+<h2 id="自动同步">自动同步</h2>
+<p>第一次在某个云端容器里发消息时，手机端会把当前使用的提供商同步到服务端，分三步：</p>
+<ol>
+<li><strong>凭据</strong>：提供商类型、接口地址与 API Key。</li>
+<li><strong>模型定义</strong>：模型名，如 <code>deepseek-chat</code>、<code>gpt-4o-mini</code>。</li>
+<li><strong>绑定</strong>：把「凭据 + 模型」绑定到当前容器档案，之后这个容器的会话都用它。</li>
+</ol>
+<p>同一套「地址 + 模型」只会建一次，重复会话直接复用已有绑定。</p>
+<h2 id="前提">前提</h2>
+<ul>
+<li>只支持 <strong>OpenAI 兼容接口</strong>。Claude、Gemini 等原生协议暂不支持，需要经中转转成 OpenAI 格式。</li>
+<li>提供商里必须填好 API Key 与模型名，缺一项同步就会失败，手机端会提示「本地提供商缺少模型名」或「缺少 API Key」。</li>
+<li>服务端要能访问该接口地址。香港、海外服务器访问国内中转地址时尤其要确认连通性。</li>
+</ul>
+<h2 id="凭据怎么存">凭据怎么存</h2>
+<p>API Key 用 <code>master.key</code> 做对称加密后写入 PostgreSQL，表中不存明文。手机端只在同步时上传一次，之后不再读取。</p>
+<ul>
+<li><code>master.key</code> 丢失等于所有已存 Key 失效，必须重新同步。</li>
+<li>备份服务端时把 <code>master.key</code> 和数据库一起备份，只备数据库无法解密。</li>
+<li>换服务器迁移时，把 <code>master.key</code> 一起带走，凭据可以直接复用。</li>
+</ul>
+<h2 id="在服务端查看">在服务端查看</h2>
+<p>数据库里有三张表：<code>model_credentials</code>（凭据）、<code>model_definitions</code>（模型）、<code>model_bindings</code>（绑定）。</p>
+<pre><code class="language-bash">docker exec -it minibot-postgres psql -U minibot -d minibot \
+  -c &quot;select id, provider, base_url, display_name from model_credentials;&quot; \
+  -c &quot;select id, provider, model from model_definitions;&quot; \
+  -c &quot;select id, profile_id, status from model_bindings;&quot;
+</code></pre>
+<p>也可用接口查：<code>/api/v1/model-credentials</code>、<code>/api/v1/model-definitions</code>、<code>/api/v1/model-bindings</code>，都需带设备令牌。</p>
+<h2 id="换模型">换模型</h2>
+<p>在手机端换掉当前提供商的模型，再新建一个云端会话即可。旧会话仍用旧绑定，新会话用新绑定，互不影响。想彻底重来，把三张表里的记录删掉再同步。</p></article>
+    <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
+  </main>
+</div>
+<script src="../assets/nav-data.js"></script>
+<script src="../assets/manual.js"></script>
+</body>
+</html>

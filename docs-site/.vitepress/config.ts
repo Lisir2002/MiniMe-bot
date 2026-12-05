@@ -97,6 +97,7 @@ export default defineConfig({
     nav: [
       { text: '使用手册', link: '/guide/quick-start', activeMatch: '/guide/' },
       { text: '进阶教程', link: '/advanced/build-android-app', activeMatch: '/advanced/' },
+      { text: '云端服务端', link: '/cloud/', activeMatch: '/cloud/' },
       { text: '下载', link: 'https://github.com/jieapi/aicode/releases/latest' },
       { text: '用户协议', link: '/terms' },
       { text: '隐私政策', link: '/privacy' }
@@ -230,6 +231,19 @@ export default defineConfig({
                 }
               ]
             }
+          ]
+        }
+      ],
+      '/cloud/': [
+        {
+          text: '云端服务端',
+          items: [
+            { text: '架构与组成', link: '/cloud/' },
+            { text: '部署控制面', link: '/cloud/deploy' },
+            { text: '配对与设备', link: '/cloud/pairing' },
+            { text: '云端容器与工作区', link: '/cloud/containers' },
+            { text: '云端模型与凭据', link: '/cloud/models' },
+            { text: '排障与维护', link: '/cloud/troubleshooting' }
           ]
         }
       ]

@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>云端容器与工作区 · Mini-AIBOT 使用手册</title>
+<link rel="stylesheet" href="../assets/manual.css">
+</head>
+<body data-root="../" data-page="cloud/containers.html" data-theme="light">
+<header class="topbar">
+  <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <a class="brand" href="../index.html"><img src="../logo.png" alt=""><span>使用手册</span></a>
+  <div class="top-actions">
+    <a class="top-action" href="../index.html">首页</a>
+    <button class="top-action" id="search-open" type="button">搜索</button>
+    <button class="top-action close" id="manual-close" type="button">退出</button>
+  </div>
+</header>
+<div class="drawer-mask" id="mask"></div>
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <span class="sidebar-title">目录</span>
+      <button class="icon-btn" id="drawer-close" aria-label="关闭目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
+    </div>
+    <form class="sidebar-search" id="nav-search-form">
+      <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
+    </form>
+    <div id="sidebar-nav"></div>
+  </aside>
+  <main class="main">
+    <article class="vp-doc"><h1 id="云端容器与工作区">云端容器与工作区</h1>
+<p>云端容器是云端会话真正干活的地方：AI 在里面执行命令、读写文件、跑测试。手机只负责显示与确认，进程和文件都在服务器上。</p>
+<h2 id="创建">创建</h2>
+<p>在手机端「部署云端容器」向导里完成：选镜像标签、给容器起名、确认创建。创建过程是异步的，服务端会拉镜像、建目录、启动容器并把结果写回手机。</p>
+<ul>
+<li>容器名默认「我的云端容器」，同名可以存在多个，建议按用途区分。</li>
+<li>容器实际名称为 <code>minibot-&lt;随机串&gt;</code>，在服务器上 <code>docker ps</code> 可见。</li>
+<li>镜像来自 <code>ghcr.io/lisir2002/minibot-base</code>，标签在向导里选择。</li>
+</ul>
+<h2 id="工作区">工作区</h2>
+<p>每个容器对应一个宿主机目录：</p>
+<pre><code>/var/lib/minibot/workspaces/&lt;容器档案ID&gt;/workspace
+</code></pre>
+<p>这个目录以 <code>/workspace</code> 挂进容器，AI 的代码、依赖、产物都写在这里。删容器不等于删目录，重装容器后原文件仍在，这也是升级镜像后代码不丢的原因。</p>
+<p>想把服务器上的现有项目交给云端，直接把代码放进对应的 <code>workspace</code> 目录即可。</p>
+<h2 id="启停与删除">启停与删除</h2>
+<p>在手机端容器列表里可以启动、停止、编辑与删除，分别对应服务端的 <code>/api/v1/containers/{id}/start</code>、<code>/stop</code>、<code>PATCH</code>、<code>DELETE</code>。</p>
+<ul>
+<li><strong>停止</strong>：容器停掉，工作区保留，随时可再启动。</li>
+<li><strong>删除实例</strong>：容器删除，工作区保留，下次启动重建容器。</li>
+<li><strong>删除归档</strong>：容器与工作区一并清理，不可恢复，操作前会二次确认。</li>
+</ul>
+<p>服务器侧也可以直接清理：</p>
+<pre><code class="language-bash">docker ps --filter &quot;name=minibot-&quot;        # 列出云端容器
+docker rm -f minibot-xxxxxxxx              # 强制删除某个容器
+</code></pre>
+<p>手工删容器后，手机端的容器记录仍存在，下次启动会按记录重新创建。</p>
+<h2 id="资源占用">资源占用</h2>
+<ul>
+<li>每个容器是一个独立 Linux 环境，镜像体积约 1 GB 起，磁盘要留足。</li>
+<li>空闲容器也占内存，不用的容器建议停止。</li>
+<li>同一台服务器上多个容器共享 CPU 和内存，并发跑重任务会互相拖慢。</li>
+</ul>
+<h2 id="与本地容器的关系">与本地容器的关系</h2>
+<p>云端容器和手机上的本地容器是两套独立环境，互不同步。同一个项目要两边都能跑，代码需要各自放一份，或借助 Git 仓库同步。</p></article>
+    <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
+  </main>
+</div>
+<script src="../assets/nav-data.js"></script>
+<script src="../assets/manual.js"></script>
+</body>
+</html>

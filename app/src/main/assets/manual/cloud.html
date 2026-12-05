@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>架构与组成 · Mini-AIBOT 使用手册</title>
+<link rel="stylesheet" href="assets/manual.css">
+</head>
+<body data-root="" data-page="cloud.html" data-theme="light">
+<header class="topbar">
+  <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <a class="brand" href="index.html"><img src="logo.png" alt=""><span>使用手册</span></a>
+  <div class="top-actions">
+    <a class="top-action" href="index.html">首页</a>
+    <button class="top-action" id="search-open" type="button">搜索</button>
+    <button class="top-action close" id="manual-close" type="button">退出</button>
+  </div>
+</header>
+<div class="drawer-mask" id="mask"></div>
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <span class="sidebar-title">目录</span>
+      <button class="icon-btn" id="drawer-close" aria-label="关闭目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
+    </div>
+    <form class="sidebar-search" id="nav-search-form">
+      <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
+    </form>
+    <div id="sidebar-nav"></div>
+  </aside>
+  <main class="main">
+    <article class="vp-doc"><h1 id="云端服务端">云端服务端</h1>
+<p>「云端服务端」指自己部署的一台服务器，Mini-AIBOT 的手机端通过它运行云端会话：会话、容器、模型凭据都留在服务器上，手机关掉再打开也能接着用。</p>
+<p>这一章讲怎么把服务端跑起来、怎么和手机配对、怎么排障，是本书唯一需要服务器知识的部分。只在手机上用本地容器的话，整章可以跳过。</p>
+<h2 id="组成">组成</h2>
+<p>一次云端会话涉及四样东西，都装在同一台服务器上：</p>
+<ul>
+<li><strong>控制面 <code>minibot-control</code></strong>：Kotlin/Ktor 写的常驻服务，默认监听 8787 端口，负责配对、会话、审批、模型配置与容器编排。</li>
+<li><strong>PostgreSQL 16</strong>：存会话、消息、事件、审批、容器档案与模型配置，安装器会自动以 <code>minibot-postgres</code> 容器拉起。</li>
+<li><strong>Docker</strong>：每个云端容器是一个真实容器，镜像为 <code>ghcr.io/lisir2002/minibot-base</code>，工作目录挂载在宿主机上。</li>
+<li><strong>Caddy（可选）</strong>：只有绑定域名、需要 HTTPS 时才装，负责证书与反向代理。</li>
+</ul>
+<h2 id="两种接入模式">两种接入模式</h2>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>地址形态</th>
+<th>适用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ip</code></td>
+<td><code>http://服务器IP:8787</code></td>
+<td>自用测试，流量明文</td>
+</tr>
+<tr>
+<td><code>domain</code></td>
+<td><code>https://你的域名</code></td>
+<td>长期使用，自动申请证书</td>
+</tr>
+</tbody>
+</table>
+<p>两种模式在安装时用参数选定，之后重跑安装器可以改。</p>
+<h2 id="数据放在哪">数据放在哪</h2>
+<ul>
+<li><code>/opt/minibot</code>：程序本体（<code>bin/</code> 与 <code>lib/</code>）。</li>
+<li><code>/etc/minibot/control.env</code>：环境变量与数据库口令。</li>
+<li><code>/var/lib/minibot</code>：<code>master.key</code>（加密模型凭据的主密钥）、<code>bootstrap.token</code>（一次性配对码）、<code>postgres/</code>（数据库文件）、<code>workspaces/</code>（各容器的宿主工作区）。</li>
+</ul>
+<p><code>master.key</code> 一旦丢失，已保存的模型 API Key 无法解密，只能重新填。备份服务端时至少带上 <code>/var/lib/minibot/master.key</code> 与 <code>/etc/minibot/control.env</code>。</p>
+<h2 id="本章内容">本章内容</h2>
+<ul>
+<li><a href="cloud/deploy.html">部署控制面</a>：一条命令装好服务，改配置、升级与卸载。</li>
+<li><a href="cloud/pairing.html">配对与设备</a>：配对码怎么用、设备令牌存在哪、怎么撤销。</li>
+<li><a href="cloud/containers.html">云端容器与工作区</a>：容器怎么创建、代码存在哪、删除会丢什么。</li>
+<li><a href="cloud/models.html">云端模型与凭据</a>：API Key 如何加密保存、会话如何绑定模型。</li>
+<li><a href="cloud/troubleshooting.html">排障与维护</a>：日志、健康检查、备份与常见报错。</li>
+</ul></article>
+    <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
+  </main>
+</div>
+<script src="assets/nav-data.js"></script>
+<script src="assets/manual.js"></script>
+</body>
+</html>

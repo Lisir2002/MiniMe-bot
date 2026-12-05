@@ -2,9 +2,9 @@
   "crawled_at": "2026-11-23T03:37:57+0800",
   "crawled_ok": 54,
   "crawled_failed": 40,
-  "pages_bundled": 66,
+  "pages_bundled": 72,
   "from_live_site": 51,
-  "from_repo_markdown": 15,
+  "from_repo_markdown": 21,
   "repo_only_pages": [
     "/advanced/plugin",
     "/advanced/plugin/hooks",
@@ -19,6 +19,12 @@
     "/advanced/plugin/tools-runtime",
     "/advanced/plugin/ui-components",
     "/advanced/plugin/ui-pages",
+    "/cloud",
+    "/cloud/containers",
+    "/cloud/deploy",
+    "/cloud/models",
+    "/cloud/pairing",
+    "/cloud/troubleshooting",
     "/guide/plugins",
     "/guide/session-management"
   ]

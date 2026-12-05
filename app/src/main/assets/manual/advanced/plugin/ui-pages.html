@@ -70,8 +70,8 @@
 <h3 id="槽位入口">槽位入口</h3>
 <p>使用 <code>contributes.uiEntries</code> 将页面或动作挂到宿主固定位置。<code>page</code> 打开 HTML，<code>handler</code> 调用 runtime 的 <code>ui.invoke</code>；槽位取值、入口数量及组合规则见<a href="manifest.html#uientries">槽位字段</a>。<code>backup.data</code> 是宿主渲染的备份数据开关，流程见<a href="hooks.html#备份与还原事件">备份与还原事件</a>。</p>
 <p>动作入口可用 <code>confirm: true</code> 在执行前弹确认框。handler 返回 <code>{message: "..."}</code> 时，宿主会用 toast 显示；失败应抛出异常，由 SDK 转为 JSON-RPC error。动作的 <code>args</code> 包含 <code>entryId</code>、<code>slot</code>，以及当前槽位提供的 <code>sessionId</code>、<code>path</code>、<code>isDirectory</code>、<code>selection</code>、<code>language</code>、<code>lineStart</code>、<code>lineEnd</code>。handler 可以调用 <code>host.*</code>。</p>
-<p>侧栏底部最多内联展示 3 条，其余收进「更多插件」；顶栏菜单没有插件项时整段隐藏。</p>
-<p>安装后入口立即出现，副标题标明插件来源；停用或卸载插件后入口消失。大屏下从侧栏、顶栏、会话菜单或文件树打开的页面在右侧工作台内展示，设置页入口沿用设置页自己的分栏布局，窄屏使用全屏页面；编辑器选区入口在编辑器浮动菜单内打开。</p>
+<p>侧栏底部的插件分组默认折叠，点击分组头展开，展开后超出限定高度在组内滚动；顶栏菜单没有插件项时整段隐藏。</p>
+<p>安装后入口立即出现；停用或卸载插件后入口消失。大屏下从侧栏、顶栏、会话菜单或文件树打开的页面在右侧工作台内展示，设置页入口沿用设置页自己的分栏布局，窄屏使用全屏页面；编辑器选区入口在编辑器浮动菜单内打开。</p>
 <p>文件树/编辑器动作的 <code>path</code> 是当前执行环境的真实路径：本地模式为容器内路径，SSH 模式为远端服务器路径，可直接传给 <code>host.fs.*</code>；目录项同时带 <code>isDirectory</code>。</p>
 <h3 id="插件配置页">插件配置页</h3>
 <p>通过 <code>configPage</code> 指定页面，声明位置见<a href="manifest.html#configpage">配置页字段</a>。</p>

@@ -205,6 +205,18 @@ def route_to_output(route: str, dir_routes: set[str]) -> str:
     return f"{rel}.html"
 
 
+# 云端服务端章节：上游文档站没有这一块，由本仓库自行维护，
+# 因此不能依赖 crawl 生成的 nav-*.json，直接写在构建脚本里。
+CLOUD_NAV = [
+    {"text": "架构与组成", "link": "/cloud/"},
+    {"text": "部署控制面", "link": "/cloud/deploy"},
+    {"text": "配对与设备", "link": "/cloud/pairing"},
+    {"text": "云端容器与工作区", "link": "/cloud/containers"},
+    {"text": "云端模型与凭据", "link": "/cloud/models"},
+    {"text": "排障与维护", "link": "/cloud/troubleshooting"},
+]
+
+
 def collect_repo_pages() -> dict[str, dict]:
     pages: dict[str, dict] = {}
     for dirpath, _dirs, files in os.walk(DOCS):
@@ -294,7 +306,7 @@ def main() -> None:
 
     guide_nav, advanced_nav, en_nav = load_nav()
     ordered: list[str] = []
-    walk_nav(guide_nav + advanced_nav + en_nav, ordered, route_map)
+    walk_nav(guide_nav + advanced_nav + CLOUD_NAV + en_nav, ordered, route_map)
     # English legal pages are linked from the site nav, not the English sidebar.
     for extra in ("/en/terms", "/en/privacy"):
         if extra in route_map:
@@ -343,6 +355,8 @@ def main() -> None:
         section = "使用手册"
         if route.startswith("/advanced"):
             section = "进阶教程"
+        elif route.startswith("/cloud"):
+            section = "云端服务端"
         elif lang == "en":
             section = "English"
         elif route.startswith(("/terms", "/privacy")) or route.startswith("/en/"):
@@ -406,7 +420,8 @@ def main() -> None:
 
     # Build nav tree for JS (manual-root relative paths).
     zh_tree = [{"t": "使用手册", "c": build_nav_tree(guide_nav, route_to_url)},
-               {"t": "进阶教程", "c": build_nav_tree(advanced_nav, route_to_url)}]
+               {"t": "进阶教程", "c": build_nav_tree(advanced_nav, route_to_url)},
+               {"t": "云端服务端", "c": build_nav_tree(CLOUD_NAV, route_to_url)}]
     en_tree = [{"t": "English", "c": build_nav_tree(en_nav, route_to_url)}]
     legal_tree = []
     for extra in ("/en/terms", "/en/privacy"):
@@ -569,6 +584,7 @@ def build_index(pages, nav_data, route_to_url, title_by_route) -> None:
     groups = [
         ("使用手册", [p for p in pages if p["section"] == "使用手册"]),
         ("进阶教程", [p for p in pages if p["section"] == "进阶教程"]),
+        ("云端服务端", [p for p in pages if p["section"] == "云端服务端"]),
         ("English", [p for p in pages if p["section"] == "English"]),
         ("法律条款 / Legal", [p for p in pages if p["section"] in ("法律条款", "Legal")]),
     ]

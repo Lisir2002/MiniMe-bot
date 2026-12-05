@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>配对与设备 · Mini-AIBOT 使用手册</title>
+<link rel="stylesheet" href="../assets/manual.css">
+</head>
+<body data-root="../" data-page="cloud/pairing.html" data-theme="light">
+<header class="topbar">
+  <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <a class="brand" href="../index.html"><img src="../logo.png" alt=""><span>使用手册</span></a>
+  <div class="top-actions">
+    <a class="top-action" href="../index.html">首页</a>
+    <button class="top-action" id="search-open" type="button">搜索</button>
+    <button class="top-action close" id="manual-close" type="button">退出</button>
+  </div>
+</header>
+<div class="drawer-mask" id="mask"></div>
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-head">
+      <span class="sidebar-title">目录</span>
+      <button class="icon-btn" id="drawer-close" aria-label="关闭目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
+    </div>
+    <form class="sidebar-search" id="nav-search-form">
+      <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
+    </form>
+    <div id="sidebar-nav"></div>
+  </aside>
+  <main class="main">
+    <article class="vp-doc"><h1 id="配对与设备">配对与设备</h1>
+<p>云端会话需要手机端先和服务端「认亲」，这次握手叫配对。配对成功一次之后，手机端保存设备令牌，之后每次请求都带它，不用重复输配对码。</p>
+<h2 id="配对码从哪来">配对码从哪来</h2>
+<p>安装控制面时打印的那串字符，或直接读服务器上的文件：</p>
+<pre><code class="language-bash">cat /var/lib/minibot/bootstrap.token
+</code></pre>
+<p>它是一次性的，被成功使用后即失效；有效期默认 1 小时，可用 <code>MINIBOT_PAIRING_TTL_SECONDS</code> 调整。想重新配对就在服务器上重写该文件并重启服务，或安装时用 <code>--bootstrap</code> 指定。</p>
+<h2 id="在手机端配对">在手机端配对</h2>
+<ol>
+<li>打开「设置 → 部署云端容器」。</li>
+<li>填服务器地址：<code>ip</code> 模式填 <code>http://服务器IP:8787</code>，<code>domain</code> 模式填 <code>https://你的域名</code>。</li>
+<li>粘贴配对码，点配对。成功后进入创建容器步骤。</li>
+</ol>
+<p>配对完成后，服务端会记录这台设备，抽屉顶部出现云端容器入口。</p>
+<h2 id="设备令牌">设备令牌</h2>
+<ul>
+<li>令牌保存在手机应用私有存储里，卸载应用或清除数据会一起丢失。</li>
+<li>服务端只记录设备的公钥与名称，不保存明文令牌。</li>
+<li>一个服务端对应一台已配对设备；再次配对会被拒绝并返回 <code>device_already_paired</code>，需要先在服务端解除。</li>
+</ul>
+<h2 id="在服务端查看与解除">在服务端查看与解除</h2>
+<pre><code class="language-bash">curl -H &quot;Authorization: Bearer &lt;设备令牌&gt;&quot; http://127.0.0.1:8787/api/v1/server/info
+</code></pre>
+<p>能取到 <code>serverId</code>、<code>serverName</code>、<code>accessMode</code>、<code>paired</code> 即连通。想换手机或重装，清空 <code>sessions</code>/<code>server_device</code> 相关记录后重新配对即可：</p>
+<pre><code class="language-bash">docker exec -it minibot-postgres psql -U minibot -d minibot \
+  -c &quot;delete from server_device;&quot;
+systemctl restart minibot-control
+</code></pre>
+<p>清表会同时失效所有设备令牌，手机会回到未配对状态。</p>
+<h2 id="常见报错">常见报错</h2>
+<ul>
+<li><code>401 Unauthorized</code>：没带令牌或令牌失效，重新配对。</li>
+<li><code>409 device_already_paired</code>：服务端已有一台设备，先解除。</li>
+<li>配对码无效或过期：确认读取的是当前 <code>bootstrap.token</code>，必要时重写并重启。</li>
+</ul></article>
+    <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
+  </main>
+</div>
+<script src="../assets/nav-data.js"></script>
+<script src="../assets/manual.js"></script>
+</body>
+</html>
