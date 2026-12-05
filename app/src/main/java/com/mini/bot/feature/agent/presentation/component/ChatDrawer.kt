@@ -185,6 +185,7 @@ fun ChatDrawerContent(
     sessions: List<ChatSession>,
     cloudSessions: List<CloudSessionSummary> = emptyList(),
     cloudSessionsLoading: Boolean = false,
+    cloudSessionsError: String? = null,
     cloudContainers: List<CloudContainer> = emptyList(),
     selectedCloudProfileId: String? = null,
     onSelectContainer: (String?, String) -> Unit = { _, _ -> },
@@ -331,6 +332,7 @@ fun ChatDrawerContent(
                     sessions = sessions,
                     cloudSessions = cloudSessions,
                     cloudSessionsLoading = cloudSessionsLoading,
+                    cloudSessionsError = cloudSessionsError,
                     cloudContainers = cloudContainers,
                     selectedCloudProfileId = selectedCloudProfileId,
                     onSelectContainer = onSelectContainer,
@@ -665,6 +667,7 @@ private fun SessionListTab(
     sessions: List<ChatSession>,
     cloudSessions: List<CloudSessionSummary>,
     cloudSessionsLoading: Boolean,
+    cloudSessionsError: String?,
     cloudContainers: List<CloudContainer>,
     selectedCloudProfileId: String?,
     onSelectContainer: (String?, String) -> Unit,
@@ -696,6 +699,7 @@ private fun SessionListTab(
             sessions = sessions,
             cloudSessions = cloudSessions,
             cloudSessionsLoading = cloudSessionsLoading,
+            cloudSessionsError = cloudSessionsError,
             cloudContainers = cloudContainers,
             selectedCloudProfileId = selectedCloudProfileId,
             onSelectContainer = onSelectContainer,
@@ -732,6 +736,7 @@ private fun SessionListContent(
     sessions: List<ChatSession>,
     cloudSessions: List<CloudSessionSummary>,
     cloudSessionsLoading: Boolean,
+    cloudSessionsError: String?,
     cloudContainers: List<CloudContainer>,
     selectedCloudProfileId: String?,
     onSelectContainer: (String?, String) -> Unit,
@@ -828,7 +833,9 @@ private fun SessionListContent(
                 onSelect = onSelectContainer
             )
         }
-        if (cloudSessions.isNotEmpty() || cloudSessionsLoading) {
+        if (cloudSessions.isNotEmpty() || cloudSessionsLoading ||
+            (cloudSessionsError != null && selectedCloudProfileId != null)
+        ) {
             val cloudGroupKey = "cloud"
             val cloudExpanded = cloudGroupKey !in collapsedGroupKeys
             item(key = "group-$cloudGroupKey", contentType = "group-header") {
@@ -841,6 +848,14 @@ private fun SessionListContent(
                 )
             }
             if (cloudExpanded) {
+                if (cloudSessions.isEmpty() && cloudSessionsError != null && !cloudSessionsLoading) {
+                    item(key = "cloud-error", contentType = "session") {
+                        CloudSessionsErrorRow(
+                            message = cloudSessionsError,
+                            onRetry = onRefreshCloudSessions
+                        )
+                    }
+                }
                 itemsIndexed(
                     items = cloudSessions,
                     key = { _, cloud -> "cloud-${cloud.id}" },
@@ -2120,5 +2135,29 @@ private fun ContainerChip(text: String, selected: Boolean, onClick: () -> Unit) 
             .padding(horizontal = Spacing.md, vertical = Spacing.xs)
     ) {
         Text(text = text, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1)
+    }
+}
+
+/** 云端会话拉取失败时的占位：把原因写出来并提供重试，避免列表空着看不出是失败还是真没有会话。 */
+@Composable
+private fun CloudSessionsErrorRow(message: String, onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.md, vertical = Spacing.sm)
+    ) {
+        Text(
+            text = stringResource(R.string.cloud_sessions_load_failed, message),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+        Text(
+            text = stringResource(R.string.cloud_sessions_retry),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .clickable(onClick = onRetry)
+                .padding(top = Spacing.xs)
+        )
     }
 }

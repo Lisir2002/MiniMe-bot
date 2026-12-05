@@ -119,6 +119,7 @@ import com.mini.bot.feature.cloud.data.cloudModelFailureText
 import com.mini.bot.feature.cloud.data.CloudChatState
 import com.mini.bot.feature.cloud.data.CloudPendingApproval
 import com.mini.bot.feature.cloud.data.CloudSessionApi
+import com.mini.bot.feature.cloud.data.CloudSessionPrefs
 import com.mini.bot.feature.cloud.data.CloudSessionSummary
 import com.mini.bot.feature.agent.presentation.run.AgentRunManager
 import com.mini.bot.feature.agent.presentation.run.ReasoningDurationEvent
@@ -2166,13 +2167,21 @@ class AIAgentViewModel @Inject constructor(
     /** 侧边栏浏览的容器；[profileId] 为 null 表示本地容器。 */
     data class CloudContainerTarget(val profileId: String, val name: String)
 
+    private val cloudPrefs = CloudSessionPrefs(context)
+
     private val _cloudSessions = MutableStateFlow<List<CloudSessionSummary>>(emptyList())
     val cloudSessions: StateFlow<List<CloudSessionSummary>> = _cloudSessions.asStateFlow()
 
     private val _cloudContainers = MutableStateFlow<List<CloudContainer>>(emptyList())
     val cloudContainers: StateFlow<List<CloudContainer>> = _cloudContainers.asStateFlow()
 
-    private val _containerTarget = MutableStateFlow<CloudContainerTarget?>(null)
+    /**
+     * 直接以持久化的容器初始化：进程被杀后重开，侧边栏仍停在同一个云端容器，
+     * 不必每次手动点一下容器才看得到云端会话列表。
+     */
+    private val _containerTarget = MutableStateFlow(
+        cloudPrefs.containerProfileId()?.let { CloudContainerTarget(it, cloudPrefs.containerName()) }
+    )
 
     /** 当前浏览的容器：null 为本地容器，非空为某个云端容器（按 profileId 区分）。 */
     val containerTarget: StateFlow<CloudContainerTarget?> = _containerTarget.asStateFlow()
@@ -2218,15 +2227,34 @@ class AIAgentViewModel @Inject constructor(
             runCatching { cloudApi().listContainers() }
                 .onSuccess { containers ->
                     _cloudContainers.value = containers
+                    dropStaleCloudTarget(containers)
                     onResult(containers)
                 }
                 .onFailure { FileLogger.w(TAG, "读取云端容器失败", it) }
         }
     }
 
+    /**
+     * 上次浏览的容器在服务器上已被删除（或者换了一台控制面）时退回本地，
+     * 否则侧边栏会一直筛一个不存在的容器，列表永远是空的。
+     */
+    private fun dropStaleCloudTarget(containers: List<CloudContainer>) {
+        val target = _containerTarget.value ?: return
+        if (containers.any { it.profile.id == target.profileId }) return
+        _containerTarget.value = null
+        cloudPrefs.clearContainer()
+        _cloudSessions.value = emptyList()
+        _cloudSessionsError.value = null
+    }
+
     fun refreshCloudSessions() {
         if (!cloudApi().isConfigured) {
             _cloudSessions.value = emptyList()
+            // 控制面已解绑/清空时，持久化的云端容器不再可用，回退到本地视图。
+            if (_containerTarget.value != null) {
+                _containerTarget.value = null
+                cloudPrefs.clearContainer()
+            }
             return
         }
         if (_cloudSessionsLoading.value) return
@@ -2252,16 +2280,20 @@ class AIAgentViewModel @Inject constructor(
         leaveExternalSessionForLocalSwitch()
         closeCloudSession()
         _containerTarget.value = profileId?.let { CloudContainerTarget(it, name) }
-        if (profileId != null) refreshCloudSessions()
+        if (profileId != null) {
+            cloudPrefs.saveContainer(profileId, name)
+            refreshCloudSessions()
+        } else {
+            cloudPrefs.clearContainer()
+        }
     }
 
     fun openCloudSession(session: CloudSessionSummary) {
         leaveExternalSessionForLocalSwitch()
-        _containerTarget.value = CloudContainerTarget(
-            profileId = session.profileId,
-            name = _cloudContainers.value.firstOrNull { it.profile.id == session.profileId }?.profile?.name
-                ?.ifBlank { null } ?: session.profileId,
-        )
+        val name = _cloudContainers.value.firstOrNull { it.profile.id == session.profileId }?.profile?.name
+            ?.ifBlank { null } ?: session.profileId
+        _containerTarget.value = CloudContainerTarget(session.profileId, name)
+        cloudPrefs.saveContainer(session.profileId, name)
         cloudChat.open(session)
     }
 

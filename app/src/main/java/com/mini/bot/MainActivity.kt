@@ -649,6 +649,7 @@ fun AppNavigation(
     val activeExternalSession by agentViewModel.activeExternalSession.collectAsStateWithLifecycle()
     val cloudSessions by agentViewModel.cloudSessions.collectAsStateWithLifecycle()
     val cloudSessionsLoading by agentViewModel.cloudSessionsLoading.collectAsStateWithLifecycle()
+    val cloudSessionsError by agentViewModel.cloudSessionsError.collectAsStateWithLifecycle()
     val activeCloudSession by agentViewModel.activeCloudSession.collectAsStateWithLifecycle()
     val cloudContainers by agentViewModel.cloudContainers.collectAsStateWithLifecycle()
     val containerTarget by agentViewModel.containerTarget.collectAsStateWithLifecycle()
@@ -662,6 +663,11 @@ fun AppNavigation(
     }
     LaunchedEffect(Unit) {
         agentViewModel.refreshExternalSessions()
+        // 冷启动就把云容器与会话拉回来：侧边栏直接停在上次的云端容器，不必等点开抽屉才加载。
+        if (agentViewModel.isCloudConfigured()) {
+            agentViewModel.refreshCloudContainers()
+            agentViewModel.refreshCloudSessions()
+        }
     }
     LaunchedEffect(drawerState.isOpen) {
         if (drawerState.isOpen) agentViewModel.refreshExternalSessions()
@@ -903,6 +909,7 @@ fun AppNavigation(
                 (currentWorkspace != null && currentSessionId == null),
             cloudSessions = scopedCloudSessions,
             cloudSessionsLoading = cloudSessionsLoading,
+            cloudSessionsError = cloudSessionsError,
             cloudContainers = cloudContainers,
             selectedCloudProfileId = selectedCloudProfileId,
             onSelectContainer = { profileId, name -> agentViewModel.selectContainer(profileId, name) },
