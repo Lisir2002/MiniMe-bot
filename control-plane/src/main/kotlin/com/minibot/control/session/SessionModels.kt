@@ -131,6 +131,10 @@ data class SessionSummary(
     val lastSeq: Long,
     val createdAt: String,
     val updatedAt: String,
+    /** 列表页运行态：QUEUED / WAITING_RUNTIME / RUNNING / WAITING_APPROVAL，空闲为 null。 */
+    val activeTurnStatus: String? = null,
+    /** 是否有等待用户决定的审批。 */
+    val pendingApproval: Boolean = false,
 )
 
 fun SessionRecord.toSummary(): SessionSummary = SessionSummary(
@@ -141,6 +145,8 @@ fun SessionRecord.toSummary(): SessionSummary = SessionSummary(
     lastSeq = lastSeq,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    activeTurnStatus = activeTurnStatus,
+    pendingApproval = pendingApproval,
 )
 
 fun nowString(): String = Instant.now().toString()
