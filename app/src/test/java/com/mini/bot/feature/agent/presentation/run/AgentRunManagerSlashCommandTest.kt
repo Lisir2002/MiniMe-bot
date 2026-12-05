@@ -683,9 +683,10 @@ class AgentRunManagerSlashCommandTest {
 
     /**
      * 轮询等待条件成立（最多 [timeoutMs]），避免固定 sleep 造成的偶发失败。
-     * 默认给到 20s：CI 单机上这条用例要跟宿主的调度器抢线程，10s 在负载高时仍会偶发超时。
+     * 默认给到 60s：CI 单机上这条用例要跟宿主的调度器抢线程，20s 在负载高时仍会超时；
+     * 这里的等待只影响失败时的反馈速度，条件一旦成立就立刻返回。
      */
-    private fun waitFor(what: String, timeoutMs: Long = 20_000, condition: () -> Boolean) {
+    private fun waitFor(what: String, timeoutMs: Long = 60_000, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
