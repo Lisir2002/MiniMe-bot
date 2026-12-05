@@ -51,7 +51,8 @@
       &quot;repository&quot;: &quot;https://github.com/Lisir2002/MiniMe-bot&quot;,
       &quot;license&quot;: &quot;MIT&quot;,
       &quot;tags&quot;: [&quot;ui&quot;],
-      &quot;version&quot;: &quot;1.0.1&quot;
+      &quot;version&quot;: &quot;1.0.1&quot;,
+      &quot;download_url&quot;: &quot;https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.memory_1.0.1.zip&quot;
     }
   ]
 }
@@ -62,6 +63,7 @@
 <li><code>repository</code> 必须是 GitHub 地址；同一仓库可以承载多个插件。</li>
 <li><code>version</code> 对应 Release 资产里的版本号，客户端据此精确匹配 <code>{id}_{version}.zip</code>。</li>
 <li><code>tags</code> 最多四个，超出或填了不认识的标签会被客户端归入 <code>other</code>。</li>
+<li><code>download_url</code> 是插件包直链，客户端拿到就直接下载，不再逐个插件查 Release API。</li>
 </ul>
 <h2 id="生成与校验">生成与校验</h2>
 <p>索引由脚本从各插件的 <code>plugin.json</code> 汇总，避免手写漂移：</p>
@@ -74,7 +76,7 @@ python3 scripts/build-plugin-index.py --check  # CI 里校验索引是否与插�
 <pre><code class="language-bash">python3 scripts/package-plugins.py --clean --asset-names
 </code></pre>
 <p>产物在 <code>plugin-packages/</code>，形如 <code>demo.memory_1.0.1.zip</code>。打 <code>plugins-v*</code> 标签推送后，<code>Plugins Release</code> 工作流会构建全部插件、校验索引并把这些资产挂到该 Release 上，不需要另建仓库、也不用手工上传。</p>
-<p>客户端的查找方式是在同仓库的 Release 列表里按资产名精确匹配，所以插件包和应用安装包可以共用一个仓库而互不干扰。</p>
+<p>资产统一覆盖上传到固定 tag <code>plugins-current</code>，索引里的直链因此保持稳定；应用安装包和插件包共用一个仓库，互不干扰。</p>
 <h2 id="上架检查清单">上架检查清单</h2>
 <ol>
 <li><code>plugin.json</code> 的 <code>id</code>、<code>version</code>、<code>publisher</code> 填好，<code>id</code> 前缀与 <code>publisher</code> 一致。</li>
