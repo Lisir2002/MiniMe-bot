@@ -336,7 +336,7 @@ class PluginStoreViewModel @Inject constructor(
                     )
                 }
             } catch (e: Exception) {
-                FileLogger.w(TAG, "下载插件失败: ${item.plugin.id}", e)
+                FileLogger.w(TAG, "下载插件失败: ${item.plugin.id} - ${e.javaClass.simpleName}: ${e.message}", e)
                 _state.update {
                     it.copy(
                         installingPluginId = null,

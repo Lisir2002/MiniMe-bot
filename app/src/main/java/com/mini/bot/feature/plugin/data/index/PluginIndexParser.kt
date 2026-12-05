@@ -48,6 +48,7 @@ internal object PluginIndexParser {
             }
             plugin.logo?.let { requireHttps(it, "${plugin.id} logo") }
             plugin.homepage?.let { requireHttps(it, "${plugin.id} homepage") }
+            plugin.downloadUrl?.let { requireHttps(it, "${plugin.id} download_url") }
         }
         // 数量与重复校验针对原始标签；收敛只在通过校验后进行，未知标签统一归入 other。
         return index.copy(

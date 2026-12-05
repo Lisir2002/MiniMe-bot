@@ -1,8 +1,8 @@
 name: Plugins Release
 
-# 插件商店的包发布：仓库内的 plugins/samples 是唯一来源，
-# 打 plugins-v* 标签时构建全部插件并把 {id}_{version}.zip 挂到该 Release。
-# 客户端按索引里的 version 在同仓库 Release 列表中精确匹配资产名。
+# 插件商店的包发布：仓库内的 plugins/samples 是唯一来源。
+# 打 plugins-v* 标签（或手动触发）时构建全部插件，把 {id}_{version}.zip 覆盖上传到固定 tag plugins-current。
+# 索引里的 download_url 直接指向这批地址，客户端无需查询 Release API。
 on:
   push:
     tags:
@@ -37,20 +37,19 @@ jobs:
       - name: Build and package plugins
         run: python3 scripts/package-plugins.py --clean --asset-names
 
-      - name: Create release
+      # 资产统一挂在固定 tag 上：索引里的直链永远指向同一批地址，
+      # 客户端不需要逐插件查 Release API，也不会被 60 次/小时的匿名限流挡住。
+      - name: Publish assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
-          tag="${GITHUB_REF_NAME}"
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            tag="plugins-v$(date -u +%Y%m%d%H%M)"
-          fi
+          tag="plugins-current"
           ls -lh plugin-packages
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" plugin-packages/*.zip --clobber
           else
             gh release create "$tag" plugin-packages/*.zip \
-              --title "Plugins $tag" \
-              --notes "内置插件商店的应用包，资产名 {id}_{version}.zip，索引见 plugins/store/index.json。"
+              --title "Plugins (current)" \
+              --notes "内置插件商店的应用包，资产名 {id}_{version}.zip。索引：plugins/store/index.json，直链前缀见该文件。"
           fi

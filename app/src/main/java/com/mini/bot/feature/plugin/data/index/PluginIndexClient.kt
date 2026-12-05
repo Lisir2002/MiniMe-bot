@@ -157,6 +157,15 @@ class PluginIndexClient @Inject constructor(
      * version 为空时取 latest Release 中 `{id}_*.zip` 的最高版本；有 version 时精确查找 `{id}_{version}.zip`。
      */
     suspend fun resolveRelease(plugin: PluginIndexPlugin): PluginReleaseAsset = withContext(Dispatchers.IO) {
+        // 索引给了直链就直接用：不消耗 GitHub API 配额，也不会因为限流整页商店都装不上。
+        plugin.downloadUrl?.let { url ->
+            return@withContext PluginReleaseAsset(
+                version = plugin.version ?: "0.0.0",
+                name = url.substringAfterLast('/'),
+                url = url,
+                size = headContentLength(url)
+            )
+        }
         val (owner, repo) = parseGitHubRepo(plugin.repository)
             ?: throw NoMatchingReleaseException("不是 GitHub 仓库: ${plugin.repository}")
         val expectedName = plugin.version?.let { assetName(plugin.id, it) }
@@ -192,14 +201,14 @@ class PluginIndexClient @Inject constructor(
         asset: PluginReleaseAsset,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): DownloadedPluginPackage = withContext(Dispatchers.IO) {
-        if (asset.size <= 0 || asset.size > MAX_ARCHIVE_BYTES) {
+        if (asset.size > MAX_ARCHIVE_BYTES) {
             throw PluginIndexException("资产大小非法: ${asset.size}")
         }
         val bytes = getBytes(
             accelerated(asset.url),
-            asset.size,
+            MAX_ARCHIVE_BYTES,
             noCache = true,
-            expectedSize = asset.size,
+            expectedSize = asset.size.takeIf { it > 0 },
             onProgress = onProgress,
             client = downloadHttp
         )
@@ -215,6 +224,21 @@ class PluginIndexClient @Inject constructor(
         val host = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return url
         if (host !in MIRRORED_HOSTS) return url
         return mirror.trimEnd('/') + "/" + url
+    }
+
+    /** 直链的真实大小；取不到就返回 0，下载时按流式长度处理。 */
+    private fun headContentLength(url: String): Long {
+        val request = Request.Builder()
+            .url(url)
+            .head()
+            .header("User-Agent", "minibot-plugin-index")
+            .build()
+        return runCatching {
+            downloadHttp.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use 0L
+                response.body?.contentLength()?.takeIf { it > 0 } ?: 0L
+            }
+        }.getOrDefault(0L)
     }
 
     private fun assetName(id: String, version: String): String = "${id}_$version.zip"

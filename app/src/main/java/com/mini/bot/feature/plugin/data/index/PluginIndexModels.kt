@@ -39,7 +39,12 @@ data class PluginIndexPlugin(
     val license: String? = null,
     val tags: List<String> = emptyList(),
     val version: String? = null,
-    @SerialName("min_app_version") val minAppVersion: String? = null
+    @SerialName("min_app_version") val minAppVersion: String? = null,
+    /**
+     * 插件包直链。给了就按直链下载，不再走 GitHub Release API：
+     * 未登录的 API 每小时只有 60 次，逛几页商店就会 403。
+     */
+    @SerialName("download_url") val downloadUrl: String? = null
 )
 
 /**

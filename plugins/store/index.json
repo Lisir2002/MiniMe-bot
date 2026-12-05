@@ -18,7 +18,8 @@
         "ui",
         "integration"
       ],
-      "version": "1.1.2"
+      "version": "1.1.2",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.background-approval_1.1.2.zip"
     },
     {
       "id": "jieapi.backup-helper",
@@ -37,7 +38,8 @@
         "ui",
         "integration"
       ],
-      "version": "1.0.0"
+      "version": "1.0.0",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/jieapi.backup-helper_1.0.0.zip"
     },
     {
       "id": "demo.capabilities",
@@ -56,7 +58,8 @@
         "tool",
         "ui"
       ],
-      "version": "1.0.1"
+      "version": "1.0.1",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.capabilities_1.0.1.zip"
     },
     {
       "id": "demo.chat-bridge",
@@ -75,7 +78,8 @@
         "ui",
         "integration"
       ],
-      "version": "1.2.0"
+      "version": "1.2.0",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.chat-bridge_1.2.0.zip"
     },
     {
       "id": "community.demo-kit",
@@ -96,7 +100,8 @@
         "agent",
         "integration"
       ],
-      "version": "1.2.1"
+      "version": "1.2.1",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/community.demo-kit_1.2.1.zip"
     },
     {
       "id": "community.dev-tools",
@@ -114,7 +119,8 @@
       "tags": [
         "tool"
       ],
-      "version": "1.1.1"
+      "version": "1.1.1",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/community.dev-tools_1.1.1.zip"
     },
     {
       "id": "demo.external-api",
@@ -133,7 +139,8 @@
         "tool",
         "ui"
       ],
-      "version": "1.0.0"
+      "version": "1.0.0",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.external-api_1.0.0.zip"
     },
     {
       "id": "demo.memory",
@@ -151,7 +158,8 @@
       "tags": [
         "ui"
       ],
-      "version": "1.0.1"
+      "version": "1.0.1",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.memory_1.0.1.zip"
     },
     {
       "id": "demo.provider",
@@ -172,7 +180,8 @@
         "ui",
         "integration"
       ],
-      "version": "1.0.2"
+      "version": "1.0.2",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.provider_1.0.2.zip"
     },
     {
       "id": "demo.ssh-manager",
@@ -193,7 +202,8 @@
         "ui",
         "integration"
       ],
-      "version": "1.1.4"
+      "version": "1.1.4",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.ssh-manager_1.1.4.zip"
     },
     {
       "id": "demo.team-chat",
@@ -211,7 +221,8 @@
       "tags": [
         "ui"
       ],
-      "version": "1.2.0"
+      "version": "1.2.0",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.team-chat_1.2.0.zip"
     },
     {
       "id": "demo.gallery",
@@ -229,7 +240,8 @@
       "tags": [
         "ui"
       ],
-      "version": "1.2.2"
+      "version": "1.2.2",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.gallery_1.2.2.zip"
     }
   ]
 }

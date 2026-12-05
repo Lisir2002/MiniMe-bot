@@ -28,7 +28,8 @@ plugins/
       "repository": "https://github.com/Lisir2002/MiniMe-bot",
       "license": "MIT",
       "tags": ["ui"],
-      "version": "1.0.1"
+      "version": "1.0.1",
+      "download_url": "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/demo.memory_1.0.1.zip"
     }
   ]
 }
@@ -40,6 +41,7 @@ plugins/
 - `repository` 必须是 GitHub 地址；同一仓库可以承载多个插件。
 - `version` 对应 Release 资产里的版本号，客户端据此精确匹配 `{id}_{version}.zip`。
 - `tags` 最多四个，超出或填了不认识的标签会被客户端归入 `other`。
+- `download_url` 是插件包直链，客户端拿到就直接下载，不再逐个插件查 Release API。
 
 ## 生成与校验
 
@@ -62,7 +64,7 @@ python3 scripts/package-plugins.py --clean --asset-names
 
 产物在 `plugin-packages/`，形如 `demo.memory_1.0.1.zip`。打 `plugins-v*` 标签推送后，`Plugins Release` 工作流会构建全部插件、校验索引并把这些资产挂到该 Release 上，不需要另建仓库、也不用手工上传。
 
-客户端的查找方式是在同仓库的 Release 列表里按资产名精确匹配，所以插件包和应用安装包可以共用一个仓库而互不干扰。
+资产统一覆盖上传到固定 tag `plugins-current`，索引里的直链因此保持稳定；应用安装包和插件包共用一个仓库，互不干扰。
 
 ## 上架检查清单
 

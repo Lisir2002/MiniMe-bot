@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -23,6 +24,10 @@ ROOT = Path(__file__).resolve().parent.parent
 SAMPLES = ROOT / "plugins/samples"
 STORE = ROOT / "plugins/store/index.json"
 REPOSITORY = "https://github.com/Lisir2002/MiniMe-bot"
+ASSET_BASE = os.environ.get(
+    "PLUGIN_ASSET_BASE",
+    "https://github.com/Lisir2002/MiniMe-bot/releases/download/plugins-current/",
+)
 
 # contributes 键 → 商店标签，一个插件最多四个，按此顺序取。
 TAG_RULES = [
@@ -93,6 +98,8 @@ def build() -> dict:
             "license": manifest.get("license") or "MIT",
             "tags": tags_of(manifest.get("contributes") or {}),
             "version": version,
+            # 直链下载：客户端不再逐插件请求 GitHub Release API，避免 60 次/小时限流。
+            "download_url": f"{ASSET_BASE}{plugin_id}_{version}.zip",
         }
         entries.append(entry)
     if not entries:
