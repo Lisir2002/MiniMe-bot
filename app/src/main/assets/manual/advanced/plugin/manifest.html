@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>plugin.json 清单参考 · Mini-AIBOT 使用手册</title>
 <link rel="stylesheet" href="../../assets/manual.css">
 </head>
@@ -10,14 +11,15 @@
 <header class="topbar">
   <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="../../index.html"><img src="../../logo.png" alt=""><span>使用手册</span></a>
+  <span class="doc-kicker" id="doc-kicker"></span>
   <div class="top-actions">
-    <a class="top-action" href="../../index.html">首页</a>
-    <button class="top-action" id="search-open" type="button">搜索</button>
-    <button class="top-action close" id="manual-close" type="button">退出</button>
+    <button class="icon-btn" id="search-open" type="button" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换主题"></button>
+    <button class="icon-btn" id="manual-close" type="button" aria-label="退出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
   </div>
 </header>
 <div class="drawer-mask" id="mask"></div>
-<div class="layout">
+<div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <span class="sidebar-title">目录</span>
@@ -26,10 +28,10 @@
     <form class="sidebar-search" id="nav-search-form">
       <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
     </form>
-    <div id="sidebar-nav"></div>
+    <nav id="sidebar-nav"></nav>
   </aside>
   <main class="main">
-    <article class="vp-doc"><h1 id="pluginjson-清单参考">plugin.json 清单参考</h1>
+    <article class="doc"><h1 id="pluginjson-清单参考">plugin.json 清单参考</h1>
 <p><code>plugin.json</code> 是插件的唯一入口声明。宿主仅加载清单中列出的内容；无法识别的字段和贡献类型将直接拒绝安装，不会静默忽略。</p>
 <p>清单有配套的 JSON Schema（<code>plugins/schema/plugin.schema.json</code>）：在编辑器里给 <code>plugin.json</code> 加上 <code>"$schema": "…/plugin.schema.json"</code>（相对路径指向该文件）后，字段名写错或类型不对会直接红线，还有字段补全与枚举提示。<code>$schema</code> 只给编辑器用，宿主会忽略它的内容。</p>
 <p>独立项目不在本仓库里，相对路径指不到那份 schema，可以把它复制进自己的仓库，或改成仓库的 raw 地址（<code>https://raw.githubusercontent.com/jieapi/AiCode/main/plugins/schema/plugin.schema.json</code>）；使用 <code>plugins/template</code> 开始的项目默认已指向仓库内路径，搬出去时改这一行即可。</p>
@@ -1202,6 +1204,7 @@ if (result.decision === 'allow') {
 </tbody>
 </table>
 <p>更完整的导入报错排查参见<a href="packaging.html">打包、导入与排错</a>。</p></article>
+    <nav class="pager" id="pager" aria-label="章节翻页"></nav>
     <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
   </main>
 </div>

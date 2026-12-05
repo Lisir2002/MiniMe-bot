@@ -71,6 +71,15 @@ data class CloudSnapshot(
     val lastSeq: Long = 0,
     val pendingApprovals: List<String> = emptyList(),
     val modelBindingId: String? = null,
+    val currentTurn: CloudTurnRef? = null,
+    val queue: List<CloudTurnRef> = emptyList(),
+)
+
+/** 快照里只关心轮次的标识和状态，正文仍由事件流补齐。 */
+@Serializable
+data class CloudTurnRef(
+    val id: String = "",
+    val status: String = "",
 )
 
 @Serializable

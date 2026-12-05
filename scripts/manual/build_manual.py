@@ -432,6 +432,48 @@ def main() -> None:
     # zh legal pages already live inside the guide sidebar.
 
     nav_data = zh_tree + en_tree
+
+    # 爬取目录里没有的新页面（本仓库自维护的 Markdown）不会出现在 nav-*.json 里，
+    # 这里按章节补进侧栏，否则页面只能从首页点进去、当前条目也不会高亮。
+    def tree_pages(nodes, out):
+        for node in nodes:
+            if node.get("p"):
+                out.add(node["p"])
+            if node.get("c"):
+                tree_pages(node["c"], out)
+        return out
+
+    covered = tree_pages(nav_data, set())
+
+    def orphan_group(route: str) -> str:
+        if route.startswith("/advanced/plugin"):
+            return "插件系统"
+        if route.startswith("/advanced"):
+            return "更多进阶章节"
+        if route.startswith("/cloud"):
+            return "更多云端章节"
+        if route.startswith("/guide"):
+            return "更多章节"
+        return "更多章节"
+
+    for page in pages:
+        if page["out"] in covered or page["section"] in ("法律条款", "Legal"):
+            continue
+        section = next((node for node in nav_data if node["t"] == page["section"]), None)
+        if section is None:
+            section = {"t": page["section"], "c": []}
+            nav_data.append(section)
+        name = orphan_group(page["route"])
+        group = next(
+            (g for g in section.get("c", []) if g.get("t") == name and "c" in g and "p" not in g),
+            None,
+        )
+        if group is None:
+            group = {"t": name, "c": []}
+            section.setdefault("c", []).append(group)
+        group["c"].append({"t": page["title"], "p": page["out"]})
+        covered.add(page["out"])
+
     with open(os.path.join(OUT, "assets", "nav-data.js"), "w", encoding="utf-8") as f:
         f.write("window.MANUAL_NAV = ")
         json.dump(nav_data, f, ensure_ascii=False)
@@ -496,12 +538,14 @@ def page_shell(title: str, out: str, content: str, root: str, *, lang: str = "zh
         "zh-Hans": {
             "brand": "使用手册", "menu": "打开目录", "close": "关闭目录",
             "home": "首页", "search": "搜索", "exit": "退出",
+            "theme": "切换主题", "pager": "章节翻页",
             "toc": "目录", "search_placeholder": "搜索手册",
             "foot": "离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0",
         },
         "en": {
             "brand": "Manual", "menu": "Open contents", "close": "Close contents",
             "home": "Home", "search": "Search", "exit": "Exit",
+            "theme": "Toggle theme", "pager": "Page navigation",
             "toc": "Contents", "search_placeholder": "Search the manual",
             "foot": "Bundled offline manual · Based on upstream AiCode docs · GPL-3.0",
         },
@@ -515,11 +559,16 @@ def page_shell(title: str, out: str, content: str, root: str, *, lang: str = "zh
         '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" '
         'stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg>'
     )
+    search_icon = (
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+        'stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>'
+    )
     return f"""<!DOCTYPE html>
 <html lang="{lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>{html_lib.escape(title)}</title>
 <link rel="stylesheet" href="{root}assets/manual.css">
 </head>
@@ -527,14 +576,15 @@ def page_shell(title: str, out: str, content: str, root: str, *, lang: str = "zh
 <header class="topbar">
   <button class="icon-btn" id="menu-btn" aria-label="{text["menu"]}">{menu_icon}</button>
   <a class="brand" href="{root}index.html"><img src="{root}logo.png" alt=""><span>{text["brand"]}</span></a>
+  <span class="doc-kicker" id="doc-kicker"></span>
   <div class="top-actions">
-    <a class="top-action" href="{root}index.html">{text["home"]}</a>
-    <button class="top-action" id="search-open" type="button">{text["search"]}</button>
-    <button class="top-action close" id="manual-close" type="button">{text["exit"]}</button>
+    <button class="icon-btn" id="search-open" type="button" aria-label="{text["search"]}">{search_icon}</button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="{text["theme"]}"></button>
+    <button class="icon-btn" id="manual-close" type="button" aria-label="{text["exit"]}">{close_icon}</button>
   </div>
 </header>
 <div class="drawer-mask" id="mask"></div>
-<div class="layout">
+<div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <span class="sidebar-title">{text["toc"]}</span>
@@ -543,10 +593,11 @@ def page_shell(title: str, out: str, content: str, root: str, *, lang: str = "zh
     <form class="sidebar-search" id="nav-search-form">
       <input id="nav-search-input" type="search" placeholder="{text["search_placeholder"]}" autocomplete="off">
     </form>
-    <div id="sidebar-nav"></div>
+    <nav id="sidebar-nav"></nav>
   </aside>
   <main class="main">
-    <article class="vp-doc">{content}</article>
+    <article class="doc">{content}</article>
+    <nav class="pager" id="pager" aria-label="{text["pager"]}"></nav>
     <footer class="page-foot">{text["foot"]}</footer>
   </main>
 </div>
@@ -599,10 +650,19 @@ def build_index(pages, nav_data, route_to_url, title_by_route) -> None:
     for title, items in groups:
         if not items:
             continue
+        head = cards(items[:6])
+        extra = ""
+        more = ""
+        if len(items) > 6:
+            extra = f'<div class="idx-extra" hidden>{cards(items[6:])}</div>'
+            more = (f'<button class="idx-more" type="button">展开其余 {len(items) - 6} 篇'
+                    f'<span class="chev">›</span></button>')
         sections_html.append(
             f"""<section class="idx-section">
   <div class="idx-section-head"><h2>{title}</h2><span>{len(items)} 篇</span></div>
-  <div class="idx-links">{cards(items)}</div>
+  <div class="idx-links">{head}</div>
+  {extra}
+  {more}
 </section>"""
         )
 
@@ -616,7 +676,7 @@ def build_index(pages, nav_data, route_to_url, title_by_route) -> None:
     content = f"""<section class="hero">
   <img class="hero-logo" src="logo.png" alt="">
   <h1>Mini-AIBOT 使用手册</h1>
-  <p>完全内置 · 离线可用 · 共 {len(pages)} 篇文档</p>
+  <p>完全内置 · 离线可用 · 共 {len(pages)} 篇文档，涵盖使用、进阶、云端与英文版</p>
   <form class="search-box" id="search-form">
     <input id="search-input" type="search" placeholder="搜索章节、功能或关键词" autocomplete="off">
     <button type="submit">搜索</button>
@@ -625,7 +685,9 @@ def build_index(pages, nav_data, route_to_url, title_by_route) -> None:
 </section>
 <div id="search-results" class="search-results" hidden></div>
 <div id="index-body">
+  <div class="section-grid">
   {"".join(sections_html)}
+  </div>
   <section class="idx-note">
     <h2>关于本手册</h2>
     <p>手册内容来自上游公开文档站，未发布章节由仓库 Markdown 源补齐，全部随安装包内置，无需联网。</p>

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>在容器中编译 Android 应用 · Mini-AIBOT 使用手册</title>
 <link rel="stylesheet" href="../assets/manual.css">
 </head>
@@ -10,14 +11,15 @@
 <header class="topbar">
   <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="../index.html"><img src="../logo.png" alt=""><span>使用手册</span></a>
+  <span class="doc-kicker" id="doc-kicker"></span>
   <div class="top-actions">
-    <a class="top-action" href="../index.html">首页</a>
-    <button class="top-action" id="search-open" type="button">搜索</button>
-    <button class="top-action close" id="manual-close" type="button">退出</button>
+    <button class="icon-btn" id="search-open" type="button" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换主题"></button>
+    <button class="icon-btn" id="manual-close" type="button" aria-label="退出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
   </div>
 </header>
 <div class="drawer-mask" id="mask"></div>
-<div class="layout">
+<div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <span class="sidebar-title">目录</span>
@@ -26,10 +28,10 @@
     <form class="sidebar-search" id="nav-search-form">
       <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
     </form>
-    <div id="sidebar-nav"></div>
+    <nav id="sidebar-nav"></nav>
   </aside>
   <main class="main">
-    <article class="vp-doc"><div><h1 id="在容器中编译-android-应用">在容器中编译 Android 应用 </h1><p>在 Mini-AIBOT 的 Linux 容器里配置好 JDK 与 Android SDK，即可直接从源码编译 Android 应用。本文以 Debian 12 (bookworm) aarch64 为例，Ubuntu、Arch 等发行版同样适用。</p><div class="tip custom-block"><p class="custom-block-title">建议使用自定义 Debian / Ubuntu 镜像</p><p>内置的 Alpine 容器使用 musl libc，在 PRoot 下编译 Android 应用需要额外处理（见文末补充）。导入自定义镜像的方法见「自定义容器镜像」。</p></div><h2 id="环境基线">环境基线 </h2><table tabindex="0"><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>系统</td><td>Debian GNU/Linux 12 (bookworm) aarch64</td></tr><tr><td>JDK</td><td>OpenJDK 17</td></tr><tr><td>Gradle</td><td>项目 wrapper 自带，无需系统安装</td></tr><tr><td>SDK</td><td>Android 36 / build-tools 35.0.0</td></tr><tr><td>aapt2</td><td>ARM64 静态编译版 35.0.2（社区构建）</td></tr></tbody></table><h2 id="_1-安装基础依赖">1. 安装基础依赖 </h2><div class="language-bash vp-adaptive-theme"><pre class="shiki shiki-themes github-light github-dark vp-code" tabindex="0"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">apt</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> update</span></span>
+    <article class="doc"><div><h1 id="在容器中编译-android-应用">在容器中编译 Android 应用 </h1><p>在 Mini-AIBOT 的 Linux 容器里配置好 JDK 与 Android SDK，即可直接从源码编译 Android 应用。本文以 Debian 12 (bookworm) aarch64 为例，Ubuntu、Arch 等发行版同样适用。</p><div class="tip custom-block"><p class="custom-block-title">建议使用自定义 Debian / Ubuntu 镜像</p><p>内置的 Alpine 容器使用 musl libc，在 PRoot 下编译 Android 应用需要额外处理（见文末补充）。导入自定义镜像的方法见「自定义容器镜像」。</p></div><h2 id="环境基线">环境基线 </h2><table tabindex="0"><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>系统</td><td>Debian GNU/Linux 12 (bookworm) aarch64</td></tr><tr><td>JDK</td><td>OpenJDK 17</td></tr><tr><td>Gradle</td><td>项目 wrapper 自带，无需系统安装</td></tr><tr><td>SDK</td><td>Android 36 / build-tools 35.0.0</td></tr><tr><td>aapt2</td><td>ARM64 静态编译版 35.0.2（社区构建）</td></tr></tbody></table><h2 id="_1-安装基础依赖">1. 安装基础依赖 </h2><div class="language-bash vp-adaptive-theme"><pre class="shiki shiki-themes github-light github-dark vp-code" tabindex="0"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">apt</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> update</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">apt</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> install</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> -y</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> openjdk-17-jdk-headless</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> curl</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> wget</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> unzip</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> ripgrep</span></span></code></pre></div><p>验证 JDK：</p><div class="language-bash vp-adaptive-theme"><pre class="shiki shiki-themes github-light github-dark vp-code" tabindex="0"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">/usr/lib/jvm/java-17-openjdk-arm64/bin/java</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> -version</span></span>
 <span class="line"><span style="--shiki-light:#6A737D;--shiki-dark:#6A737D;"># 应输出 openjdk version &quot;17...&quot;</span></span></code></pre></div><h2 id="_2-安装-android-sdk">2. 安装 Android SDK </h2><p>默认使用国内镜像安装（下载更快、更稳）。除 sdkmanager 本体（cmdline-tools）需手工下载解压外，其余组件通过 <code>SDK_TEST_BASE_URL</code> 环境变量覆盖 sdkmanager 的默认仓库根 URL（需以 <code>/</code> 结尾，镜像需提供 <code>repository2-3.xml</code>），一条命令全部装完（<code>--list</code> 与 <code>--install</code> 均已实测可用）：</p><div class="language-bash vp-adaptive-theme"><pre class="shiki shiki-themes github-light github-dark vp-code" tabindex="0"><code><span class="line"><span style="--shiki-light:#6A737D;--shiki-dark:#6A737D;"># 唯一手工步骤：获取 sdkmanager 本体（从镜像下载）</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">mkdir</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> -p</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> ~/android/sdk</span><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;"> &amp;&amp; </span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;">cd</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> ~/android/sdk</span></span>
@@ -139,6 +141,7 @@
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">        }</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">    }</span></span>
 <span class="line"><span style="--shiki-light:#24292E;--shiki-dark:#E1E4E8;">}</span></span></code></pre></div><p>编译这段源码，把 <code>.class</code> 文件替换回 Gradle 缓存中的 <code>instrumented-apkzlib-*.jar</code> 即可。</p></div></article>
+    <nav class="pager" id="pager" aria-label="章节翻页"></nav>
     <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
   </main>
 </div>

@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>插件 · Mini-AIBOT 使用手册</title>
 <link rel="stylesheet" href="../assets/manual.css">
 </head>
@@ -10,14 +11,15 @@
 <header class="topbar">
   <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="../index.html"><img src="../logo.png" alt=""><span>使用手册</span></a>
+  <span class="doc-kicker" id="doc-kicker"></span>
   <div class="top-actions">
-    <a class="top-action" href="../index.html">首页</a>
-    <button class="top-action" id="search-open" type="button">搜索</button>
-    <button class="top-action close" id="manual-close" type="button">退出</button>
+    <button class="icon-btn" id="search-open" type="button" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换主题"></button>
+    <button class="icon-btn" id="manual-close" type="button" aria-label="退出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
   </div>
 </header>
 <div class="drawer-mask" id="mask"></div>
-<div class="layout">
+<div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <span class="sidebar-title">目录</span>
@@ -26,10 +28,10 @@
     <form class="sidebar-search" id="nav-search-form">
       <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
     </form>
-    <div id="sidebar-nav"></div>
+    <nav id="sidebar-nav"></nav>
   </aside>
   <main class="main">
-    <article class="vp-doc"><h1 id="插件">插件</h1>
+    <article class="doc"><h1 id="插件">插件</h1>
 <div class="custom-block warning"><p class="custom-block-title">预览功能</p><p>插件功能正在分阶段开发。插件可以从本地 <code>.zip</code> 导入，也可以从插件商店安装，并提供<strong>技能</strong>、<strong>子代理</strong>、<strong>工作区工具</strong>、<strong>槽位入口（设置页 / 侧栏 / 顶栏的 HTML 页面）</strong>、<strong>AI 工具</strong>、<strong>MCP 服务器</strong>，以及<strong>运行 hooks</strong>（只读观察、工具/HTTP 请求改写，或全部 ASK 代审核，含高危）。AI 工具与 hooks 的业务逻辑在容器内的插件子进程中运行，不会进入 App 主进程；插件页面在 WebView 中运行，通过宿主接口读写文件。MCP 复用现有的 HTTP/stdio 链路。提供商第一版支持 OpenAI 兼容服务。</p></div>
 <p>插件是一个 <code>.zip</code> 包，可以一次性带来若干技能、子代理、工作区工具、槽位入口、AI 工具、MCP 服务器和 OpenAI 兼容提供商，以及在运行节点收到通知、在工具执行前后拦截或改写结果的运行 hooks，并由你统一启停和卸载。想自己做一个插件，见<a href="../advanced/plugin.html">插件开发</a>。</p>
 <p>入口在「设置 → 插件」。</p>
@@ -184,6 +186,7 @@
 </tr>
 </tbody>
 </table></article>
+    <nav class="pager" id="pager" aria-label="章节翻页"></nav>
     <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
   </main>
 </div>

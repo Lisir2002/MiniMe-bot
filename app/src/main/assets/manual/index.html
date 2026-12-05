@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>Mini-AIBOT 使用手册</title>
 <link rel="stylesheet" href="assets/manual.css">
 </head>
@@ -10,14 +11,15 @@
 <header class="topbar">
   <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="index.html"><img src="logo.png" alt=""><span>使用手册</span></a>
+  <span class="doc-kicker" id="doc-kicker"></span>
   <div class="top-actions">
-    <a class="top-action" href="index.html">首页</a>
-    <button class="top-action" id="search-open" type="button">搜索</button>
-    <button class="top-action close" id="manual-close" type="button">退出</button>
+    <button class="icon-btn" id="search-open" type="button" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换主题"></button>
+    <button class="icon-btn" id="manual-close" type="button" aria-label="退出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
   </div>
 </header>
 <div class="drawer-mask" id="mask"></div>
-<div class="layout">
+<div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <span class="sidebar-title">目录</span>
@@ -26,13 +28,13 @@
     <form class="sidebar-search" id="nav-search-form">
       <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
     </form>
-    <div id="sidebar-nav"></div>
+    <nav id="sidebar-nav"></nav>
   </aside>
   <main class="main">
-    <article class="vp-doc"><section class="hero">
+    <article class="doc"><section class="hero">
   <img class="hero-logo" src="logo.png" alt="">
   <h1>Mini-AIBOT 使用手册</h1>
-  <p>完全内置 · 离线可用 · 共 73 篇文档</p>
+  <p>完全内置 · 离线可用 · 共 73 篇文档，涵盖使用、进阶、云端与英文版</p>
   <form class="search-box" id="search-form">
     <input id="search-input" type="search" placeholder="搜索章节、功能或关键词" autocomplete="off">
     <button type="submit">搜索</button>
@@ -41,6 +43,7 @@
 </section>
 <div id="search-results" class="search-results" hidden></div>
 <div id="index-body">
+  <div class="section-grid">
   <section class="idx-section">
   <div class="idx-section-head"><h2>使用手册</h2><span>38 篇</span></div>
   <div class="idx-links"><a class="idx-link" href="guide/quick-start.html"><span>快速上手</span><span class="idx-arrow">›</span></a>
@@ -48,8 +51,8 @@
 <a class="idx-link" href="guide/video-tutorials.html"><span>视频教程</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="guide/free-providers.html"><span>免费供应商</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="guide/chat.html"><span>聊天界面导览</span><span class="idx-arrow">›</span></a>
-<a class="idx-link" href="guide/modes.html"><span>三种模式（Build / Plan / Auto）</span><span class="idx-arrow">›</span></a>
-<a class="idx-link" href="guide/goal.html"><span>会话目标（Goal）</span><span class="idx-arrow">›</span></a>
+<a class="idx-link" href="guide/modes.html"><span>三种模式（Build / Plan / Auto）</span><span class="idx-arrow">›</span></a></div>
+  <div class="idx-extra" hidden><a class="idx-link" href="guide/goal.html"><span>会话目标（Goal）</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="guide/checkpoint.html"><span>检查点与撤销</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="guide/terminal.html"><span>终端</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="guide/browser.html"><span>内置浏览器</span><span class="idx-arrow">›</span></a>
@@ -81,6 +84,7 @@
 <a class="idx-link" href="guide/session-management.html"><span>会话管理</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="guide/backup.html"><span>备份与还原</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="guide/about.html"><span>关于与更新</span><span class="idx-arrow">›</span></a></div>
+  <button class="idx-more" type="button">展开其余 32 篇<span class="chev">›</span></button>
 </section><section class="idx-section">
   <div class="idx-section-head"><h2>进阶教程</h2><span>21 篇</span></div>
   <div class="idx-links"><a class="idx-link" href="advanced/build-android-app.html"><span>在容器中编译 Android 应用</span><span class="idx-arrow">›</span></a>
@@ -88,8 +92,8 @@
 <a class="idx-link" href="advanced/build-flutter-release.html"><span>在容器中构建 Flutter release APK</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="advanced/playwright-mcp.html"><span>安装 Playwright 浏览器自动化</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="advanced/adb-wireless-debug.html"><span>用 adb 无线调试其他设备</span><span class="idx-arrow">›</span></a>
-<a class="idx-link" href="advanced/reasoning-modes.html"><span>思考强度与关闭思考</span><span class="idx-arrow">›</span></a>
-<a class="idx-link" href="advanced/dashboard-cards.html"><span>自定义面板</span><span class="idx-arrow">›</span></a>
+<a class="idx-link" href="advanced/reasoning-modes.html"><span>思考强度与关闭思考</span><span class="idx-arrow">›</span></a></div>
+  <div class="idx-extra" hidden><a class="idx-link" href="advanced/dashboard-cards.html"><span>自定义面板</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="advanced/plugin.html"><span>开发总览</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="advanced/plugin/quick-start.html"><span>快速开始</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="advanced/plugin/source-build.html"><span>TypeScript + Vue 开发与构建</span><span class="idx-arrow">›</span></a>
@@ -104,6 +108,7 @@
 <a class="idx-link" href="advanced/plugin/overlay.html"><span>系统浮层</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="advanced/plugin/shizuku-providers.html"><span>Shizuku 与插件提供商</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="advanced/plugin/store.html"><span>插件商店与自建索引</span><span class="idx-arrow">›</span></a></div>
+  <button class="idx-more" type="button">展开其余 15 篇<span class="chev">›</span></button>
 </section><section class="idx-section">
   <div class="idx-section-head"><h2>云端服务端</h2><span>6 篇</span></div>
   <div class="idx-links"><a class="idx-link" href="cloud.html"><span>架构与组成</span><span class="idx-arrow">›</span></a>
@@ -112,6 +117,8 @@
 <a class="idx-link" href="cloud/containers.html"><span>云端容器与工作区</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="cloud/models.html"><span>云端模型与凭据</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="cloud/troubleshooting.html"><span>排障与维护</span><span class="idx-arrow">›</span></a></div>
+  
+  
 </section><section class="idx-section">
   <div class="idx-section-head"><h2>English</h2><span>6 篇</span></div>
   <div class="idx-links"><a class="idx-link" href="en/guide/quick-start.html"><span>Quick Start</span><span class="idx-arrow">›</span></a>
@@ -120,17 +127,23 @@
 <a class="idx-link" href="en/guide/providers.html"><span>AI Vendors &amp; Models</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="en/terms.html"><span>Terms</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="en/privacy.html"><span>Privacy</span><span class="idx-arrow">›</span></a></div>
+  
+  
 </section><section class="idx-section">
   <div class="idx-section-head"><h2>法律条款 / Legal</h2><span>2 篇</span></div>
   <div class="idx-links"><a class="idx-link" href="terms.html"><span>用户协议</span><span class="idx-arrow">›</span></a>
 <a class="idx-link" href="privacy.html"><span>隐私政策</span><span class="idx-arrow">›</span></a></div>
+  
+  
 </section>
+  </div>
   <section class="idx-note">
     <h2>关于本手册</h2>
     <p>手册内容来自上游公开文档站，未发布章节由仓库 Markdown 源补齐，全部随安装包内置，无需联网。</p>
     <p>Mini-AIBOT 基于 <a href="https://github.com/jieapi/AiCode" target="_blank" rel="noopener">jieapi/AiCode</a> 二次开发，感谢上游作者与所有贡献者。</p>
   </section>
 </div></article>
+    <nav class="pager" id="pager" aria-label="章节翻页"></nav>
     <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
   </main>
 </div>

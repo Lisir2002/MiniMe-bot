@@ -4,6 +4,7 @@
   var root = document.body.dataset.root || "";
   var current = document.body.dataset.page || "";
   var isHome = document.body.classList.contains("home");
+  var MOBILE = 1024;
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -12,6 +13,27 @@
     return node;
   }
 
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  // ------------------------------------------------------------ 扁平目录
+  // 供面包屑与上一篇/下一篇使用：按侧栏展示顺序展开成一条线性序列。
+  var flat = [];
+
+  function walk(nodes, trail) {
+    (nodes || []).forEach(function (node) {
+      var here = trail.concat(node.t ? [node.t] : []);
+      if (node.p) flat.push({ p: node.p, t: node.t || node.p, trail: here });
+      if (node.c && node.c.length) walk(node.c, here);
+    });
+  }
+
+  // ------------------------------------------------------------ 侧栏渲染
   function renderTree(nodes, parent) {
     (nodes || []).forEach(function (node) {
       if (node.p) {
@@ -31,23 +53,153 @@
     });
   }
 
-  var sidebar = document.getElementById("sidebar");
+  var chevronSvg =
+    '<svg class="chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">' +
+    '<path d="M6 9l6 6 6-6"/></svg>';
+
   var sidebarNav = document.getElementById("sidebar-nav");
   if (sidebarNav && window.MANUAL_NAV) {
     window.MANUAL_NAV.forEach(function (section) {
+      walk(section.c || [], [section.t]);
+
       var box = el("div", "nav-section");
-      box.appendChild(el("div", "nav-section-title", section.t));
+      var btn = el("button", "nav-section-btn");
+      btn.type = "button";
+      btn.appendChild(el("span", null, section.t));
+      btn.insertAdjacentHTML("beforeend", chevronSvg);
+      box.appendChild(btn);
+
+      var body = el("div", "nav-section-body");
       (section.c || []).forEach(function (group) {
         var groupBox = el("div", "nav-group");
         if (group.t) groupBox.appendChild(el("div", "nav-group-title", group.t));
         renderTree(group.c || [group], groupBox);
-        box.appendChild(groupBox);
+        body.appendChild(groupBox);
       });
+      box.appendChild(body);
       sidebarNav.appendChild(box);
+
+      btn.addEventListener("click", function () {
+        box.classList.toggle("collapsed");
+        saveCollapsed();
+      });
+    });
+    restoreCollapsed();
+
+    // 打开页面时让当前条目处在可视区域内
+    var active = sidebarNav.querySelector("a.active");
+    if (active && active.scrollIntoView) {
+      active.scrollIntoView({ block: "center" });
+    }
+  }
+
+  function collapsedKey() { return "manual.collapsed"; }
+
+  function saveCollapsed() {
+    var names = [];
+    if (!sidebarNav) return;
+    sidebarNav.querySelectorAll(".nav-section.collapsed .nav-section-btn span").forEach(function (n) {
+      names.push(n.textContent);
+    });
+    try { localStorage.setItem(collapsedKey(), JSON.stringify(names)); } catch (e) { /* 忽略 */ }
+  }
+
+  function restoreCollapsed() {
+    var raw = null;
+    try { raw = localStorage.getItem(collapsedKey()); } catch (e) { /* 忽略 */ }
+    if (!raw || !sidebarNav) return;
+    var names;
+    try { names = JSON.parse(raw); } catch (e) { return; }
+    if (!Array.isArray(names)) return;
+    sidebarNav.querySelectorAll(".nav-section").forEach(function (box) {
+      var label = box.querySelector(".nav-section-btn span");
+      if (label && names.indexOf(label.textContent) >= 0) box.classList.add("collapsed");
     });
   }
 
-  // ---------------------------------------------------------------- drawer
+  // ------------------------------------------------------------ 面包屑
+  var doc = document.querySelector(".doc");
+  if (!isHome && doc) {
+    var hit = null;
+    for (var i = 0; i < flat.length; i++) {
+      if (flat[i].p === current) { hit = flat[i]; break; }
+    }
+    if (hit && hit.trail.length) {
+      // 面包屑只保留最后两级，避免窄屏换行成一个孤零零的箭头
+      var parts = hit.trail.slice(-2);
+      var kicker = el("div", "doc-kicker-inline");
+      parts.forEach(function (part, index) {
+        if (index > 0) kicker.appendChild(el("span", "sep", "›"));
+        kicker.appendChild(el("span", null, part));
+      });
+      doc.insertBefore(kicker, doc.firstChild);
+
+      var topKicker = document.getElementById("doc-kicker");
+      if (topKicker) {
+        topKicker.textContent = parts.join(" › ");
+        topKicker.style.display = "block";
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ 上一篇/下一篇
+  var pager = document.getElementById("pager");
+  if (pager && !isHome && flat.length) {
+    var at = -1;
+    for (var j = 0; j < flat.length; j++) {
+      if (flat[j].p === current) { at = j; break; }
+    }
+    if (at >= 0) {
+      var prev = at > 0 ? flat[at - 1] : null;
+      var next = at < flat.length - 1 ? flat[at + 1] : null;
+      if (prev) {
+        pager.insertAdjacentHTML(
+          "beforeend",
+          '<a href="' + root + prev.p + '"><span class="label">上一篇</span>' +
+            '<span class="title">' + escapeHtml(prev.t) + "</span></a>"
+        );
+      } else {
+        pager.insertAdjacentHTML("beforeend", '<span class="spacer"></span>');
+      }
+      if (next) {
+        pager.insertAdjacentHTML(
+          "beforeend",
+          '<a class="next" href="' + root + next.p + '"><span class="label">下一篇</span>' +
+            '<span class="title">' + escapeHtml(next.t) + "</span></a>"
+        );
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ 表格横向滚动
+  if (doc) {
+    doc.querySelectorAll("table").forEach(function (table) {
+      if (table.parentElement && table.parentElement.classList.contains("table-wrap")) return;
+      var wrap = el("div", "table-wrap");
+      table.parentNode.insertBefore(wrap, table);
+      wrap.appendChild(table);
+    });
+  }
+
+  // ------------------------------------------------------------ 首页展开
+  if (isHome) {
+    document.querySelectorAll(".idx-more").forEach(function (btn) {
+      var label = (btn.firstChild && btn.firstChild.nodeValue || "").trim();
+      btn.addEventListener("click", function () {
+        var section = btn.closest(".idx-section");
+        var extra = section && section.querySelector(".idx-extra");
+        if (!extra) return;
+        var open = extra.hidden;
+        extra.hidden = !open;
+        btn.classList.toggle("open", open);
+        if (btn.firstChild) btn.firstChild.nodeValue = open ? "收起" : label;
+      });
+    });
+  }
+
+  // ------------------------------------------------------------ 抽屉
+  var sidebar = document.getElementById("sidebar");
   var menuBtn = document.getElementById("menu-btn");
   var drawerClose = document.getElementById("drawer-close");
   var mask = document.getElementById("mask");
@@ -74,15 +226,14 @@
   if (mask) mask.addEventListener("click", closeDrawer);
   if (sidebar) {
     sidebar.addEventListener("click", function (event) {
-      if (event.target.closest("a") && window.innerWidth <= 900) closeDrawer();
+      if (event.target.closest("a") && window.innerWidth <= MOBILE) closeDrawer();
     });
   }
 
-  // 顶栏入口：搜索聚焦侧栏输入框，首页回到目录，退出交给 Android 宿主。
   var searchOpen = document.getElementById("search-open");
   if (searchOpen) {
     searchOpen.addEventListener("click", function () {
-      if (window.innerWidth <= 900) openDrawer();
+      if (window.innerWidth <= MOBILE) openDrawer();
       var input = document.getElementById("nav-search-input");
       if (input) input.focus();
     });
@@ -99,17 +250,43 @@
     });
   }
 
-  // ---------------------------------------------------------------- search
+  // ------------------------------------------------------------ 主题
+  var themeBtn = document.getElementById("theme-toggle");
+  var sunSvg =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' +
+    'stroke-linecap="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"/></svg>';
+  var moonSvg =
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" ' +
+    'stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.2 8.2 0 1 1 9.5 4a6.6 6.6 0 0 0 10.5 10.5z"/></svg>';
+
+  function applyTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    document.body.dataset.theme = theme;
+    if (themeBtn) {
+      themeBtn.innerHTML = theme === "dark" ? sunSvg : moonSvg;
+      themeBtn.setAttribute("aria-label", theme === "dark" ? "切换到浅色" : "切换到深色");
+    }
+  }
+
+  var stored = null;
+  try { stored = localStorage.getItem("manual.theme"); } catch (e) { /* 忽略 */ }
+  if (stored === "dark" || stored === "light") {
+    applyTheme(stored);
+  } else {
+    var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    applyTheme(prefersDark ? "dark" : "light");
+  }
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function () {
+      var next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      applyTheme(next);
+      try { localStorage.setItem("manual.theme", next); } catch (e) { /* 忽略 */ }
+    });
+  }
+
+  // ------------------------------------------------------------ 搜索
   var resultsBox = document.getElementById("search-results");
   var indexBody = document.getElementById("index-body");
-
-  function escapeHtml(value) {
-    return String(value)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
-  }
 
   function highlight(text, query) {
     var safe = escapeHtml(text);
@@ -174,7 +351,7 @@
       var at = body.toLowerCase().indexOf(ql);
       var snippet = at >= 0 ? body.slice(Math.max(0, at - 50), at + 110) : body.slice(0, 140);
       var snippetNode = el("div", "r-snippet");
-      snippetNode.innerHTML = (at >= 0 && !body.slice(0, 1).match(/[。\n]/) ? "…" : "") +
+      snippetNode.innerHTML = (at > 0 ? "…" : "") +
         highlight(snippet, q) + (snippet.length >= 140 ? "…" : "");
       link.appendChild(snippetNode);
       resultsBox.appendChild(link);
@@ -212,11 +389,5 @@
       if (navInput) navInput.value = initial;
       runSearch(initial);
     }
-  }
-
-  // ---------------------------------------------------------------- theme
-  if (!document.documentElement.dataset.theme) {
-    var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-    document.documentElement.dataset.theme = dark ? "dark" : "light";
   }
 })();

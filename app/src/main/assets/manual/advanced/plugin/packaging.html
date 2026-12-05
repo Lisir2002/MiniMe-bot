@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>打包、导入与排错 · Mini-AIBOT 使用手册</title>
 <link rel="stylesheet" href="../../assets/manual.css">
 </head>
@@ -10,14 +11,15 @@
 <header class="topbar">
   <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="../../index.html"><img src="../../logo.png" alt=""><span>使用手册</span></a>
+  <span class="doc-kicker" id="doc-kicker"></span>
   <div class="top-actions">
-    <a class="top-action" href="../../index.html">首页</a>
-    <button class="top-action" id="search-open" type="button">搜索</button>
-    <button class="top-action close" id="manual-close" type="button">退出</button>
+    <button class="icon-btn" id="search-open" type="button" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换主题"></button>
+    <button class="icon-btn" id="manual-close" type="button" aria-label="退出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
   </div>
 </header>
 <div class="drawer-mask" id="mask"></div>
-<div class="layout">
+<div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <span class="sidebar-title">目录</span>
@@ -26,10 +28,10 @@
     <form class="sidebar-search" id="nav-search-form">
       <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
     </form>
-    <div id="sidebar-nav"></div>
+    <nav id="sidebar-nav"></nav>
   </aside>
   <main class="main">
-    <article class="vp-doc"><h1 id="打包导入与排错">打包、导入与排错</h1>
+    <article class="doc"><h1 id="打包导入与排错">打包、导入与排错</h1>
 <p>开发期间使用<a href="quick-start.html#_3-开发者侧载">开发者侧载</a>，交付时将清单和运行文件打成 <code>.zip</code>。源码的构建约定见 <a href="source-build.html">TypeScript + Vue 开发与构建</a>。</p>
 <h2 id="打包">打包</h2>
 <h3 id="独立项目">独立项目</h3>
@@ -224,6 +226,7 @@ zip -r ../my-plugin-1.0.0.zip plugin.json dist schemas
 <li>在真机验证安装、启用、工具调用、页面操作、停用与卸载。</li>
 <li>发布到 GitHub Release 时，资产名使用 <code>{id}_{version}.zip</code>；多个插件可以共用一个源码仓库，但每个插件必须有独立资产；在插件索引中更新 <code>repository</code> 和 <code>version</code>。</li>
 </ul></article>
+    <nav class="pager" id="pager" aria-label="章节翻页"></nav>
     <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
   </main>
 </div>

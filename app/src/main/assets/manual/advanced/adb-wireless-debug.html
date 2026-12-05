@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>用 adb 无线调试其他设备 · Mini-AIBOT 使用手册</title>
 <link rel="stylesheet" href="../assets/manual.css">
 </head>
@@ -10,14 +11,15 @@
 <header class="topbar">
   <button class="icon-btn" id="menu-btn" aria-label="打开目录"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="../index.html"><img src="../logo.png" alt=""><span>使用手册</span></a>
+  <span class="doc-kicker" id="doc-kicker"></span>
   <div class="top-actions">
-    <a class="top-action" href="../index.html">首页</a>
-    <button class="top-action" id="search-open" type="button">搜索</button>
-    <button class="top-action close" id="manual-close" type="button">退出</button>
+    <button class="icon-btn" id="search-open" type="button" aria-label="搜索"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="切换主题"></button>
+    <button class="icon-btn" id="manual-close" type="button" aria-label="退出"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
   </div>
 </header>
 <div class="drawer-mask" id="mask"></div>
-<div class="layout">
+<div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <span class="sidebar-title">目录</span>
@@ -26,10 +28,10 @@
     <form class="sidebar-search" id="nav-search-form">
       <input id="nav-search-input" type="search" placeholder="搜索手册" autocomplete="off">
     </form>
-    <div id="sidebar-nav"></div>
+    <nav id="sidebar-nav"></nav>
   </aside>
   <main class="main">
-    <article class="vp-doc"><div><h1 id="用-adb-无线调试其他设备">用 adb 无线调试其他设备 </h1><p>在 Mini-AIBOT 的 Linux 容器里安装好 adb，即可通过无线调试（Android 11 及以上）连接另一台 Android 手机，或连接 Mini-AIBOT 所在的这台手机本身——全程不需要电脑。</p><h2 id="适用场景">适用场景 </h2><ul><li><strong>调试另一台手机</strong>：安装应用、抓日志、截屏、模拟输入、上传下载文件。</li><li><strong>调试本机</strong>：在 Mini-AIBOT 里对正在使用的这台手机执行同样的操作。</li><li>需要 root 权限的操作不适用：adb 以 <code>shell</code>（uid 2000）身份运行。</li></ul><h2 id="环境基线">环境基线 </h2><table tabindex="0"><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>系统</td><td>Debian GNU/Linux 12 (bookworm) aarch64（PRoot 容器）</td></tr><tr><td>adb</td><td>34.0.5（Debian backports；仓库默认版本过旧，缺少 <code>pair</code> 命令）</td></tr><tr><td>目标设备</td><td>Android 11 及以上（本文实测 Android 15 与 Android 16）</td></tr><tr><td>网络</td><td>调试另一台手机时两台设备需在同一局域网；调试本机走 <code>127.0.0.1</code>，不依赖局域网</td></tr><tr><td>权限</td><td>shell（uid 2000），非 root</td></tr></tbody></table><h2 id="_1-安装-adb">1. 安装 adb </h2><p>容器仓库自带的 adb 版本过旧，缺少无线调试所需的 <code>pair</code> 命令，需要从 backports 安装：</p><div class="language-bash vp-adaptive-theme"><pre class="shiki shiki-themes github-light github-dark vp-code" tabindex="0"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">apt</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> update</span></span>
+    <article class="doc"><div><h1 id="用-adb-无线调试其他设备">用 adb 无线调试其他设备 </h1><p>在 Mini-AIBOT 的 Linux 容器里安装好 adb，即可通过无线调试（Android 11 及以上）连接另一台 Android 手机，或连接 Mini-AIBOT 所在的这台手机本身——全程不需要电脑。</p><h2 id="适用场景">适用场景 </h2><ul><li><strong>调试另一台手机</strong>：安装应用、抓日志、截屏、模拟输入、上传下载文件。</li><li><strong>调试本机</strong>：在 Mini-AIBOT 里对正在使用的这台手机执行同样的操作。</li><li>需要 root 权限的操作不适用：adb 以 <code>shell</code>（uid 2000）身份运行。</li></ul><h2 id="环境基线">环境基线 </h2><table tabindex="0"><thead><tr><th>项</th><th>值</th></tr></thead><tbody><tr><td>系统</td><td>Debian GNU/Linux 12 (bookworm) aarch64（PRoot 容器）</td></tr><tr><td>adb</td><td>34.0.5（Debian backports；仓库默认版本过旧，缺少 <code>pair</code> 命令）</td></tr><tr><td>目标设备</td><td>Android 11 及以上（本文实测 Android 15 与 Android 16）</td></tr><tr><td>网络</td><td>调试另一台手机时两台设备需在同一局域网；调试本机走 <code>127.0.0.1</code>，不依赖局域网</td></tr><tr><td>权限</td><td>shell（uid 2000），非 root</td></tr></tbody></table><h2 id="_1-安装-adb">1. 安装 adb </h2><p>容器仓库自带的 adb 版本过旧，缺少无线调试所需的 <code>pair</code> 命令，需要从 backports 安装：</p><div class="language-bash vp-adaptive-theme"><pre class="shiki shiki-themes github-light github-dark vp-code" tabindex="0"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">apt</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> update</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">apt</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> install</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> -y</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> -t</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> bookworm-backports</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> adb</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">adb</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> version</span></span>
 <span class="line"><span style="--shiki-light:#6A737D;--shiki-dark:#6A737D;"># 应输出 Version 34.x</span></span></code></pre></div><p><strong>注意</strong>：adb 安装在容器系统目录，重装容器后需要重新安装，配对记录也会一并丢失。</p><h2 id="_2-配对-只需一次">2. 配对（只需一次） </h2><p>先在目标手机上操作：</p><ol><li>设置 → 关于手机 → 连点「版本号」7 次，开启开发者选项；</li><li>开发者选项 → 打开「无线调试」；</li><li>点「使用配对码配对设备」，屏幕会显示 <strong>IP 地址和端口</strong> 与 <strong>6 位配对码</strong>。</li></ol><p>建议把「无线调试」设置页与 Mini-AIBOT 分屏显示，边看边操作——配对对话框一旦被切走或关闭，端口和配对码就立即失效了。配对端口也可以用文末的脚本自动发现，只有 6 位配对码必须读屏幕。</p><p>回到 Mini-AIBOT 终端，把端口和配对码换成屏幕上的值：</p><div class="language-bash vp-adaptive-theme"><pre class="shiki shiki-themes github-light github-dark vp-code" tabindex="0"><code><span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">adb</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> pair</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> 192.168.1.23:37123</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 123456</span></span>
@@ -125,6 +127,7 @@
 <span class="line"><span style="--shiki-light:#6A737D;--shiki-dark:#6A737D;"># 连接端口  192.168.1.23:40001</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">adb</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> pair</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> 192.168.1.23:37123</span><span style="--shiki-light:#005CC5;--shiki-dark:#79B8FF;"> 123456</span></span>
 <span class="line"><span style="--shiki-light:#6F42C1;--shiki-dark:#B392F0;">adb</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> connect</span><span style="--shiki-light:#032F62;--shiki-dark:#9ECBFF;"> 192.168.1.23:40001</span></span></code></pre></div><p><strong>注意</strong>：配对服务只在「使用配对码配对设备」对话框打开时广播，因此要在对话框开启时运行脚本；6 位配对码始终需要从手机屏幕读取。列表里可能出现多个结果（含设备重启前的过期端口），逐个 <code>adb connect</code> 试即可。</p></div></article>
+    <nav class="pager" id="pager" aria-label="章节翻页"></nav>
     <footer class="page-foot">离线内置手册 · 内容基于上游 AiCode 文档整理 · GPL-3.0</footer>
   </main>
 </div>

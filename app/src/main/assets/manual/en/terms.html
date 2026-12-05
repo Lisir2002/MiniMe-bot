@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
 <title>Terms of Use · Mini-AIBOT</title>
 <link rel="stylesheet" href="../assets/manual.css">
 </head>
@@ -10,14 +11,15 @@
 <header class="topbar">
   <button class="icon-btn" id="menu-btn" aria-label="Open contents"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
   <a class="brand" href="../index.html"><img src="../logo.png" alt=""><span>Manual</span></a>
+  <span class="doc-kicker" id="doc-kicker"></span>
   <div class="top-actions">
-    <a class="top-action" href="../index.html">Home</a>
-    <button class="top-action" id="search-open" type="button">Search</button>
-    <button class="top-action close" id="manual-close" type="button">Exit</button>
+    <button class="icon-btn" id="search-open" type="button" aria-label="Search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+    <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme"></button>
+    <button class="icon-btn" id="manual-close" type="button" aria-label="Exit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M6 6l12 12M18 6l-12 12"/></svg></button>
   </div>
 </header>
 <div class="drawer-mask" id="mask"></div>
-<div class="layout">
+<div class="shell">
   <aside class="sidebar" id="sidebar">
     <div class="sidebar-head">
       <span class="sidebar-title">Contents</span>
@@ -26,10 +28,10 @@
     <form class="sidebar-search" id="nav-search-form">
       <input id="nav-search-input" type="search" placeholder="Search the manual" autocomplete="off">
     </form>
-    <div id="sidebar-nav"></div>
+    <nav id="sidebar-nav"></nav>
   </aside>
   <main class="main">
-    <article class="vp-doc"><h1 id="mini-aibot-terms-of-use">Mini-AIBOT Terms of Use</h1>
+    <article class="doc"><h1 id="mini-aibot-terms-of-use">Mini-AIBOT Terms of Use</h1>
 <p><strong>Last updated: 23 November 2026</strong></p>
 <p>Mini-AIBOT is the Android client of the MiniMe-bot project, maintained by Lisir2002 ("this project"). It is a downstream fork of jieapi/AiCode and is released under GPL-3.0. These terms describe your rights, obligations and the main risks of using the app. Please read them together with the <a href="privacy.html">Privacy Policy</a>.</p>
 <h2 id="1-acceptance">1. Acceptance</h2>
@@ -59,6 +61,7 @@
 <p>Nothing in this section excludes or limits liability that cannot lawfully be excluded or limited. If your jurisdiction does not allow part of this disclaimer, that part does not apply to you.</p>
 <p>These terms may be updated for feature or legal changes; the new version and date will be shown in the app. Continued use means you accept the updated terms; if you do not agree, stop using the app and uninstall it.</p>
 <p>Questions about these terms can be raised in the <a href="https://github.com/Lisir2002/MiniMe-bot/issues">project issue tracker</a>. Do not post keys, passwords or unredacted logs in public issues.</p></article>
+    <nav class="pager" id="pager" aria-label="Page navigation"></nav>
     <footer class="page-foot">Bundled offline manual · Based on upstream AiCode docs · GPL-3.0</footer>
   </main>
 </div>

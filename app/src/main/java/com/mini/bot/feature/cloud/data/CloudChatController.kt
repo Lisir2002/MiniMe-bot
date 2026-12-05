@@ -66,7 +66,10 @@ class CloudChatController(
         runningTurnId = null
         _state.value = CloudChatState(session = session, loading = true)
         streamJob = scope.launch {
-            // 先补齐历史事件：重开页面时能直接看到之前的对话、工具过程与审批结果。
+            // 先取快照定状态：应用被杀后台再回来时，「在跑 / 排队 / 待审批」由服务端说了算，
+            // 不靠客户端事件回放去猜。快照失败也不影响后面的历史回放。
+            val snapshot = runCatching { api.snapshot(session.id) }.getOrNull()
+            // 再补齐历史事件：重开页面时能直接看到之前的对话、工具过程与审批结果。
             runCatching { api.events(session.id, 0) }
                 .onSuccess { history ->
                     history.forEach { applyEvent(it) }
@@ -75,6 +78,7 @@ class CloudChatController(
                 .onFailure {
                     _state.value = _state.value.copy(loading = false, error = it.describe())
                 }
+            if (snapshot != null) applySnapshot(snapshot)
             while (true) {
                 try {
                     api.stream(session.id, lastSeq).collect { event -> applyEvent(event) }
@@ -83,6 +87,32 @@ class CloudChatController(
                 }
                 delay(RECONNECT_DELAY_MS)
             }
+        }
+    }
+
+    /**
+     * 快照是状态的最终依据：
+     * 1. lastSeq 至少推进到快照位置，避免旧事件被重复应用；
+     * 2. 当前轮次仍在跑或队列里还有轮次时，恢复「停止」需要的 turnId；
+     * 3. 服务端已经没有任何活跃轮次时，清掉本地的运行标记，避免界面一直转圈。
+     */
+    private fun applySnapshot(snapshot: CloudSnapshot) {
+        if (snapshot.lastSeq > lastSeq) lastSeq = snapshot.lastSeq
+        val current = snapshot.currentTurn
+        val queued = snapshot.queue.any { it.status in ACTIVE_TURN_STATUSES }
+        val active = current?.takeIf { it.status in ACTIVE_TURN_STATUSES }
+        if (active != null || queued) {
+            runningTurnId = active?.id?.takeIf { it.isNotBlank() } ?: runningTurnId
+            _state.value = _state.value.copy(
+                session = snapshot.session,
+                running = true,
+            )
+        } else {
+            runningTurnId = null
+            _state.value = _state.value.copy(
+                session = snapshot.session,
+                running = false,
+            )
         }
     }
 
@@ -240,6 +270,9 @@ class CloudChatController(
 
     private companion object {
         const val RECONNECT_DELAY_MS = 3_000L
+
+        /** 与服务端 TurnStatus 对齐：这些状态说明轮次还没结束，可以取消。 */
+        val ACTIVE_TURN_STATUSES = setOf("QUEUED", "WAITING_RUNTIME", "RUNNING", "WAITING_APPROVAL")
 
         /** 服务端工具名是 `shell.exec`，本地工具卡按 `bash` 识别终端图标与行内提示。 */
         const val SHELL_TOOL_NAME = "bash"

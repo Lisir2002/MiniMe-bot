@@ -1,0 +1,12 @@
+Mini-AIBOT 基础镜像（测试）
+image: ghcr.io/lisir2002/minibot-base:alpine-amd64
+image_id: sha256:bc6697ccbfefa588ac6897f5cdf88383bee9f2bb4bf5b16194332a3ca4b4af2a
+uncompressed_size: 11772732 bytes
+archive_size: 3626744 bytes
+os_arch: linux/amd64
+user: 1000:1000 (minibot)
+source: https://github.com/Lisir2002/MiniMe-bot
+pull: docker pull ghcr.io/lisir2002/minibot-base:alpine-amd64
+offline_load: docker load -i minibot-base-alpine-amd64.tar.gz
+note: 私有镜像包，直接拉取需要 GHCR 凭据；离线包不需要。
+archive_sha256: 984eefe69e71b060fdea268def47174ef796c6daede27e5c2aab4413f26eb134
