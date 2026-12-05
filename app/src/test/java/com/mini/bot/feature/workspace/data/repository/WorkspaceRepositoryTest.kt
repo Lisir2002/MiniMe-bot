@@ -39,10 +39,15 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
@@ -56,6 +61,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -179,15 +185,89 @@ class WorkspaceRepositoryTest {
     )
 
     @Test
+    fun initializeAlreadyReady_reusesCurrentWorkspaceSnapshot() = runTest {
+        val projects = File(context.filesDir, "projects").apply { mkdirs() }
+        File(projects, "alpha").mkdirs()
+        val repo = createRepo()
+
+        repo.initialize()
+        val initializedWorkspaces = repo.workspaces.value
+        val initializedCurrent = repo.current.value
+        assertTrue(initializedWorkspaces.isNotEmpty())
+
+        File(projects, "added-later").mkdirs()
+
+        repo.initialize()
+        assertEquals(initializedWorkspaces, repo.workspaces.value)
+        assertEquals(initializedCurrent, repo.current.value)
+        assertTrue(repo.isInitializedForActiveBackend())
+    }
+
+    @Test
+    fun selectWorkspace_waitsForBrowserOperationBeforeClearingTabsAndPublishingRef() = runTest {
+        val projects = File(context.filesDir, "projects").apply { mkdirs() }
+        File(projects, "alpha").mkdirs()
+        File(projects, "beta").mkdirs()
+        val repo = createRepo()
+        val browser = backendRegistry.browserWorkspaceState
+        repo.initialize()
+        val first = checkNotNull(repo.current.value)
+        val second = repo.workspaces.value.single { it.ref != first.ref }
+        val oldToken = checkNotNull(repo.bindBrowserWorkspace(first.ref))
+        val entered = CompletableDeferred<Unit>()
+        val cancelling = CompletableDeferred<Unit>()
+        val allowCleanup = CompletableDeferred<Unit>()
+        val cleared = CompletableDeferred<Unit>()
+        browser.registerTabCleanup { cleared.complete(Unit) }
+        val operation = async {
+            browser.withOperation(oldToken) {
+                entered.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelling.complete(Unit)
+                    withContext(NonCancellable) { allowCleanup.await() }
+                }
+            }
+        }
+        entered.await()
+        val change = async { repo.selectWorkspace(second.ref) }
+        try {
+            cancelling.await()
+            assertNull(repo.bindBrowserWorkspace(first.ref))
+            assertNull(repo.bindBrowserWorkspace(second.ref))
+            assertEquals(first.ref, repo.current.value?.ref)
+            assertFalse(cleared.isCompleted)
+        } finally {
+            allowCleanup.complete(Unit)
+        }
+        change.await()
+        operation.join()
+        assertTrue(cleared.isCompleted)
+        assertEquals(second.ref, repo.current.value?.ref)
+        assertNotNull(repo.bindBrowserWorkspace(second.ref))
+
+        repo.selectWorkspace(first.ref)
+        assertNotEquals(oldToken, repo.bindBrowserWorkspace(first.ref))
+        assertFalse(browser.isCurrent(oldToken))
+    }
+
+    @Test
     fun initialize_registerModeEmptyList_doesNotCreateLocalFallbackAndReactsToPush() = runTest {
         val runtimeManager = mockk<PluginRuntimeManager>(relaxed = true)
         val adapter = PluginExecutionBackendAdapter(pluginDefinition("register"), runtimeManager)
         backendRegistry.register(adapter)
         backendRegistry.setActiveBackend(adapter.id)
+        val cleared = CompletableDeferred<Unit>()
+        backendRegistry.browserWorkspaceState.registerTabCleanup { cleared.complete(Unit) }
+        repoScope.cancel()
+        repoScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(testScheduler))
 
         val repo = createRepo()
         repo.initialize()
 
+        assertTrue(cleared.isCompleted)
+        assertNotNull(repo.bindBrowserWorkspace(null))
         assertTrue(repo.workspaces.value.isEmpty())
         assertNull(repo.current.value)
         val projectsDir = File(context.filesDir, "projects")
@@ -202,8 +282,13 @@ class WorkspaceRepositoryTest {
         )
         pluginWorkspaceRegistry.set(adapter.id, listOf(pushed))
 
-        // 直接等待状态流更新，由 runTest 的总体超时兜底，避免用固定真实时长制造调度抖动。
-        repo.current.first { it == pushed }
+        // 回调链里有 DataStore 读（restoreTargetWorkspace），不在虚拟时钟上；
+        // 用真实调度器等待，否则 withTimeout 会在 IO 完成前即刻到期。
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000) {
+                repo.current.first { it == pushed }
+            }
+        }
         assertEquals(listOf(pushed), repo.workspaces.value)
         assertEquals(pushed, repo.current.value)
         coVerify(exactly = 1) {
@@ -234,12 +319,17 @@ class WorkspaceRepositoryTest {
         val repo = createRepo()
         repo.initialize()
         assertEquals(ws1, repo.current.value)
+        val originalBrowser = checkNotNull(repo.bindBrowserWorkspace(ws1.ref))
 
         pluginWorkspaceRegistry.remove(adapter.id, listOf("id-1"))
 
-        repo.current.first { it == ws2 }
+        withContext(Dispatchers.Default) {
+            withTimeout(5_000) { repo.current.first { it == ws2 } }
+        }
         assertEquals(listOf(ws2), repo.workspaces.value)
         assertEquals(ws2, repo.current.value)
+        assertFalse(backendRegistry.browserWorkspaceState.isCurrent(originalBrowser))
+        assertNotNull(repo.bindBrowserWorkspace(ws2.ref))
     }
 
     @Test
@@ -362,7 +452,7 @@ class WorkspaceRepositoryTest {
         assertFalse(repo.workspaces.value.any { it.id == "ws-new" })
         assertEquals("ws-first", repo.current.value?.id)
         coVerify { sessionUseCase.deleteSessionsByWorkspace(checkNotNull(created).ref) }
-        coVerify(exactly = 0) { sessionUseCase.deleteSessionsByWorkspace(any<String>()) }
+        coVerify { sessionUseCase.deleteSessionsByWorkspace(checkNotNull(created).path) }
     }
 
     @Test
@@ -392,6 +482,7 @@ class WorkspaceRepositoryTest {
             runtimeManager.invokeBinary("demo.cloud", "1.0.0", runtime, "backend.wsDelete", any(), any(), any(), any())
         }
         coVerify(exactly = 0) { sessionUseCase.deleteSessionsByWorkspace(any<WorkspaceRef>()) }
+        coVerify(exactly = 0) { sessionUseCase.deleteSessionsByWorkspace(any<String>()) }
     }
 
     @Test
@@ -429,14 +520,21 @@ class WorkspaceRepositoryTest {
         val repo = createRepo()
         repo.initialize()
         val first = checkNotNull(repo.current.value)
+        val browser = checkNotNull(repo.bindBrowserWorkspace(first.ref))
         repo.refreshAvailability()
         assertEquals(first.ref, repo.current.value?.ref)
+        assertSame(browser, repo.bindBrowserWorkspace(first.ref))
+        backendRegistry.refreshBuiltinInstance(ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID)
+        repo.initialize()
+        assertSame(browser, repo.bindBrowserWorkspace(first.ref))
 
         backendRegistry.updateBuiltinInstance(ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID, "another-profile")
         repo.initialize()
         val second = checkNotNull(repo.current.value)
         assertEquals(first.path, second.path)
         assertNotEquals(first.ref, second.ref)
+        assertFalse(backendRegistry.browserWorkspaceState.isCurrent(browser))
+        assertNotNull(repo.bindBrowserWorkspace(second.ref))
         assertNotEquals(second.path, second.id)
         repo.deleteWorkspace(first.ref)
         assertTrue(File(second.path).isDirectory)

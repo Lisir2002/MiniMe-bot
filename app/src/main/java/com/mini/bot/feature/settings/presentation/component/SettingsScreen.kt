@@ -1528,7 +1528,6 @@ fun SettingsScreen(
                     onSaveCustom = { viewModel.saveCustomContainerProfile(it) },
                     onEditCustom = { viewModel.editCustomContainerProfile(it) },
                     onDeleteProfile = { viewModel.deleteContainerProfile(it) },
-                    onSwitchConfirmed = onStopAllAndCloseTerminal,
                     onResetProfile = { profile ->
                         // 重置与切换容器同等破坏性：rootfs 整体删掉，AI 会话与终端标签必须全部停掉，
                         // 否则它们会继续读写正在被删的目录。
@@ -1627,6 +1626,8 @@ fun SettingsScreen(
                     onSelectModelPage = { viewModel.setModelStatsPage(it) },
                     onSelectFilterProvider = { viewModel.setFilterProviderId(it) },
                     onSelectFilterModel = { viewModel.setFilterModel(it) },
+                    onSelectFilterCallKind = { viewModel.setFilterCallKind(it) },
+                    onSelectFilterCallStatus = { viewModel.setFilterCallStatus(it) },
                     onClearFilters = { viewModel.clearTokenStatsFilters() }
                 )
                 SettingsSection.Storage -> storageViewModel?.let { StorageSectionHost(viewModel = it) }
@@ -2389,7 +2390,14 @@ internal fun SettingsMenu(
             SettingsRow(
                 icon = FeatherIcons.Package,
                 title = stringResource(SettingsSection.Plugins.titleRes),
-                onClick = { onOpen(SettingsSection.Plugins) }
+                onClick = { onOpen(SettingsSection.Plugins) },
+                trailing = {
+                    McpPill(
+                        text = stringResource(R.string.common_beta),
+                        textColor = MaterialTheme.colorScheme.primary,
+                        backgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                    )
+                }
             )
             SettingsDivider()
             SettingsRow(
@@ -2507,7 +2515,7 @@ internal fun SettingsMenu(
 
 }
 
-/** 插件槽位入口行：按槽位追加到对应分组末尾，副标题标明来源。 */
+/** 插件槽位入口行：按槽位追加到对应分组末尾。 */
 @Composable
 private fun PluginSettingsRows(
     pages: List<PluginPage>,
@@ -2520,7 +2528,6 @@ private fun PluginSettingsRows(
         SettingsRow(
             icon = pluginPageIcon(page.icon),
             title = page.title.resolve(languageTag),
-            subtitle = stringResource(R.string.plugins_ext_entry_subtitle, page.pluginId),
             onClick = { onOpen(page) }
         )
     }

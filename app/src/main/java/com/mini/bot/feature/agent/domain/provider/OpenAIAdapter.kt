@@ -2,6 +2,8 @@ package com.mini.bot.feature.agent.domain.provider
 
 import com.mini.bot.core.util.AILogger
 import com.mini.bot.feature.agent.data.remote.openai.OpenAIApi
+import com.mini.bot.feature.settings.domain.model.DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
+import com.mini.bot.feature.settings.domain.model.ProviderKey
 import com.mini.bot.feature.settings.domain.model.ProviderType
 import com.mini.bot.feature.settings.domain.model.defaultProviderApiPath
 import java.io.IOException
@@ -25,6 +27,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -48,6 +52,7 @@ class OpenAIAdapter @Inject constructor(
     constructor(api: OpenAIApi, client: OkHttpClient) : this(api, client, client)
 
     override var apiKey = ""
+    override var keyEntry: ProviderKey? = null
     override var keySwitcher: (suspend (Throwable, String, Set<String>) -> KeySwitchOutcome?)? = null
     override var baseUrl = "https://api.openai.com/"
     override var useFullUrl = false
@@ -55,6 +60,8 @@ class OpenAIAdapter @Inject constructor(
     var useResponseWebSocket = false
     override var model = "gpt-4-turbo"
     override var providerId = ""
+    override var requestConcurrencyLimiter: ProviderRequestConcurrencyLimiter? = null
+    override var maxConcurrentRequests: Int = DEFAULT_PROVIDER_MAX_CONCURRENT_REQUESTS
     override var logSessionId: String? = null
     override var firstByteTimeoutMs: Long = FIRST_BYTE_TIMEOUT_MS
     override var streamIdleTimeoutMs: Long = 0L
@@ -114,6 +121,16 @@ class OpenAIAdapter @Inject constructor(
         tools: List<AgentTool>,
         reasoningEffort: String?,
         fastMode: Boolean
+    ): AIResponse = withRequestPermit {
+        completeRequest(systemPrompt, messages, tools, reasoningEffort, fastMode)
+    }
+
+    private suspend fun completeRequest(
+        systemPrompt: String,
+        messages: List<AgentMessage>,
+        tools: List<AgentTool>,
+        reasoningEffort: String?,
+        fastMode: Boolean
     ): AIResponse {
         if (useResponseApi) return completeViaResponses(systemPrompt, messages, tools, reasoningEffort, fastMode)
 
@@ -151,7 +168,7 @@ class OpenAIAdapter @Inject constructor(
         )
         val seq = AILogger.logRequest(logSessionId, "OpenAI", model, "POST", resolveApiUrl(), request)
 
-        val triedKeys = mutableSetOf(apiKey)
+        val triedKeys = mutableSetOf(currentKeyId())
         val response = try {
             retryStaircase(
                 maxRetries = maxNetworkRetries,
@@ -289,7 +306,7 @@ class OpenAIAdapter @Inject constructor(
         val request = buildResponsesRequest(systemPrompt, messages, tools, reasoningEffort, stream = false, fastMode = fastMode)
         val seq = AILogger.logRequest(logSessionId, "OpenAI", model, "POST", resolveApiUrl(), request)
 
-        val triedKeys = mutableSetOf(apiKey)
+        val triedKeys = mutableSetOf(currentKeyId())
         val response = try {
             retryStaircase(
                 maxRetries = maxNetworkRetries,
@@ -332,6 +349,21 @@ class OpenAIAdapter @Inject constructor(
     // 取消信号可能落在挂起的 emit 上；flow{} 里恢复后再次 emit（如 Retrying/KeySwitched）会触发
     // kotlinx.coroutines 的 Flow 异常透明性违规（IllegalStateException），channel 的 send 不受该检查约束。
     override fun completeStream(
+        systemPrompt: String,
+        messages: List<AgentMessage>,
+        tools: List<AgentTool>,
+        reasoningEffort: String?,
+        fastMode: Boolean
+    ): Flow<AIStreamChunk> = flow {
+        withRequestPermit(
+            onQueued = { emit(AIStreamChunk.RequestQueued(it)) },
+            onAdmitted = { emit(AIStreamChunk.RequestStarted) }
+        ) {
+            emitAll(completeStreamRequest(systemPrompt, messages, tools, reasoningEffort, fastMode))
+        }
+    }
+
+    private fun completeStreamRequest(
         systemPrompt: String,
         messages: List<AgentMessage>,
         tools: List<AgentTool>,
@@ -385,7 +417,7 @@ class OpenAIAdapter @Inject constructor(
 
         // 流式请求整体可重试；重试前上层会收到 Retrying 事件并清空已展示文本。
         try {
-            val triedKeys = mutableSetOf(apiKey)
+            val triedKeys = mutableSetOf(currentKeyId())
             streamWithStaircaseRetry(
                 maxRetries = maxNetworkRetries,
                 onKeyFailure = { e, canRetry ->
@@ -584,7 +616,7 @@ class OpenAIAdapter @Inject constructor(
         // 原始 SSE 分批落盘（见 AILogger.beginRawSse），本轮结束在 finally 收尾。
         val sseLog = AILogger.beginRawSse(logSessionId, "OpenAI", seq)
         try {
-            val triedKeys = mutableSetOf(apiKey)
+            val triedKeys = mutableSetOf(currentKeyId())
             streamWithStaircaseRetry(
                 maxRetries = maxNetworkRetries,
                 onKeyFailure = { e, canRetry ->
@@ -803,7 +835,7 @@ class OpenAIAdapter @Inject constructor(
         fastMode: Boolean
     ) {
         val seq = AILogger.logRequest(logSessionId, "OpenAI", model, "WS", responsesWebSocketUrl(), messages)
-        val triedKeys = mutableSetOf(apiKey)
+        val triedKeys = mutableSetOf(currentKeyId())
         var contentReceived = false
         val watchdog = launchStreamIdleWatchdog(streamIdleTimeoutMs) { responsesSocket?.cancel() }
         try {

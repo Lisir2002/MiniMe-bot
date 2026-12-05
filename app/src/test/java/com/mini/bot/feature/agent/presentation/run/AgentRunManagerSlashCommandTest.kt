@@ -15,6 +15,7 @@ import com.mini.bot.feature.agent.domain.command.InitCommandHandler
 import com.mini.bot.feature.agent.domain.command.SlashCommandRegistry
 import com.mini.bot.feature.agent.domain.command.UsageCommandHandler
 import com.mini.bot.feature.agent.domain.container.LinuxContainerEngine
+import com.mini.bot.feature.agent.domain.model.AgentMessage
 import com.mini.bot.feature.agent.domain.model.AgentMode
 import com.mini.bot.feature.agent.domain.model.GoalStatus
 import com.mini.bot.feature.agent.domain.notification.AgentNotificationCenter
@@ -34,6 +35,7 @@ import com.mini.bot.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.mini.bot.feature.agent.domain.workflow.AgentEvent
 import com.mini.bot.feature.agent.domain.workflow.AgentWorkflow
 import com.mini.bot.feature.agent.domain.workflow.AgentWorkflowRegistry
+import com.mini.bot.feature.agent.domain.workflow.ContextUsageEstimate
 import com.mini.bot.feature.agent.domain.workflow.WorkflowDescriptor
 import com.mini.bot.feature.agent.presentation.MessageRole
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager
@@ -53,10 +55,22 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -186,8 +200,97 @@ class AgentRunManagerSlashCommandTest {
             subAgentEventBus = subAgentEventBus,
             agentNotificationCenter = agentNotificationCenter,
             agentDefinitionRepository = agentDefinitionRepository,
+            workspaceRepository = mockk {
+                every { current } returns MutableStateFlow(null)
+                every { bindBrowserWorkspace(null) } returns null
+                coEvery { withCurrentWorkspace(null, any()) } coAnswers {
+                    secondArg<suspend () -> Boolean>().invoke()
+                }
+            },
             context = context
         )
+    }
+
+    @Test
+    fun rewindWaitsForCompactionToExitAndBlocksNewRunUntilCommit() = runBlocking {
+        withTimeout(5_000) {
+            val started = CompletableDeferred<Unit>()
+            val cancelling = CompletableDeferred<Unit>()
+            val finishCancellation = CompletableDeferred<Unit>()
+            val committing = CompletableDeferred<Unit>()
+            val commitGate = CompletableDeferred<Unit>()
+            coEvery {
+                agentWorkflow.compactSession(any<com.mini.bot.feature.agent.domain.model.AgentContext>(), any())
+            } coAnswers {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) {
+                        cancelling.complete(Unit)
+                        finishCancellation.await()
+                    }
+                }
+            }
+            val command = checkNotNull(manager.executeAgentRequestStream(
+                "/compress", projectRoot = workspace, targetSessionId = sessionId
+            ))
+            started.await()
+            val rewind = async {
+                manager.withSessionRewind(sessionId) {
+                    committing.complete(Unit)
+                    commitGate.await()
+                }
+            }
+            try {
+                cancelling.await()
+                assertFalse(committing.isCompleted)
+                assertNull(manager.executeAgentRequestStream("too early", targetSessionId = sessionId))
+                finishCancellation.complete(Unit)
+                committing.await()
+                assertTrue(command.isCompleted)
+                assertNull(manager.executeAgentRequestStream("/compress", targetSessionId = sessionId))
+            } finally {
+                finishCancellation.complete(Unit)
+                commitGate.complete(Unit)
+            }
+            assertTrue(rewind.await())
+            checkNotNull(manager.executeAgentRequestStream("after rewind", targetSessionId = sessionId)).join()
+        }
+    }
+
+    @Test
+    fun rewindEstimateUsesReplayedHistoryWithoutChangingUsageAndDiscardsStaleResult() = runBlocking {
+        withTimeout(5_000) {
+            val history = listOf(AgentMessage.UserMessage(content = "retained request"))
+            val estimate = ContextUsageEstimate("p1", "m1", AgentEvent.ContextUsage(640, 8_000, true))
+            val computing = CompletableDeferred<Unit>()
+            val ready = CompletableDeferred<Unit>()
+            val contexts = mutableListOf<com.mini.bot.feature.agent.domain.model.AgentContext>()
+            coEvery { messagePersistenceUseCase.buildHistory(sessionId, SessionUseCase.PENDING_TOOL_MARKER) } returns history
+            coEvery { agentWorkflow.estimateContextUsage(capture(contexts), any()) } returns estimate
+            manager.withSessionRewind(sessionId) { manager.estimateRewoundContext(sessionId).join() }
+            assertEquals(history, contexts.single().history)
+            assertEquals(RewindContextUsage.Ready(estimate, null, workspace), manager.rewindContextUsages.value[sessionId])
+            coVerify(exactly = 0) { chatSessionDao.updateLastInputTokens(any(), any()) }
+            coVerify(exactly = 0) { chatSessionDao.addTokenUsage(any(), any(), any()) }
+
+            coEvery { agentWorkflow.estimateContextUsage(any(), any()) } coAnswers {
+                computing.complete(Unit)
+                ready.await()
+                estimate
+            }
+            val stale = manager.estimateRewoundContext(sessionId)
+            try {
+                computing.await()
+                assertTrue(manager.rewindContextUsages.value[sessionId] is RewindContextUsage.Calculating)
+                checkNotNull(manager.executeAgentRequestStream("new run", targetSessionId = sessionId)).join()
+            } finally {
+                ready.complete(Unit)
+            }
+            stale.join()
+            assertNull(manager.rewindContextUsages.value[sessionId])
+        }
     }
 
     @Test
@@ -431,5 +534,158 @@ class AgentRunManagerSlashCommandTest {
                 any<suspend (com.mini.bot.feature.agent.domain.workflow.AgentEvent) -> Unit>()
             )
         }
+    }
+
+    @Test
+    fun concurrentEnqueue_neverRunsTwoTurnsOnOneSession() {
+        val gate = CompletableDeferred<Unit>()
+        val running = AtomicInteger(0)
+        val maxRunning = AtomicInteger(0)
+        val started = AtomicInteger(0)
+        every { agentWorkflow.executeEvents(any(), any(), any()) } answers {
+            flow {
+                started.incrementAndGet()
+                val now = running.incrementAndGet()
+                maxRunning.updateAndGet { maxOf(it, now) }
+                try {
+                    gate.await()
+                } finally {
+                    running.decrementAndGet()
+                }
+            }
+        }
+
+        val threads = 8
+        val ready = CountDownLatch(threads)
+        val go = CountDownLatch(1)
+        val workers = (1..threads).map { i ->
+            thread {
+                ready.countDown()
+                go.await()
+                manager.enqueueAgentRequest(
+                    request = "req-$i",
+                    projectRoot = workspace,
+                    targetSessionId = sessionId
+                )
+            }
+        }
+        ready.await()
+        go.countDown()
+        workers.forEach { it.join() }
+
+        coVerify(timeout = 2000) { agentWorkflow.executeEvents(any(), any(), any()) }
+        Thread.sleep(300)
+        assertEquals(1, started.get())
+        assertEquals(1, maxRunning.get())
+        assertEquals(threads - 1, manager.queuedRequests.value[sessionId].orEmpty().size)
+        gate.complete(Unit)
+    }
+
+    @Test
+    fun turnFinish_withPendingNotificationAndQueuedRequest_startsOnlyOneNextTurn() {
+        val notification = com.mini.bot.feature.agent.domain.notification.PendingNotification(
+            kind = com.mini.bot.feature.agent.domain.notification.AgentNotificationKind.BACKGROUND_TASK,
+            sourceId = "tab-1",
+            title = "bg",
+            outcome = com.mini.bot.feature.agent.domain.notification.NotificationOutcome.COMPLETED,
+            exitCode = 0,
+            seq = 1L
+        )
+        every { agentNotificationCenter.peek(sessionId) } returns listOf(notification)
+
+        val firstGate = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        val running = AtomicInteger(0)
+        val maxRunning = AtomicInteger(0)
+        val started = AtomicInteger(0)
+        every { agentWorkflow.executeEvents(any(), any(), any()) } answers {
+            val index = started.incrementAndGet()
+            flow {
+                val now = running.incrementAndGet()
+                maxRunning.updateAndGet { maxOf(it, now) }
+                try {
+                    (if (index == 1) firstGate else secondGate).await()
+                } finally {
+                    running.decrementAndGet()
+                }
+            }
+        }
+
+        manager.enqueueAgentRequest(request = "first", projectRoot = workspace, targetSessionId = sessionId)
+        coVerify(timeout = 2000) { agentWorkflow.executeEvents("first", any(), any()) }
+        manager.enqueueAgentRequest(request = "queued", projectRoot = workspace, targetSessionId = sessionId)
+
+        firstGate.complete(Unit)
+        coVerify(timeout = 2000) { agentWorkflow.executeEvents(any(), any(), any()) }
+        Thread.sleep(500)
+
+        assertEquals(2, started.get())
+        assertEquals(1, maxRunning.get())
+        secondGate.complete(Unit)
+    }
+
+    /**
+     * 停止后立刻发消息的回归（用户实测：AI 执行 sleep 时中断，再发消息会卡在队列里）。
+     *
+     * 旧 job 从 cancel 到真正退出之间有真空期：UI 已切 Idle，但 sessionJobs 尚未摘除。
+     * 此期间必须满足两点——请求进队列（不能并发第二个 run）；该会话被标记为 cancelling，
+     * 好让队列面板展示「正在停止」而不是普通排队；旧 run 一结束就立刻被消费。
+     */
+    @Test
+    fun stopThenEnqueue_runsAfterPreviousTurnExitsWithoutConcurrentRun() {
+        val firstGate = CompletableDeferred<Unit>()
+        val running = AtomicInteger(0)
+        val maxRunning = AtomicInteger(0)
+        val started = AtomicInteger(0)
+        every { agentWorkflow.executeEvents(any(), any(), any()) } answers {
+            val index = started.incrementAndGet()
+            flow {
+                val now = running.incrementAndGet()
+                maxRunning.updateAndGet { maxOf(it, now) }
+                try {
+                    // 仅第一轮挂住，模拟 sleep 中的长命令；第二轮立即跑完。
+                    if (index == 1) firstGate.await()
+                } finally {
+                    running.decrementAndGet()
+                }
+            }
+        }
+
+        manager.enqueueAgentRequest(request = "long-sleep", projectRoot = workspace, targetSessionId = sessionId)
+        coVerify(timeout = 2000) { agentWorkflow.executeEvents("long-sleep", any(), any()) }
+        // 轮询等待第一轮真正进入 flow 体（不阻塞测试线程，避免与 manager 自己的调度器互相等待）。
+        waitFor("首轮进入执行") { running.get() == 1 }
+
+        manager.stopAgentSession(sessionId)
+        // 用户看到「已停止」后立刻发下一条：此刻第一轮仍挂在 sleep 上，尚未退出。
+        manager.enqueueAgentRequest(request = "after-stop", projectRoot = workspace, targetSessionId = sessionId)
+
+        // 关键断言：绝不并发第二个 run，消息此刻应躺在队列里并被标记为「正在停止」。
+        waitFor("等待请求入队") { manager.queuedRequests.value[sessionId].orEmpty().isNotEmpty() }
+        assertEquals(1, maxRunning.get())
+        assertTrue(manager.cancellingSessions.value.contains(sessionId))
+        assertEquals(
+            listOf("after-stop"),
+            manager.queuedRequests.value[sessionId].orEmpty().map { it.request }
+        )
+
+        // 放行第一轮（模拟被强杀后 flow 退出），队列应随即被消费。
+        firstGate.complete(Unit)
+
+        coVerify(timeout = 3000) { agentWorkflow.executeEvents("after-stop", any(), any()) }
+        waitFor("等待队列清空") { manager.queuedRequests.value[sessionId].orEmpty().isEmpty() }
+        assertEquals(2, started.get())
+        assertEquals(1, maxRunning.get())
+        assertFalse(manager.cancellingSessions.value.contains(sessionId))
+    }
+
+    /** 轮询等待条件成立（最多 [timeoutMs]），避免固定 sleep 造成的偶发失败。 */
+    private fun waitFor(what: String, timeoutMs: Long = 3000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        assertTrue("等待超时：$what", condition())
     }
 }

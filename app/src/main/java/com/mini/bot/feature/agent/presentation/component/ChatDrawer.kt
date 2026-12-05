@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -101,7 +102,6 @@ import com.mini.bot.core.ui.rememberSaveableListSelectionState
 import com.mini.bot.feature.settings.presentation.component.ModelSearchField
 import com.mini.bot.feature.settings.presentation.component.SettingsDivider
 import com.mini.bot.feature.settings.presentation.component.SettingsGroup
-import com.mini.bot.feature.settings.presentation.component.SettingsGroupHeader
 import com.mini.bot.feature.settings.presentation.component.SettingsRow
 import com.mini.bot.feature.settings.presentation.component.settingsPageBackground
 import com.mini.bot.feature.agent.domain.model.ChatSession
@@ -173,6 +173,8 @@ private fun DrawerProgressIndicator(
     }
 }
 
+private val DrawerPluginListMaxHeight = 240.dp
+
 /**
  * 侧边栏内容：顶部 Tab 切换「会话」/「文件」，底部「设置」入口卡片。
  * Tab0 为根会话列表，带子代理的会话行可就地展开；Tab1 为当前工作区的文件树。
@@ -190,6 +192,7 @@ fun ChatDrawerContent(
     currentCloudSessionId: String? = null,
     onSelectCloudSession: (CloudSessionSummary) -> Unit = {},
     onRefreshCloudSessions: () -> Unit = {},
+    sessionsLoading: Boolean = false,
     externalSessionGroups: List<ExternalSessionGroup> = emptyList(),
     currentExternalSessionId: String? = null,
     onSelectExternalSession: (ExternalSessionSummary) -> Unit = {},
@@ -257,7 +260,8 @@ fun ChatDrawerContent(
     var pendingExternalDelete by remember { mutableStateOf<ExternalSessionSummary?>(null) }
     var pendingExternalRename by remember { mutableStateOf<ExternalSessionSummary?>(null) }
     var menuExternalSession by remember { mutableStateOf<ExternalSessionSummary?>(null) }
-    var showAllPlugins by remember { mutableStateOf(false) }
+    // 插件分组默认折叠：数量不可控，展开只占固定高度、超出组内滚动，不挤压会话列表。
+    var pluginsExpanded by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     val allSessionIds: List<String> = remember(sessions, subSessionsByParent) {
@@ -334,6 +338,7 @@ fun ChatDrawerContent(
                     currentCloudSessionId = currentCloudSessionId,
                     onSelectCloudSession = onSelectCloudSession,
                     onRefreshCloudSessions = onRefreshCloudSessions,
+                    sessionsLoading = sessionsLoading,
                     externalSessionGroups = externalSessionGroups,
                     currentExternalSessionId = currentExternalSessionId,
                     onSelectExternalSession = onSelectExternalSession,
@@ -406,24 +411,28 @@ fun ChatDrawerContent(
         }
 
         if (pluginEntries.isNotEmpty()) {
-            SettingsGroupHeader(text = stringResource(R.string.settings_plugins))
-            SettingsGroup {
-                pluginEntries.take(3).forEachIndexed { index, entry ->
-                    if (index > 0) SettingsDivider()
-                    SettingsRow(
-                        icon = pluginPageIcon(entry.icon),
-                        title = entry.title.resolve(pluginLanguageTag),
-                        subtitle = stringResource(R.string.plugins_ext_entry_subtitle, entry.pluginId),
-                        onClick = { onPluginEntry(entry) }
-                    )
-                }
-                if (pluginEntries.size > 3) {
-                    SettingsDivider()
-                    SettingsRow(
-                        icon = FeatherIcons.ChevronRight,
-                        title = stringResource(R.string.plugins_more_in_drawer),
-                        onClick = { showAllPlugins = true }
-                    )
+            CollapsibleSessionGroupHeader(
+                text = stringResource(R.string.settings_plugins),
+                count = pluginEntries.size,
+                expanded = pluginsExpanded,
+                onClick = { pluginsExpanded = !pluginsExpanded }
+            )
+            if (pluginsExpanded) {
+                SettingsGroup {
+                    Column(
+                        modifier = Modifier
+                            .heightIn(max = DrawerPluginListMaxHeight)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        pluginEntries.forEachIndexed { index, entry ->
+                            if (index > 0) SettingsDivider()
+                            SettingsRow(
+                                icon = pluginPageIcon(entry.icon),
+                                title = entry.title.resolve(pluginLanguageTag),
+                                onClick = { onPluginEntry(entry) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -443,32 +452,6 @@ fun ChatDrawerContent(
                 onClick = onNavigateToSettings,
                 modifier = Modifier.onboardingTarget(OnboardingStep.ENTER_SETTINGS)
             )
-        }
-    }
-
-    if (showAllPlugins && pluginEntries.isNotEmpty()) {
-        AdaptiveModalBottomSheet(onDismissRequest = { showAllPlugins = false }) {
-            Text(
-                text = stringResource(R.string.settings_plugins),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = Spacing.lg, vertical = Spacing.sm)
-            )
-            Column(modifier = Modifier.padding(bottom = Spacing.xl)) {
-                pluginEntries.forEachIndexed { index, entry ->
-                    if (index > 0) SettingsDivider()
-                    SettingsRow(
-                        icon = pluginPageIcon(entry.icon),
-                        title = entry.title.resolve(pluginLanguageTag),
-                        subtitle = stringResource(R.string.plugins_ext_entry_subtitle, entry.pluginId),
-                        onClick = {
-                            showAllPlugins = false
-                            onPluginEntry(entry)
-                        }
-                    )
-                }
-            }
         }
     }
 
@@ -573,7 +556,7 @@ fun ChatDrawerContent(
 
     menuExternalSession?.let { ext ->
         SessionActionSheet(
-            session = ExternalSessionUiMapper.toChatSession(ext),
+            session = ExternalSessionUiMapper.toChatSession(ext, stringResource(R.string.storage_untitled_session)),
             onTogglePin = {
                 menuExternalSession = null
                 onTogglePinExternalSession(ext)
@@ -689,6 +672,7 @@ private fun SessionListTab(
     currentCloudSessionId: String?,
     onSelectCloudSession: (CloudSessionSummary) -> Unit,
     onRefreshCloudSessions: () -> Unit,
+    sessionsLoading: Boolean,
     externalSessionGroups: List<ExternalSessionGroup>,
     currentExternalSessionId: String?,
     onSelectExternalSession: (ExternalSessionSummary) -> Unit,
@@ -719,6 +703,7 @@ private fun SessionListTab(
             onSelectCloudSession = onSelectCloudSession,
             onRefreshCloudSessions = onRefreshCloudSessions,
             onRefreshCloudContainers = onRefreshCloudContainers,
+            sessionsLoading = sessionsLoading,
             externalSessionGroups = externalSessionGroups,
             currentExternalSessionId = currentExternalSessionId,
             onSelectExternalSession = onSelectExternalSession,
@@ -754,6 +739,7 @@ private fun SessionListContent(
     onSelectCloudSession: (CloudSessionSummary) -> Unit,
     onRefreshCloudSessions: () -> Unit,
     onRefreshCloudContainers: () -> Unit = {},
+    sessionsLoading: Boolean,
     externalSessionGroups: List<ExternalSessionGroup>,
     currentExternalSessionId: String?,
     onSelectExternalSession: (ExternalSessionSummary) -> Unit,
@@ -774,7 +760,19 @@ private fun SessionListContent(
         onRefreshCloudContainers()
     }
 
-    if (sessions.isEmpty() && externalSessionGroups.isEmpty() && cloudSessions.isEmpty() && cloudContainers.isEmpty()) {
+    if (sessionsLoading) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(24.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        return
+    }
+    if (sessions.isEmpty() && externalSessionGroups.isEmpty() &&
+        cloudSessions.isEmpty() && cloudContainers.isEmpty()
+    ) {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -886,7 +884,7 @@ private fun SessionListContent(
                             extState is AgentUIState.Loading ||
                             extState is AgentUIState.Streaming
                         ChatSessionRow(
-                            session = ExternalSessionUiMapper.toChatSession(extSession),
+                            session = ExternalSessionUiMapper.toChatSession(extSession, stringResource(R.string.storage_untitled_session)),
                             selected = !selectionMode && currentExternalSessionId == extSession.id,
                             isExecuting = isExecuting,
                             awaitingPermission = extSession.id in awaitingPermissionSessionIds,

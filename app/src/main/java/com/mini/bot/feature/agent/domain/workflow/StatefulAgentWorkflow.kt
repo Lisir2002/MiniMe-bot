@@ -26,9 +26,11 @@ import com.mini.bot.feature.agent.domain.permission.PermissionChoice
 import com.mini.bot.feature.agent.domain.permission.PermissionScope
 import com.mini.bot.feature.agent.domain.permission.ToolPermissionPolicyEngine
 import com.mini.bot.feature.agent.domain.prompt.SystemPromptProvider
+import com.mini.bot.feature.agent.domain.model.id
 import com.mini.bot.feature.agent.domain.provider.AIProvider
 import com.mini.bot.feature.agent.domain.provider.AIResponse
 import com.mini.bot.feature.agent.domain.provider.AIStreamChunk
+import com.mini.bot.feature.agent.domain.provider.ThinkingSignatureInvalidException
 import com.mini.bot.feature.agent.domain.tool.AgentTool
 import com.mini.bot.feature.agent.domain.tool.StreamingAgentTool
 import com.mini.bot.feature.agent.domain.tool.ToolCall
@@ -59,6 +61,7 @@ import com.mini.bot.feature.agent.domain.provider.wireSummary
 import com.mini.bot.feature.plugin.runtime.PluginProviderIds
 import com.mini.bot.feature.settings.domain.model.ProviderType
 import com.mini.bot.feature.settings.domain.model.ModelContextPolicy
+import com.mini.bot.feature.settings.domain.model.ModelMetadata
 import com.mini.bot.feature.settings.domain.repository.AIProviderRepository
 import com.mini.bot.feature.workspace.domain.FileAccessProvider
 import kotlinx.coroutines.CancellationException
@@ -233,7 +236,10 @@ class StatefulAgentWorkflow @Inject constructor(
         return createStandaloneProvider(config, sessionId)
     }
 
-    private suspend fun getEffectiveProvider(context: AgentContext): AIProvider {
+    private suspend fun getEffectiveProvider(context: AgentContext): AIProvider =
+        createStandaloneProvider(resolveProviderConfig(context), context.sessionId)
+
+    private suspend fun resolveProviderConfig(context: AgentContext): AIProviderConfig {
         val turn = context.turn
         val config = if (turn?.providerId.isNullOrBlank()) {
             resolveProviderConfig(context.sessionId)
@@ -243,7 +249,16 @@ class StatefulAgentWorkflow @Inject constructor(
                 ?.copy(selectedModel = turn.model?.takeIf { it.isNotBlank() } ?: selected.effectiveModel)
         } ?: throw IllegalStateException("尚未配置 AI 供应商，请到设置中添加并选择一个")
         if (config.effectiveModel.isBlank()) throw IllegalStateException("「${config.name}」未选择模型")
-        return createStandaloneProvider(config, context.sessionId)
+        return config
+    }
+
+    override suspend fun estimateContextUsage(context: AgentContext, tools: List<AgentTool>): ContextUsageEstimate {
+        val config = resolveProviderConfig(context)
+        val metadata = modelMetadataService.resolve(config.id, config.type, config.effectiveModel)
+        val systemPrompt = runInterruptible(Dispatchers.IO) { promptProvider.build(context) }
+        val tokens = withContext(Dispatchers.Default) { ContextTokenEstimator.estimate(systemPrompt, context.history, tools) }
+        val usage = AgentEvent.ContextUsage(tokens, ModelContextPolicy.effectiveInputBudget(metadata), estimated = true)
+        return ContextUsageEstimate(config.id, config.effectiveModel, usage)
     }
 
     /**
@@ -541,10 +556,6 @@ class StatefulAgentWorkflow @Inject constructor(
         }, aiProvider.model)
         // 思考能力随模型走：每次请求刷新，切模型后档位集合立即变化（resolver 用它判断能否关闭与降级目标）。
         aiProvider.reasoningCapability = metadata.toReasoningCapability()
-        val inputBudget = ModelContextPolicy.effectiveInputBudget(metadata)
-        if (aiProvider is AnthropicAdapter) {
-            aiProvider.maxOutputTokens = ModelContextPolicy.outputReserveTokens(metadata)
-        }
         val lastAssistantIndex = currentContext.history.indexOfLast { it is AgentMessage.AssistantMessage && it.inputTokens > 0 }
         var baselineEstimate = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             ContextTokenEstimator.estimate(systemPrompt,
@@ -580,7 +591,7 @@ class StatefulAgentWorkflow @Inject constructor(
                             tools = currentTools,
                             provider = aiProvider,
                             systemPrompt = systemPrompt,
-                            inputBudget = inputBudget,
+                            modelMetadata = metadata,
                             baselineEstimate = baselineEstimate,
                             baselineUsage = baselineUsage,
                             compactionAttemptFailed = compactionAttemptFailed,
@@ -740,7 +751,7 @@ class StatefulAgentWorkflow @Inject constructor(
         tools: List<AgentTool>,
         provider: AIProvider,
         systemPrompt: String,
-        inputBudget: Int,
+        modelMetadata: ModelMetadata,
         baselineEstimate: Int,
         baselineUsage: Int,
         compactionAttemptFailed: Boolean,
@@ -752,6 +763,10 @@ class StatefulAgentWorkflow @Inject constructor(
         sendEvent: suspend (AgentEvent) -> Unit
     ): LlmCallResult {
         val compactionProvider = resolveCompactionFallbackProvider(context.sessionId) ?: provider
+        val roomSessionId = when (val turn = context.turn) {
+            null -> context.sessionId
+            else -> (turn.sessionRef as? SessionRef.Room)?.opaqueId
+        }
         var currentState = state
         var currentBaselineEstimate = baselineEstimate
         var currentBaselineUsage = baselineUsage
@@ -771,7 +786,7 @@ class StatefulAgentWorkflow @Inject constructor(
             val compaction = contextCompactor.compactIfNeeded(
                 currentState.messages,
                 compactionProvider,
-                context.sessionId.takeIf { context.turn == null },
+                roomSessionId,
                 windowProvider = provider,
                 systemPrompt = systemPrompt,
                 tools = tools,
@@ -806,6 +821,7 @@ class StatefulAgentWorkflow @Inject constructor(
             currentBaselineEstimate,
             currentBaselineUsage
         )
+        val inputBudget = ModelContextPolicy.effectiveInputBudget(modelMetadata)
         sendEvent(AgentEvent.ContextUsage(predictedInput, inputBudget, true))
         if (predictedInput >= inputBudget) {
             return LlmCallResult(
@@ -837,6 +853,7 @@ class StatefulAgentWorkflow @Inject constructor(
         var callError: String? = null
         var callCompleted = false
         var hookToolCalls = 0
+        var callDurationMillis: Int? = null
         val responseMessageId = UUID.randomUUID().toString()
         val stream = StreamAccumulator(callStartElapsed, responseMessageId, emit = sendEvent)
         var nextAction: AgentAction? = null
@@ -844,13 +861,26 @@ class StatefulAgentWorkflow @Inject constructor(
         try {
             val supportsVision = activeModelSupportsVision(context)
             val messagesToSend = sanitizeImagesForModel(compactedMessages, supportsVision)
-            provider.completeStream(
-                systemPrompt = systemPrompt,
-                messages = messagesToSend,
-                tools = tools,
-                reasoningEffort = context.reasoningEffort,
-                fastMode = context.fastMode
-            ).collect { stream.onChunk(it) }
+            val modelOutputLimit = provider.maxOutputTokens
+            if (provider is AnthropicAdapter) {
+                // 部分 Messages 端点会在生成前校验输入与 max_tokens 的总和。
+                val contextWindow = modelMetadata.contextTokens.takeIf { it > 0 } ?: ModelContextPolicy.DEFAULT_CONTEXT_TOKENS
+                val outputLimit = modelOutputLimit?.takeIf { it > 0 } ?: ModelContextPolicy.outputReserveTokens(modelMetadata)
+                provider.maxOutputTokens = outputLimit.coerceAtMost(contextWindow - predictedInput)
+            }
+            try {
+                provider.completeStream(
+                    systemPrompt = systemPrompt,
+                    messages = messagesToSend,
+                    tools = tools,
+                    reasoningEffort = context.reasoningEffort,
+                    fastMode = context.fastMode
+                ).collect { stream.onChunk(it) }
+            } finally {
+                if (provider is AnthropicAdapter) provider.maxOutputTokens = modelOutputLimit
+            }
+            callDurationMillis = stream.durationElapsed?.toInt()
+                ?: (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
             stream.flush()
             val aiResponse = stream.finalResponse ?: AIResponse(content = stream.text.toString())
             hookToolCalls = aiResponse.toolCalls.size
@@ -866,7 +896,7 @@ class StatefulAgentWorkflow @Inject constructor(
                 val recovery = contextCompactor.compactIfNeeded(
                     currentState.messages,
                     compactionProvider,
-                    context.sessionId.takeIf { context.turn == null },
+                    roomSessionId,
                     force = true,
                     windowProvider = provider,
                     systemPrompt = systemPrompt,
@@ -913,7 +943,9 @@ class StatefulAgentWorkflow @Inject constructor(
                             aiResponse.thinkingBlocksJson ?: "",
                             attachments = attachments,
                             messageId = responseMessageId,
-                            persisted = persisted
+                            persisted = persisted,
+                            ttfbMillis = stream.ttfbElapsed?.toInt(),
+                            generationWindowMillis = stream.generationWindowMillis(callDurationMillis)
                         )
                     )
                     persisted.await()
@@ -927,12 +959,25 @@ class StatefulAgentWorkflow @Inject constructor(
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
+            callDurationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+            // 签名校验失败：按官方恢复步骤清掉报错位置及其后的 thinking 快照、落库，再重发一次。
+            if (error is ThinkingSignatureInvalidException && stream.text.isEmpty() && stream.reasoning.isEmpty()) {
+                val (stripped, changedIds) = stripThinkingSnapshots(currentState.messages, error.fromMessageId)
+                if (changedIds.isNotEmpty()) {
+                    currentState = currentState.copy(messages = stripped)
+                    context.sessionId?.let { sessionId ->
+                        runCatching { messagePersistenceUseCase.clearThinkingSnapshots(sessionId, changedIds) }
+                    }
+                    callError = error.message
+                    nextAction = AgentAction.InitRequest(stripped)
+                }
+            }
             if (!didAttemptOverflowRecovery && stream.text.isEmpty() && stream.reasoning.isEmpty() && isContextOverflow(error)) {
                 didAttemptOverflowRecovery = true
                 val recovery = contextCompactor.compactIfNeeded(
                     currentState.messages,
                     compactionProvider,
-                    context.sessionId.takeIf { context.turn == null },
+                    roomSessionId,
                     force = true,
                     windowProvider = provider,
                     systemPrompt = systemPrompt,
@@ -959,7 +1004,7 @@ class StatefulAgentWorkflow @Inject constructor(
                 callError = error.message ?: error.javaClass.simpleName
             }
         } finally {
-            val durationMillis = (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+            val durationMillis = callDurationMillis ?: (SystemClock.elapsedRealtime() - callStartElapsed).toInt()
             val usage = stream.finalResponse
             pluginHookDispatcher.dispatchRequestFinished(
                 sessionId = hookSessionId,
@@ -999,7 +1044,13 @@ class StatefulAgentWorkflow @Inject constructor(
                             },
                             errorMessage = callError,
                             stopReason = usage?.stopReason,
-                            createdAt = callStartWall
+                            createdAt = callStartWall,
+                            cacheCreationTokens = usage?.cacheCreationTokens ?: 0,
+                            reasoningEffort = context.reasoningEffort,
+                            reasoningWire = reasoningPlan.wireSummary(),
+                            reasoningClampedFrom = reasoningPlan.clampedFrom(context.reasoningEffort),
+                            ttfbMillis = stream.ttfbElapsed?.toInt(),
+                            retryCount = stream.retryAttempts
                         )
                     )
                 } else {
@@ -1246,6 +1297,8 @@ class StatefulAgentWorkflow @Inject constructor(
 
         var finalResponse: AIResponse? = null
         var ttfbElapsed: Long? = null
+        var durationElapsed: Long? = null
+        private var requestStartElapsed = callStartElapsed
         var retryAttempts = 0
 
         private var textDirty = false
@@ -1255,6 +1308,11 @@ class StatefulAgentWorkflow @Inject constructor(
 
         suspend fun onChunk(chunk: AIStreamChunk) {
             when (chunk) {
+                is AIStreamChunk.RequestQueued -> emit(AgentEvent.RequestQueued(chunk.requestsAhead))
+                AIStreamChunk.RequestStarted -> {
+                    requestStartElapsed = SystemClock.elapsedRealtime()
+                    emit(AgentEvent.RequestStarted)
+                }
                 is AIStreamChunk.TextDelta -> {
                     markTtfb()
                     text.append(chunk.text)
@@ -1288,6 +1346,7 @@ class StatefulAgentWorkflow @Inject constructor(
                 is AIStreamChunk.Final -> {
                     // 纯工具调用轮没有文本/思考增量，Final 是首个内容事件，兜底记为 TTFB
                     markTtfb()
+                    durationElapsed = SystemClock.elapsedRealtime() - requestStartElapsed
                     finalResponse = chunk.response
                 }
                 is AIStreamChunk.ToolCallDeclared -> {
@@ -1305,8 +1364,16 @@ class StatefulAgentWorkflow @Inject constructor(
             flushReasoning()
         }
 
+        fun generationWindowMillis(totalDurationMillis: Int?): Int? {
+            val ttfb = ttfbElapsed ?: return null
+            val duration = totalDurationMillis ?: return null
+            return (duration - ttfb.toInt()).takeIf { it > 0 }
+        }
+
         private fun markTtfb() {
-            if (ttfbElapsed == null) ttfbElapsed = SystemClock.elapsedRealtime() - callStartElapsed
+            if (ttfbElapsed == null) {
+                ttfbElapsed = SystemClock.elapsedRealtime() - requestStartElapsed
+            }
         }
 
         /** 重试/换 Key 后重放：丢弃已推送内容，避免新旧文本拼接。 */
@@ -1315,6 +1382,8 @@ class StatefulAgentWorkflow @Inject constructor(
             reasoning.setLength(0)
             textDirty = false
             reasoningDirty = false
+            ttfbElapsed = null
+            durationElapsed = null
             lastTextSentAt = 0L
             lastReasoningSentAt = 0L
         }
@@ -1337,6 +1406,34 @@ class StatefulAgentWorkflow @Inject constructor(
         val text = error.message.orEmpty().lowercase()
         return listOf("context_length_exceeded", "context_window_exceeded", "maximum context length",
             "prompt is too long", "input token limit").any { it in text }
+    }
+
+    /**
+     * 清掉 [fromMessageId] 及其后所有 assistant 消息的 thinking 快照。
+     * 定位失败时清理全部（官方允许的变体）；thinking 文本本身保留，只去掉回传用的签名与快照。
+     */
+    private fun stripThinkingSnapshots(
+        messages: List<AgentMessage>,
+        fromMessageId: String?
+    ): Pair<List<AgentMessage>, List<String>> {
+        val start = fromMessageId
+            ?.let { id -> messages.indexOfFirst { it.id == id } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+        val changedIds = mutableListOf<String>()
+        val stripped = messages.mapIndexed { index, message ->
+            if (
+                index >= start &&
+                message is AgentMessage.AssistantMessage &&
+                (message.signature.isNotEmpty() || message.thinkingBlocksJson.isNotEmpty())
+            ) {
+                changedIds.add(message.id)
+                message.copy(signature = "", thinkingBlocksJson = "")
+            } else {
+                message
+            }
+        }
+        return stripped to changedIds
     }
 
     private suspend fun runToolSync(tool: AgentTool?, toolCall: ToolCall, context: AgentContext): ToolRunResult {

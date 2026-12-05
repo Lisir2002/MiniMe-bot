@@ -1,5 +1,6 @@
 package com.mini.bot.feature.agent.domain.container
 
+import com.mini.bot.feature.agent.domain.tool.browser.BrowserWorkspaceState
 import com.mini.bot.feature.terminal.domain.RemoteTerminalSessionManager
 import com.mini.bot.feature.terminal.domain.TerminalSessionManager
 import com.mini.bot.feature.terminal.domain.TerminalSessionProvider
@@ -155,9 +156,11 @@ class BuiltinRemoteSshBackend @Inject constructor(
 @Singleton
 class ExecutionBackendRegistry @Inject constructor(
     private val localProotBackend: BuiltinLocalProotBackend,
-    private val remoteSshBackend: BuiltinRemoteSshBackend
+    private val remoteSshBackend: BuiltinRemoteSshBackend,
+    internal val browserWorkspaceState: BrowserWorkspaceState = BrowserWorkspaceState()
 ) {
-    private val lock = Any()
+    private val lock = browserWorkspaceState.lock
+    private val builtinRevisions = mutableMapOf<String, Long>()
     private val registered = LinkedHashMap<String, ExecutionBackend>().apply {
         put(localProotBackend.id, localProotBackend)
         put(remoteSshBackend.id, remoteSshBackend)
@@ -179,15 +182,8 @@ class ExecutionBackendRegistry @Inject constructor(
      */
     fun setActiveBackend(id: String): Boolean = synchronized(lock) {
         val target = registered[id]
-        if (target != null) {
-            _activeBackendId.value = target.id
-            _activeBackend.value = target
-            true
-        } else {
-            _activeBackendId.value = BUILTIN_LOCAL_PROOT_ID
-            _activeBackend.value = localProotBackend
-            false
-        }
+        setActiveLocked(target ?: localProotBackend)
+        target != null
     }
 
     fun updateBuiltinInstance(backendId: String, identity: String) = synchronized(lock) {
@@ -198,11 +194,24 @@ class ExecutionBackendRegistry @Inject constructor(
         }
         val instanceId = "$backendId:$identity"
         if (registered[backendId]?.instanceId == instanceId) return@synchronized
+        builtinRevisions.remove(backendId)
         registered[backendId] = object : ExecutionBackend by base {
             override val instanceId: String = instanceId
             override fun environmentCacheKey(): String = instanceId
             override fun projectConfigKey(workspacePath: String): String =
                 hashProjectKey(workspacePath, "$instanceId\u0000$workspacePath")
+        }
+        publishLocked()
+    }
+
+    /** 使当前内置后端快照失效，同时保留其持久化实例身份。 */
+    fun refreshBuiltinInstance(backendId: String) = synchronized(lock) {
+        if (backendId !in BUILTIN_IDS) return@synchronized
+        val current = registered[backendId] ?: return@synchronized
+        val revision = (builtinRevisions[backendId] ?: 0L) + 1L
+        builtinRevisions[backendId] = revision
+        registered[backendId] = object : ExecutionBackend by current {
+            override fun environmentCacheKey(): String = "${current.instanceId}:revision:$revision"
         }
         publishLocked()
     }
@@ -266,11 +275,20 @@ class ExecutionBackendRegistry @Inject constructor(
 
     private fun publishLocked() {
         _backends.value = registered.values.toList()
-        val currentId = _activeBackendId.value
-        val active = registered[currentId] ?: localProotBackend.also {
-            _activeBackendId.value = it.id
+        setActiveLocked(registered[_activeBackendId.value] ?: localProotBackend)
+    }
+
+    private fun setActiveLocked(target: ExecutionBackend) {
+        if (_activeBackend.value.instanceId != target.instanceId || _activeBackend.value.id != target.id) {
+            browserWorkspaceState.changeBackend { publishActiveLocked(target) }
+        } else {
+            publishActiveLocked(target)
         }
-        _activeBackend.value = active
+    }
+
+    private fun publishActiveLocked(target: ExecutionBackend) {
+        _activeBackendId.value = target.id
+        _activeBackend.value = target
     }
 
     companion object {

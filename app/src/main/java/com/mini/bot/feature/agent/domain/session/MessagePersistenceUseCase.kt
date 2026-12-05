@@ -100,6 +100,8 @@ class MessagePersistenceUseCase @Inject constructor(
         inputTokens: Int = 0,
         outputTokens: Int = 0,
         cachedInputTokens: Int = 0,
+        ttfbMillis: Int? = null,
+        generationWindowMillis: Int? = null,
         isCompacted: Boolean = false,
         isContextExcluded: Boolean = false
     ) {
@@ -122,6 +124,8 @@ class MessagePersistenceUseCase @Inject constructor(
                 inputTokens = inputTokens,
                 outputTokens = outputTokens,
                 cachedInputTokens = cachedInputTokens,
+                ttfbMillis = ttfbMillis,
+                generationWindowMillis = generationWindowMillis,
                 isCompacted = isCompacted,
                 isContextExcluded = isContextExcluded
             )
@@ -142,6 +146,13 @@ class MessagePersistenceUseCase @Inject constructor(
 
     suspend fun updateContent(messageId: String, newContent: String) {
         agentMessageDao.updateMessageContent(messageId, sanitizeContent(newContent))
+    }
+
+    /** 清掉指定消息的 thinking 快照（签名校验失败后的降级恢复），并让历史缓存失效。 */
+    suspend fun clearThinkingSnapshots(sessionId: String, ids: List<String>) {
+        if (ids.isEmpty()) return
+        agentMessageDao.clearThinkingSnapshots(ids)
+        invalidateHistory(sessionId)
     }
 
     companion object {

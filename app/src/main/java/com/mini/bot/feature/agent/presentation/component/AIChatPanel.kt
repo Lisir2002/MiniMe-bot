@@ -89,6 +89,7 @@ import com.mini.bot.feature.agent.domain.tool.question.UserQuestionAnswer
 import com.mini.bot.feature.agent.presentation.AgentUIMessage
 import com.mini.bot.feature.agent.presentation.AgentUIState
 import com.mini.bot.feature.agent.presentation.AIAgentViewModel
+import com.mini.bot.feature.agent.presentation.run.RewindContextUsage
 import com.mini.bot.feature.agent.presentation.MessageRole
 import com.mini.bot.feature.cloud.data.CloudContainer
 import com.mini.bot.feature.agent.presentation.QueuedRequest
@@ -120,7 +121,7 @@ import kotlinx.coroutines.launch
  * 缓存 content 子组合——流式期间 targetState 一直不变，文本增长时不会重新调用 content，
  * 导致 [StreamingBubble] 收不到后续文本、停在首句。故改用枚举 + 直接 [when] 分发。
  */
-private enum class TailKind { THINKING, COMPACTING, RETRYING, KEY_SWITCHED, NONE }
+private enum class TailKind { THINKING, QUEUED, COMPACTING, RETRYING, KEY_SWITCHED, NONE }
 
 internal fun shouldShowToolPreparation(
     preparingTool: String?,
@@ -762,10 +763,13 @@ fun AIChatPanel(
     val sessionOutputTokens = currentSession?.totalOutputTokens ?: 0
     val sessionLastInputTokens = currentSession?.lastInputTokens ?: 0
     val contextUsages by viewModel.contextUsages.collectAsStateWithLifecycle()
+    val rewindContextUsages by viewModel.rewindContextUsages.collectAsStateWithLifecycle()
+    val rewindContextUsage = rewindContextUsages[currentSessionId]
     val messagesReady = messagesState.loaded && messagesState.sessionId == currentSessionId
     val runningTool by viewModel.runningTool.collectAsStateWithLifecycle()
     val isCompacting by viewModel.isCompacting.collectAsStateWithLifecycle()
     val retryState by viewModel.retryState.collectAsStateWithLifecycle()
+    val requestQueueState by viewModel.requestQueueState.collectAsStateWithLifecycle()
     val keySwitchState by viewModel.keySwitchState.collectAsStateWithLifecycle()
     val streamingAssistant by viewModel.streamingAssistant.collectAsStateWithLifecycle()
     val pluginThinkingLabel by viewModel.pluginThinkingLabel.collectAsStateWithLifecycle()
@@ -783,6 +787,7 @@ fun AIChatPanel(
     val pendingQuestion by viewModel.pendingUserQuestion.collectAsStateWithLifecycle()
     val currentTodoItems by viewModel.currentSessionTodoItems.collectAsStateWithLifecycle()
     val queuedRequests by viewModel.queuedRequests.collectAsStateWithLifecycle()
+    val isCancelling by viewModel.isCancelling.collectAsStateWithLifecycle()
     val targetRewindMessageId by viewModel.targetRewindMessageId.collectAsStateWithLifecycle()
     val rewindConflicts by viewModel.rewindConflicts.collectAsStateWithLifecycle()
     val providers = (settingsViewModel?.providers?.collectAsStateWithLifecycle()?.value ?: emptyList()).filter { it.isEnabled }
@@ -885,6 +890,11 @@ fun AIChatPanel(
 
     val cloudRunning by viewModel.cloudChatRunning.collectAsStateWithLifecycle()
     val isBusy = agentState is AgentUIState.Loading || agentState is AgentUIState.Streaming || cloudRunning
+    val rewindUsage = (rewindContextUsage as? RewindContextUsage.Ready)?.takeIf {
+        it.workspaceRef == currentSession?.workspaceRef && it.workspacePath == currentSession?.workspacePath &&
+            activeProvider != null && it.estimate.providerId == activeProvider.id && it.estimate.model == activeProvider.effectiveModel
+    }?.estimate?.usage
+    val contextUsage = rewindUsage ?: contextUsages[currentSessionId]?.takeIf { sessionLastInputTokens > 0 || isBusy }
     // 拆块 + 工具分组：超长助手消息展开成多条有界 item（单条滚动轴、外观连续），
     // 连续的工具调用折成一个「N 次工具调用」分组；chatItems 的顺序即 LazyColumn item 顺序。
     // 提到这里（而不是 LazyColumn 分支内）是因为 isFarFromBottom 的「布局是否对应当前消息」判定
@@ -928,6 +938,32 @@ fun AIChatPanel(
     val readyAsyncItems = asyncItems?.takeIf { useAsyncItems && it.sessionId == currentSessionId }
     val chatItems = readyAsyncItems?.items ?: remember(chatItemsKey) { buildItems() }
     val renderedMessages = readyAsyncItems?.messages ?: messages
+    // 右侧消息导航条：用库里的全量用户消息（不是当前分页），刚打开会话就能覆盖全部轮次。
+    val navigationAnchors by viewModel.navigationAnchors.collectAsStateWithLifecycle()
+    val navigationMarkers = remember(navigationAnchors) {
+        navigationAnchors.map { anchor ->
+            ChatNavigationMarker(
+                messageId = anchor.id,
+                timestamp = anchor.timestamp,
+                preview = navigationMarkerPreview(anchor.content),
+            )
+        }
+    }
+    // 当前读到的那一轮 = 首个可见项之前最近的一条用户消息；只用于高亮与轮盘初始选中项。
+    val navigationCurrentIndex by remember(chatItems, listState, navigationMarkers) {
+        derivedStateOf {
+            val lastVisibleIndex = listState.firstVisibleItemIndex.coerceAtMost(chatItems.lastIndex)
+            var currentId: String? = null
+            for (index in lastVisibleIndex downTo 0) {
+                val item = chatItems[index]
+                if (item.contentType == MessageRole.USER.name) {
+                    currentId = item.message.id
+                    break
+                }
+            }
+            navigationMarkers.indexOfFirst { it.messageId == currentId }.takeIf { it >= 0 } ?: 0
+        }
+    }
     // 每轮任务的总耗时（用户发送 → 本轮 AI 收工）与 token 合计，都只挂在轮末助手气泡下方
     val taskDurations = remember(messages, isBusy) {
         computeTaskDurations(messages, lastTurnFinished = !isBusy)
@@ -1715,7 +1751,13 @@ fun AIChatPanel(
                             },
                         contentPadding = PaddingValues(
                             start = Spacing.lg,
-                            end = Spacing.lg,
+                            // 右侧留白避开导航条：导航条常驻右缘，用同一宽度预留，气泡与按钮行不被横条压住。
+                            // 轮数不够不显示导航条时不预留，免得白缩一截。
+                            end = if (navigationMarkers.size >= CHAT_NAVIGATOR_MIN_MARKERS) {
+                                CHAT_NAVIGATOR_WIDTH
+                            } else {
+                                Spacing.lg
+                            },
                             top = Spacing.md,
                             bottom = with(LocalDensity.current) { inputBarReservePx.toDp() }
                         )
@@ -1772,20 +1814,31 @@ fun AIChatPanel(
                         val showThinking = !showReasoning && !showStreaming && !isCompacting &&
                             (isBusy || pluginThinkingLabel != null) &&
                             pendingPermission == null && pendingQuestion == null
+                        val showQueued = requestQueueState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
                         val showRetrying = retryState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
                         val showKeySwitched = keySwitchState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
                         val tailKind = when {
                             isCompacting -> TailKind.COMPACTING
+                            showQueued -> TailKind.QUEUED
                             showKeySwitched -> TailKind.KEY_SWITCHED
                             showRetrying -> TailKind.RETRYING
                             showThinking -> TailKind.THINKING
                             else -> TailKind.NONE
                         }
                         // 状态提示单独承载，不与交接前后的思考共用列表锚点。
-                        item(key = "__active__", contentType = "tail") {
+                        // key 必须带 tailKind：固定 key + 固定 contentType 时，Compose 会把这一个
+                        // item 当成「没变」而复用旧的测量结果。上下文超限触发自动压缩恢复时，
+                        // 流式思考项的 messageId 会被换新（StreamingAssistantStore 单槽位覆盖），
+                        // 旧思考项消失、新项在它位置插入，此时沿用旧测量会把这条状态提示永久卡在
+                        // 列表底部，后续工具调用与思考都跑到它上方，直到页面重建才恢复。
+                        // 把 tailKind 编进 key/contentType，状态一变就重建该节点，避免错误复用。
+                        item(key = "__active__:$tailKind", contentType = "tail:$tailKind") {
                             Column {
                                 when (tailKind) {
                                     TailKind.THINKING -> ThinkingBubble(label = thinkingLabel)
+                                    TailKind.QUEUED -> ThinkingBubble(
+                                        label = stringResource(R.string.chat_status_request_queued, requestQueueState?.requestsAhead ?: 1)
+                                    )
                                     TailKind.COMPACTING -> CompactionProgressBubble()
                                     TailKind.RETRYING -> {
                                         val rs = retryState
@@ -1805,6 +1858,16 @@ fun AIChatPanel(
                         }
                     }
                 }
+                ChatMessageNavigator(
+                    markers = navigationMarkers,
+                    currentIndex = navigationCurrentIndex,
+                    onSeek = { marker ->
+                        // 跳走即退出贴底跟随，否则运行中的校准循环会把视口拉回底部。
+                        followBottom = false
+                        viewModel.openNavigationAnchor(marker.messageId, marker.timestamp)
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
             } // 内容层结束
 
@@ -1976,6 +2039,7 @@ fun AIChatPanel(
                 onFileMentionDismiss = viewModel::dismissFileMention,
                 matchFileMentions = viewModel::matchFileMentions,
                 queuedRequests = queuedRequests,
+                isStoppingPreviousRun = isCancelling,
                 onRemoveQueued = { viewModel.removeQueuedRequest(it) },
                 onMoveQueued = { from, to -> viewModel.moveQueuedRequest(from, to) },
                 onEditQueued = { queuedEditing = it },
@@ -1998,14 +2062,14 @@ fun AIChatPanel(
                         settingsViewModel?.refreshProviderDashboard(it, context = context, force = true)
                     }
                 },
-                tokenEstimated = contextUsages[currentSessionId]?.estimated ?: (sessionLastInputTokens <= 0 && currentSessionId != null),
+                tokenEstimatePending = rewindContextUsage is RewindContextUsage.Calculating,
+                tokenEstimated = contextUsage?.estimated ?: false,
                 tokenProgress = run {
-                    val contextLimit = activeModelMetadata?.let {
+                    val contextLimit = contextUsage?.inputBudget?.takeIf { it > 0 } ?: activeModelMetadata?.let {
                         com.mini.bot.feature.settings.domain.model.ModelContextPolicy.effectiveInputBudget(it)
                     } ?: 0
-                    val usage = contextUsages[currentSessionId]?.takeIf { sessionLastInputTokens > 0 || isBusy }
                     if (contextLimit > 0) {
-                        (usage?.inputTokens ?: sessionLastInputTokens).toFloat() / contextLimit
+                        (contextUsage?.inputTokens ?: sessionLastInputTokens).toFloat() / contextLimit
                     } else 0f
                 },
                 isScrolling = listState.isScrollInProgress,

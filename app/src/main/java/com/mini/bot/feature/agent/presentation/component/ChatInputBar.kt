@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -184,12 +185,14 @@ internal fun ChatInputBar(
     onFileMentionDismiss: () -> Unit = {},
     matchFileMentions: (String) -> List<String> = { emptyList() },
     queuedRequests: List<QueuedRequest> = emptyList(),
+    isStoppingPreviousRun: Boolean = false,
     onRemoveQueued: (String) -> Unit = {},
     onMoveQueued: (Int, Int) -> Unit = { _, _ -> },
     onEditQueued: (QueuedRequest) -> Unit = {},
     onInterjectQueued: (String) -> Unit = {},
     tokenProgress: Float = 0f,
     tokenEstimated: Boolean = false,
+    tokenEstimatePending: Boolean = false,
     dashboardState: ProviderDashboardState = ProviderDashboardState.Idle,
     onRefreshDashboard: () -> Unit = {},
     onRefreshDashboardByButton: () -> Unit = {},
@@ -442,6 +445,7 @@ internal fun ChatInputBar(
                     queuedRequests = queuedRequests,
                     sessionId = sessionId,
                     forceCollapse = forceCollapseDashboard,
+                    isStopping = isStoppingPreviousRun,
                     onRemoveQueued = onRemoveQueued,
                     onMoveQueued = onMoveQueued,
                     onEditQueued = onEditQueued,
@@ -648,7 +652,7 @@ internal fun ChatInputBar(
                         contentDescription = stringResource(R.string.chat_add_attachment),
                         onClick = { showAttachmentSheet = true }
                     )
-                    SendButton(canSend = canSend, hasContent = hasContent, isBusy = isBusy, tokenProgress = tokenProgress, tokenEstimated = tokenEstimated, onSend = onSend, onStop = onStop)
+                    SendButton(canSend = canSend, hasContent = hasContent, isBusy = isBusy, tokenProgress = tokenProgress, tokenEstimated = tokenEstimated, tokenEstimatePending = tokenEstimatePending, onSend = onSend, onStop = onStop)
                 }
             }
         }
@@ -808,6 +812,7 @@ internal fun SendButton(
     isBusy: Boolean,
     tokenProgress: Float,
     tokenEstimated: Boolean,
+    tokenEstimatePending: Boolean,
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
@@ -834,7 +839,14 @@ internal fun SendButton(
             .size(44.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (clampedProgress > 0f) {
+        if (tokenEstimatePending) {
+            val pendingLabel = stringResource(R.string.chat_context_usage_calculating)
+            CircularProgressIndicator(
+                modifier = Modifier.size(44.dp).semantics { contentDescription = pendingLabel },
+                color = arcColor,
+                strokeWidth = 3.dp
+            )
+        } else if (clampedProgress > 0f) {
             val usageLabel = stringResource(
                 if (tokenEstimated) R.string.chat_context_usage_estimated else R.string.chat_context_usage,
                 (clampedProgress * 100).toInt()

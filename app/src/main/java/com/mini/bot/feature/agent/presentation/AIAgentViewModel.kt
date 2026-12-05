@@ -23,6 +23,7 @@ import com.mini.bot.feature.agent.domain.checkpoint.CheckpointManager
 import com.mini.bot.feature.agent.data.local.dao.CheckpointDao
 import com.mini.bot.feature.agent.data.local.dao.ChatSessionDao
 import com.mini.bot.feature.agent.data.local.dao.TodoItemDao
+import com.mini.bot.feature.agent.data.local.dao.UserMessageAnchor
 import com.mini.bot.feature.agent.domain.model.TodoItem
 import com.mini.bot.feature.agent.data.local.entity.AgentMessageEntity
 import com.mini.bot.feature.agent.data.local.entity.ChatSessionEntity
@@ -228,6 +229,16 @@ class AIAgentViewModel @Inject constructor(
         cloudChat.state,
     ) { local, cloud -> cloud.session?.id ?: local }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val _isLoadingSessions = MutableStateFlow(false)
+    val isLoadingSessions: StateFlow<Boolean> = _isLoadingSessions.asStateFlow()
+    private var restoreSavedSessionOnInitialWorkspace = false
+    private var restoreSavedSessionConfigured = false
+
+    fun configureSavedSessionRestore(restoreSavedSession: Boolean) {
+        if (restoreSavedSessionConfigured) return
+        restoreSavedSessionConfigured = true
+        restoreSavedSessionOnInitialWorkspace = restoreSavedSession
+    }
 
     private fun updateSelectedSessionId(sessionId: String?) {
         agentRunManager.setSelectedLocalSession(streamingAssistantOwner, sessionId)
@@ -488,8 +499,10 @@ class AIAgentViewModel @Inject constructor(
     }
 
     private val _currentWorkspace = MutableStateFlow<String>("")
+
     fun setWorkspace(path: String) {
         if (path.isBlank() || _currentWorkspace.value == path) return
+        _isLoadingSessions.value = true
         _currentWorkspace.value = path
         // 展开状态、目录缓存与整树重读由 browseScopeFlow 的收集方按新工作区统一重置（见 init）。
         // 搜索限定当前工作区，切区后旧结果无意义，一并清空。
@@ -501,6 +514,9 @@ class AIAgentViewModel @Inject constructor(
             if (path.isBlank()) flowOf(emptyList())
             else chatSessionDao.getRootSessionsByWorkspace(path)
                 .map { list -> list.map { it.toDomain() } }
+                .onEach {
+                    if (_currentWorkspace.value == path) _isLoadingSessions.value = false
+                }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
@@ -595,6 +611,24 @@ class AIAgentViewModel @Inject constructor(
 
     fun consumePendingScroll() {
         _pendingScrollMessage.value = null
+    }
+
+    /**
+     * 从右侧导航条跳到某条用户消息：先把分页上限抬到足以包含它，再登记待定位消息。
+     * 与搜索跳转同一条路径，因此目标消息在尚未加载的历史里也能一次到位。
+     */
+    fun openNavigationAnchor(messageId: String, timestamp: Long) {
+        val sid = _currentSessionId.value ?: return
+        viewModelScope.launch {
+            val needed = withContext(Dispatchers.IO) {
+                agentMessageDao.countMessagesFromTimestamp(sid, timestamp)
+            } + messageLimitMargin
+            val current = _messageLimit.value[sid] ?: defaultLimit
+            if (needed > current) {
+                _messageLimit.value = _messageLimit.value + (sid to needed)
+            }
+            _pendingScrollMessage.value = sid to messageId
+        }
     }
 
     /** 转义 LIKE 通配符，配合 SQL 里的 ESCAPE '!'（转义字符本身需最先处理）。 */
@@ -703,6 +737,7 @@ class AIAgentViewModel @Inject constructor(
         val workspace: String,
         val profileId: String,
         val backendId: String,
+        val environmentCacheKey: String,
         val isRemote: Boolean,
         val fileWatch: Boolean
     )
@@ -732,6 +767,7 @@ class AIAgentViewModel @Inject constructor(
             workspace = workspace,
             profileId = effectiveProfileId,
             backendId = backend.id,
+            environmentCacheKey = backend.environmentCacheKey(),
             isRemote = backend.capabilities.isRemoteEnvironment,
             fileWatch = backend.capabilities.fileWatch
         ) to FileTreeRoot.Container(
@@ -1373,7 +1409,7 @@ class AIAgentViewModel @Inject constructor(
     ) { id, ext -> id to ext }
         .flatMapLatest { (id, ext) ->
             when {
-                ext != null -> flowOf(ExternalSessionUiMapper.toChatSession(ext))
+                ext != null -> flowOf(ExternalSessionUiMapper.toChatSession(ext, context.getString(R.string.storage_untitled_session)))
                 id == null -> flowOf(null)
                 else -> chatSessionDao.getByIdFlow(id).map { it?.toDomain() }
             }
@@ -1462,6 +1498,22 @@ class AIAgentViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, ChatMessagesState(null, emptyList(), loaded = false))
 
+    /**
+     * 当前会话的全部用户消息（轻量投影，按时间正序），供聊天区右侧导航条使用。
+     *
+     * 导航条要能跳到会话任意一轮，而 [messagesState] 只装当前分页内的消息，
+     * 靠它算会在刚打开会话时只看到最新几条、要手动上滑补载才补齐。
+     * 这里只取 id / timestamp / content，不把历史正文一并读进内存；外部会话源不走 Room，返回空。
+     */
+    val navigationAnchors: StateFlow<List<UserMessageAnchor>> = combine(
+        _currentSessionId,
+        _activeExternalSession
+    ) { id, ext -> if (ext != null) null else id }
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else agentMessageDao.getUserMessageAnchors(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
 
     val runningTool: StateFlow<List<RunningToolOutput>> = combine(_currentSessionId, agentRunManager.runningTools) { id, tools ->
         if (id == null) emptyList() else tools[id]?.values?.toList() ?: emptyList()
@@ -1472,6 +1524,7 @@ class AIAgentViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val contextUsages: StateFlow<Map<String, AgentEvent.ContextUsage>> = agentRunManager.contextUsages
+    val rewindContextUsages = agentRunManager.rewindContextUsages
 
     val llmCallEvents: SharedFlow<LlmCallEvent> = agentRunManager.llmCallEvents
 
@@ -1492,6 +1545,19 @@ class AIAgentViewModel @Inject constructor(
     val retryState: StateFlow<RetryState?> = combine(_currentSessionId, agentRunManager.retryStates) { id, states ->
         if (id == null) null else states[id]
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val requestQueueState: StateFlow<RequestQueueState?> = combine(
+        _currentSessionId, agentRunManager.requestQueueStates
+    ) { id, states ->
+        if (id == null) null else states[id]
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /** 当前会话是否处于「已点停止、上一轮仍在收尾」的真空期。 */
+    val isCancelling: StateFlow<Boolean> = combine(
+        _currentSessionId, agentRunManager.cancellingSessions
+    ) { id, sessions ->
+        id != null && id in sessions
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     val keySwitchState: StateFlow<KeySwitchState?> = combine(_currentSessionId, agentRunManager.keySwitchStates) { id, states ->
         if (id == null) null else states[id]
@@ -1647,19 +1713,31 @@ class AIAgentViewModel @Inject constructor(
                 val savedId = saved.first?.takeIf { saved.second == path }?.takeIf {
                     sessionUseCase.getSessionById(it) != null
                 }
-                val runningSaved = savedId?.takeIf { agentRunManager.isSessionRunning(it) }
-                // 立即确定并设置当前会话，确保首帧 UI 秒开、侧边栏立即出现新会话，彻底消除转圈卡顿。
-                // 若存在从会话管理页切过来的目标会话且已落在该工作区，优先直接选中它；
-                // 「打开最近会话」有历史就直接进最近那个（按 updatedAt，不受置顶影响）；
-                // 「新开会话」复用还没发过消息的空会话（避免每次启动都堆一个空会话），其余情况新建。
-                val targetId = when {
-                    pending != null && sessionUseCase.getSessionById(pending.second)?.workspacePath == path -> pending.second
-                    runningSaved != null -> runningSaved
-                    recent == null -> createAndUpsertSession(path)
-                    generalSettingsRepository.startupSessionMode() == StartupSessionMode.RECENT_SESSION -> savedId ?: recent.id
-                    sessionUseCase.isSessionEmpty(recent.id) -> recent.id
-                    else -> createAndUpsertSession(path)
+                val pendingSessionId = pending?.second?.takeIf {
+                    sessionUseCase.getSessionById(it)?.workspacePath == path
                 }
+                val restoreSavedSession = restoreSavedSessionOnInitialWorkspace
+                restoreSavedSessionOnInitialWorkspace = false
+                val savedSessionRunning = savedId?.let(agentRunManager::isSessionRunning) == true
+                val startupSessionMode = if (
+                    pendingSessionId == null && !(restoreSavedSession && savedId != null) && !savedSessionRunning
+                ) {
+                    generalSettingsRepository.startupSessionMode()
+                } else {
+                    null
+                }
+                val emptyRecentSessionId = recent?.id?.takeIf {
+                    startupSessionMode == StartupSessionMode.NEW_SESSION && sessionUseCase.isSessionEmpty(it)
+                }
+                val targetId = resolveStartupSessionId(
+                    pendingSessionId = pendingSessionId,
+                    savedSessionId = savedId,
+                    restoreSavedSession = restoreSavedSession,
+                    savedSessionRunning = savedSessionRunning,
+                    recentSessionId = recent?.id,
+                    emptyRecentSessionId = emptyRecentSessionId,
+                    startupSessionMode = startupSessionMode
+                ) ?: createAndUpsertSession(path)
                 updateSelectedSessionId(targetId)
 
                 // 异步回收多余的空会话（保留当前 targetId），在后台执行，不卡主线程与首帧渲染。
@@ -1954,6 +2032,7 @@ class AIAgentViewModel @Inject constructor(
             return
         }
         val sid = _currentSessionId.value ?: return
+        agentRunManager.clearContextUsage(sid)
         viewModelScope.launch {
             sessionUseCase.updateProviderModel(sid, providerId, model)
             agentRunManager.clearContextUsage(sid)
@@ -2433,6 +2512,8 @@ class AIAgentViewModel @Inject constructor(
             history = historySnapshot,
             providerId = session.providerId,
             model = session.model,
+            workspaceId = session.workspaceId,
+            backendId = session.backendId,
             onCommittedEvent = { event ->
                 if (_activeExternalSession.value?.id != session.id) return@launchExternalTurn
                 val appended = when (event) {
@@ -2445,7 +2526,9 @@ class AIAgentViewModel @Inject constructor(
                         attachments = event.attachments,
                         inputTokens = event.inputTokens,
                         outputTokens = event.outputTokens,
-                        cachedInputTokens = event.cachedInputTokens
+                        cachedInputTokens = event.cachedInputTokens,
+                        ttfbMillis = event.ttfbMillis,
+                        generationWindowMillis = event.generationWindowMillis
                     )
                     is AgentEvent.ToolCallFinished -> AgentUIMessage(
                         id = "tool_${event.id}",
@@ -2579,32 +2662,23 @@ class AIAgentViewModel @Inject constructor(
         val sessionId = _currentSessionId.value ?: return@launch
         dismissRewindMenu()
 
-        // 1. 停止当前正在运行的 Agent 任务及后续排队，清空运行态
-        agentRunManager.suspendSessionForRewind(sessionId)
-        checkpointManager.setActiveCheckpointId(sessionId, null)
+        agentRunManager.withSessionRewind(sessionId) {
+            val target = agentMessageDao.getMessageById(messageId) ?: return@withSessionRewind
+            if (target.sessionId != sessionId || target.isCompactionMarker || target.isContextSummary) return@withSessionRewind
+            checkpointManager.setActiveCheckpointId(sessionId, null)
 
-        val checkpoint = checkpointDao.getCheckpointBySessionAndMessage(sessionId, messageId)
-        val targetMsgEntity = agentMessageDao.getMessageById(messageId) ?: return@launch
-        if (targetMsgEntity.isCompactionMarker || targetMsgEntity.isContextSummary) return@launch
-        val attachments = targetMsgEntity.toUIMessage().attachments
-
-        when (option) {
-            RewindOption.RESTORE_CODE_AND_CONVERSATION -> {
+            if (option != RewindOption.RESTORE_CONVERSATION) {
+                val checkpoint = checkpointDao.getCheckpointBySessionAndMessage(sessionId, messageId)
                 if (checkpoint != null) {
                     val result = checkpointManager.restoreCodeToCheckpoint(sessionId, checkpoint.id)
                     _rewindConflicts.value = result.skipped
                 }
-                messagePersistenceUseCase.rewindConversation(sessionId, targetMsgEntity.timestamp)
-                withContext(Dispatchers.Main) { onFillPrompt(targetMsgEntity.content, attachments) }
             }
-            RewindOption.RESTORE_CONVERSATION -> {
-                messagePersistenceUseCase.rewindConversation(sessionId, targetMsgEntity.timestamp)
-                withContext(Dispatchers.Main) { onFillPrompt(targetMsgEntity.content, attachments) }
-            }
-            RewindOption.RESTORE_CODE -> {
-                if (checkpoint != null) {
-                    val result = checkpointManager.restoreCodeToCheckpoint(sessionId, checkpoint.id)
-                    _rewindConflicts.value = result.skipped
+            if (option != RewindOption.RESTORE_CODE) {
+                messagePersistenceUseCase.rewindConversation(sessionId, target.timestamp)
+                agentRunManager.estimateRewoundContext(sessionId)
+                if (_currentSessionId.value == sessionId && _activeExternalSession.value == null) {
+                    onFillPrompt(target.content, target.toUIMessage().attachments)
                 }
             }
         }
@@ -2758,4 +2832,22 @@ class AIAgentViewModel @Inject constructor(
         return result
     }
 
+}
+
+internal fun resolveStartupSessionId(
+    pendingSessionId: String?,
+    savedSessionId: String?,
+    restoreSavedSession: Boolean,
+    savedSessionRunning: Boolean,
+    recentSessionId: String?,
+    emptyRecentSessionId: String?,
+    startupSessionMode: StartupSessionMode?
+): String? = when {
+    pendingSessionId != null -> pendingSessionId
+    restoreSavedSession && savedSessionId != null -> savedSessionId
+    savedSessionRunning && savedSessionId != null -> savedSessionId
+    recentSessionId == null -> null
+    startupSessionMode == StartupSessionMode.RECENT_SESSION -> savedSessionId ?: recentSessionId
+    emptyRecentSessionId != null -> emptyRecentSessionId
+    else -> null
 }
