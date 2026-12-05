@@ -75,7 +75,9 @@ class CloudChatController(
             // 不靠客户端事件回放去猜。快照失败也不影响后面的历史回放。
             val snapshot = runCatching { api.snapshot(session.id) }.getOrNull()
             // 再补齐历史事件：重开页面时能直接看到之前的对话、工具过程与审批结果。
-            runCatching { api.events(session.id, 0) }
+            // 服务端单页最多 500 条，长会话必须翻页取完；否则只回放前 500 条，随后快照把
+            // lastSeq 推到最新，中间的 500~lastSeq 再也不会被补上，表现就是对话只剩一半。
+            runCatching { loadAllEvents(session.id) }
                 .onSuccess { history ->
                     history.forEach { applyEvent(it) }
                     _state.value = _state.value.copy(loading = false)
@@ -86,7 +88,15 @@ class CloudChatController(
             if (snapshot != null) applySnapshot(snapshot)
             while (true) {
                 try {
-                    api.stream(session.id, lastSeq).collect { event -> applyEvent(event) }
+                    api.stream(session.id, lastSeq).collect { event ->
+                        // 掉线太久时服务端只补最近 1000 条，seq 会跳号。发现缺口先补历史，
+                        // 否则中间那段对话会永久缺失，看起来像数据被截断。
+                        if (event.seq > lastSeq + 1) {
+                            runCatching { loadAllEvents(session.id) }
+                                .onSuccess { all -> all.forEach { applyEvent(it) } }
+                        }
+                        applyEvent(event)
+                    }
                 } catch (error: Exception) {
                     _state.value = _state.value.copy(connected = false)
                 }
@@ -119,6 +129,22 @@ class CloudChatController(
                 running = false,
             )
         }
+    }
+
+    /** 逐页拉完整事件历史；某页不足一页即结束，seq 不前进时也退出避免死循环。 */
+    private suspend fun loadAllEvents(sessionId: String): List<CloudEvent> {
+        val all = ArrayList<CloudEvent>()
+        var after = 0L
+        while (true) {
+            val batch = api.events(sessionId, after)
+            if (batch.isEmpty()) break
+            all += batch
+            if (batch.size < EVENT_PAGE_SIZE) break
+            val next = batch.maxOf { it.seq }
+            if (next <= after) break
+            after = next
+        }
+        return all
     }
 
     fun close() {
@@ -301,6 +327,9 @@ class CloudChatController(
     private fun Throwable.describe(): String = message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
 
     private companion object {
+        /** 与服务端 `/sessions/{id}/events` 的默认单页上限保持一致。 */
+        const val EVENT_PAGE_SIZE = 500
+
         const val RECONNECT_DELAY_MS = 3_000L
 
         /** 服务端工具名是 `shell.exec`，本地工具卡按 `bash` 识别终端图标与行内提示。 */
