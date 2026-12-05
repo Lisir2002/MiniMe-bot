@@ -325,6 +325,10 @@ def main() -> None:
         if key not in seen and key not in ("/en",):
             page_order.append({"t": "", "p": route_map[key], "route": key})
 
+    # 个别页面以仓库 Markdown 为准：线上抓取快照会落后一次发布，改了文档却还在包里
+    # 看到旧文案时，把这些路由放进来即可，其余页面继续用抓取快照保持原样式。
+    repo_preferred = {"/guide/general", "/cloud"}
+
     # Content + title resolution.
     pages: list[dict] = []
     used_repo = []
@@ -334,7 +338,7 @@ def main() -> None:
         route = key if key != "/" else "/"
         content = None
         title = item.get("t") or ""
-        if key in live:
+        if key in live and key not in repo_preferred:
             extracted = extract_live(live[key])
             if extracted:
                 live_title, content = extracted

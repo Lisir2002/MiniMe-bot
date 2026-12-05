@@ -72,6 +72,16 @@
 <li><code>/var/lib/minibot</code>：<code>master.key</code>（加密模型凭据的主密钥）、<code>bootstrap.token</code>（一次性配对码）、<code>postgres/</code>（数据库文件）、<code>workspaces/</code>（各容器的宿主工作区）。</li>
 </ul>
 <p><code>master.key</code> 一旦丢失，已保存的模型 API Key 无法解密，只能重新填。备份服务端时至少带上 <code>/var/lib/minibot/master.key</code> 与 <code>/etc/minibot/control.env</code>。</p>
+<h2 id="云端会话怎么跑">云端会话怎么跑</h2>
+<p>云端会话和手机上的本地会话用的是同一套对话界面，但真正干活的是服务器上的控制面与容器：</p>
+<ul>
+<li><strong>五种工具</strong>：可以读文件、列目录、按内容搜索、写文件，也能执行容器里的命令。读类工具自动放行；写文件和命令会先停下来等你审批，审批条里会写明工具名与风险等级。</li>
+<li><strong>只读并行</strong>：同一轮里连续的读取操作会并发执行，模型一次要看多个文件时不用排队；写文件和命令仍按顺序单跑，避免互相踩踏。</li>
+<li><strong>不限步数</strong>：轮次默认不设模型步数上限，长任务不会跑到一半被截断。运维仍可用 <code>MINIBOT_MAX_MODEL_STEPS</code> 设一个兜底值，设为 0 或留空表示不限制。</li>
+<li><strong>重启续跑</strong>：控制面重启时，还没跑完的轮次会自动重新排队，最多续跑两次；事件流里会出现「已恢复」，超过次数才落为「已中断」并说明原因。</li>
+<li><strong>标题同源</strong>：新会话发出第一条消息就按本地同一套规则生成标题，轮次结束后再精修一次，侧边栏和聊天页顶部保持一致。</li>
+</ul>
+<p>侧边栏里的云端会话会像本地会话一样显示「运行中」和「待确认」：有轮次在跑时行尾转圈，等你审批时亮起提示，点进去就能处理。</p>
 <h2 id="本章内容">本章内容</h2>
 <ul>
 <li><a href="cloud/deploy.html">部署控制面</a>：一条命令装好服务，改配置、升级与卸载。</li>

@@ -3,8 +3,8 @@
   "crawled_ok": 54,
   "crawled_failed": 40,
   "pages_bundled": 73,
-  "from_live_site": 51,
-  "from_repo_markdown": 22,
+  "from_live_site": 50,
+  "from_repo_markdown": 23,
   "repo_only_pages": [
     "/advanced/plugin",
     "/advanced/plugin/hooks",
@@ -26,6 +26,7 @@
     "/cloud/models",
     "/cloud/pairing",
     "/cloud/troubleshooting",
+    "/guide/general",
     "/guide/plugins",
     "/guide/session-management"
   ]
