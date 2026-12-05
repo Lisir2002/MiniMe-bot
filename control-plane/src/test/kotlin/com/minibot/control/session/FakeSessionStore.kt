@@ -140,6 +140,21 @@ class FakeSessionStore : SessionStore {
         return updated
     }
 
+    override fun cancelActiveTurn(sessionId: String, turnId: String): TurnRecord? {
+        val turn = turns[turnId] ?: return null
+        if (turn.sessionId != sessionId) return null
+        if (turn.status in setOf(
+                TurnStatus.QUEUED, TurnStatus.WAITING_RUNTIME,
+                TurnStatus.RUNNING, TurnStatus.WAITING_APPROVAL,
+            )
+        ) {
+            val cancelled = turn.copy(status = TurnStatus.CANCELLED)
+            turns[turnId] = cancelled
+            return cancelled
+        }
+        return null
+    }
+
     override fun cancelQueuedTurn(sessionId: String, turnId: String): TurnRecord? {
         val turn = turns[turnId] ?: return null
         if (turn.sessionId != sessionId || turn.status !in setOf(TurnStatus.QUEUED, TurnStatus.WAITING_RUNTIME)) {

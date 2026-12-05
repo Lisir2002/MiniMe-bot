@@ -7,10 +7,13 @@ import com.minibot.control.tool.ApprovalStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.json.buildJsonObject
@@ -23,18 +26,24 @@ interface TurnEnqueuer {
     fun enqueue(turn: TurnRecord)
 }
 
+/** 停止运行中的轮次；返回是否真的找到一个在跑的 job。 */
+interface TurnCanceller {
+    fun cancelRunning(turnId: String): Boolean
+}
+
 class TurnScheduler(
     private val store: SessionStore,
     private val events: EventStore,
     private val containers: ContainerService,
     private val executor: TurnExecutor,
     maxConcurrentTurns: Int = 4,
-) : AutoCloseable, TurnEnqueuer {
+) : AutoCloseable, TurnEnqueuer, TurnCanceller {
     private val logger = LoggerFactory.getLogger(TurnScheduler::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val workers = ConcurrentHashMap<String, Channel<String>>()
     private val semaphore = Semaphore(maxConcurrentTurns)
     private val started = AtomicBoolean(false)
+    private val runningJobs = ConcurrentHashMap<String, Job>()
     var approvalStatus: ((String) -> ApprovalStatus?)? = null
 
     fun start() {
@@ -61,6 +70,12 @@ class TurnScheduler(
     override fun enqueue(turn: TurnRecord) {
         if (turn.status != TurnStatus.QUEUED) return
         workerFor(turn.sessionId).trySend(turn.id)
+    }
+
+    override fun cancelRunning(turnId: String): Boolean {
+        val job = runningJobs[turnId] ?: return false
+        job.cancel(CancellationException("cancelled_by_user"))
+        return true
     }
 
     override fun close() {
@@ -91,6 +106,7 @@ class TurnScheduler(
             return
         }
 
+        currentCoroutineContext().ensureActive()
         store.updateTurnStatus(turn.id, TurnStatus.WAITING_RUNTIME)
         try {
             containers.ensureRunning(session.profileId)
@@ -102,7 +118,13 @@ class TurnScheduler(
                 type = "turn.started",
                 payloadJson = "{}",
             )
-            executor.execute(turn, session)
+            val self = currentCoroutineContext()[Job]
+            if (self != null) runningJobs[turn.id] = self
+            try {
+                executor.execute(turn, session)
+            } finally {
+                if (self != null) runningJobs.remove(turn.id, self)
+            }
             store.updateTurnStatus(turn.id, TurnStatus.COMPLETED)
             events.append(
                 sessionId = session.id,
@@ -124,14 +146,19 @@ class TurnScheduler(
             )
             resumeIfApprovalSettled(turn, suspended.approvalId)
         } catch (cancelled: CancellationException) {
-            store.updateTurnStatus(turn.id, TurnStatus.INTERRUPTED, "turn_cancelled", "Turn cancelled")
-            events.append(
-                sessionId = session.id,
-                turnId = turn.id,
-                messageId = null,
-                type = "turn.interrupted",
-                payloadJson = buildJsonObject { put("reason", "scheduler_cancelled") }.toString(),
-            )
+            // 用户点停止时 SessionService 已经把状态写成 CANCELLED 并补了事件，
+            // 这里只在状态还没落定时兜底，避免把 CANCELLED 覆盖成 INTERRUPTED。
+            val current = runCatching { store.findTurn(turn.id)?.status }.getOrNull()
+            if (current != TurnStatus.CANCELLED) {
+                store.updateTurnStatus(turn.id, TurnStatus.INTERRUPTED, "turn_cancelled", "Turn cancelled")
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "turn.interrupted",
+                    payloadJson = buildJsonObject { put("reason", "scheduler_cancelled") }.toString(),
+                )
+            }
             throw cancelled
         } catch (error: ContainerException) {
             fail(turn, error.error.code, error.error.message)

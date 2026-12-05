@@ -41,6 +41,7 @@ class SessionService(
     private val events: EventStore,
     private val models: ModelService? = null,
     private val approvals: ApprovalService? = null,
+    private val turnCanceller: TurnCanceller? = null,
 ) : SessionOperations {
     private val createLocks = ConcurrentHashMap<String, ReentrantLock>()
     override fun createSession(request: CreateSessionRequest): SessionRecord {
@@ -163,20 +164,30 @@ class SessionService(
             throw SessionException(SessionError("turn_not_found", "Turn not found", 404))
         }
         if (turn.status in TERMINAL_STATUSES) return turn
-        if (turn.status != TurnStatus.QUEUED && turn.status != TurnStatus.WAITING_RUNTIME) {
-            throw SessionException(
-                SessionError("turn_already_running", "A running turn cannot be cancelled yet", 409),
+        if (turn.status == TurnStatus.RUNNING) {
+            // 先让调度器取消协程，再把状态落成 CANCELLED：容器里的命令可能还要跑完当前一步，
+            // 但界面与后续步骤会立刻停住，和本地「点停止立刻回 Idle」的行为对齐。
+            turnCanceller?.cancelRunning(turnId)
+        }
+        if (turn.status == TurnStatus.WAITING_APPROVAL) {
+            approvals?.let { service ->
+                service.listPending()
+                    .filter { it.turnId == turnId }
+                    .forEach { approval -> runCatching { service.decide(turnId, approval.id, "deny") } }
+            }
+        }
+        val cancelled = store.cancelActiveTurn(sessionId, turnId)
+            ?: store.findTurn(turnId)
+            ?: throw SessionException(SessionError("turn_not_found", "Turn not found", 404))
+        if (cancelled.status == TurnStatus.CANCELLED) {
+            events.append(
+                sessionId = sessionId,
+                turnId = turnId,
+                messageId = null,
+                type = "turn.interrupted",
+                payloadJson = buildJsonObject { put("reason", "cancelled_by_user") }.toString(),
             )
         }
-        val cancelled = store.cancelQueuedTurn(sessionId, turnId)
-            ?: throw SessionException(SessionError("turn_not_found", "Turn not found", 404))
-        events.append(
-            sessionId = sessionId,
-            turnId = turnId,
-            messageId = null,
-            type = "turn.interrupted",
-            payloadJson = buildJsonObject { put("reason", "cancelled_by_user") }.toString(),
-        )
         return cancelled
     }
 

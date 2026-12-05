@@ -41,6 +41,9 @@ interface SessionStore {
 
     fun cancelQueuedTurn(sessionId: String, turnId: String): TurnRecord?
 
+    /** 取消排队中、运行中或待审批的轮次；终态轮次不受影响，返回 null。 */
+    fun cancelActiveTurn(sessionId: String, turnId: String): TurnRecord?
+
     fun createMessage(
         sessionId: String,
         turnId: String?,

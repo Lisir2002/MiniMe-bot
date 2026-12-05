@@ -336,6 +336,28 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         }
     }
 
+    override fun cancelActiveTurn(sessionId: String, turnId: String): TurnRecord? {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                UPDATE turns
+                SET status = 'CANCELLED', finished_at = now(),
+                    error_code = 'turn_cancelled', error_message = 'Turn cancelled by user'
+                WHERE id = ? AND session_id = ?
+                  AND status IN ('QUEUED', 'WAITING_RUNTIME', 'RUNNING', 'WAITING_APPROVAL')
+                RETURNING id, session_id, client_message_id, status, queue_order, created_seq,
+                          created_at, started_at, finished_at, error_code, error_message
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(turnId))
+                statement.setObject(2, UUID.fromString(sessionId))
+                statement.executeQuery().use { result ->
+                    return if (result.next()) result.toTurn() else null
+                }
+            }
+        }
+    }
+
     override fun createMessage(
         sessionId: String,
         turnId: String?,

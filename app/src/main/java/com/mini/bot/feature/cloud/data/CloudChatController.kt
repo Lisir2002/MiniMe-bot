@@ -182,6 +182,11 @@ class CloudChatController(
         if (event.type == "approval.requested") {
             runningTurnId = event.turnId ?: runningTurnId
         }
+        // 重进会话时事件是全量回放的：把还活着的 turn 记回来，否则「停止」按钮拿不到 turnId，
+        // 云端明明在跑也停不下来（本地那套停止语义在云端就断了）。
+        if (event.type in setOf("turn.created", "turn.started") && !event.turnId.isNullOrBlank()) {
+            runningTurnId = event.turnId
+        }
         _state.value = _state.value.copy(
             messages = items.toUiMessages(),
             running = running,

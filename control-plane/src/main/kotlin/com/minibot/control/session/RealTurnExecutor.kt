@@ -11,6 +11,8 @@ import com.minibot.control.tool.ToolCatalog
 import com.minibot.control.tool.ToolException
 import com.minibot.control.tool.ToolExecutor
 import com.minibot.control.tool.ToolResult
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -69,6 +71,8 @@ class RealTurnExecutor(
         }
 
         while (step < maxModelSteps) {
+            // 用户点停止后立刻退出，不再发起下一次模型调用或工具执行。
+            currentCoroutineContext().ensureActive()
             step++
             val messageId = UUID.randomUUID().toString()
             store.createMessage(

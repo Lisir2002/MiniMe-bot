@@ -127,6 +127,7 @@ fun main(args: Array<String>) {
         events = eventStore,
         models = modelService,
         approvals = approvalService,
+        turnCanceller = turnScheduler,
     )
     turnScheduler.approvalStatus = { approvalId -> approvalService.find(approvalId)?.status }
     logger.info(
