@@ -2490,4 +2490,9 @@
     <string name="cloud_session_unsupported">云端会话暂不支持这个入口，先用对话让云端执行</string>
     <string name="cloud_new_session_failed">新建云端会话失败：%1$s</string>
     <string name="cloud_provider_no_model">先给提供商选一个模型，再来开云端会话</string>
+    <string name="cloud_drawer_local">本地</string>
+    <string name="cloud_deploy_existing_title">服务器上已有容器</string>
+    <string name="cloud_deploy_existing_desc">检测到 %1$s，可以直接用它，不必再装一遍。</string>
+    <string name="cloud_deploy_existing_use">直接使用</string>
+    <string name="cloud_deploy_reinstall">重新部署一个</string>
 </resources>

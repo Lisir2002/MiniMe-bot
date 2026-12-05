@@ -2490,4 +2490,9 @@
     <string name="cloud_session_unsupported">Not available for cloud sessions yet. Ask in chat instead.</string>
     <string name="cloud_new_session_failed">Could not create the cloud session: %1$s</string>
     <string name="cloud_provider_no_model">Pick a model for the provider first, then create a cloud session.</string>
+    <string name="cloud_drawer_local">Local</string>
+    <string name="cloud_deploy_existing_title">Container already exists</string>
+    <string name="cloud_deploy_existing_desc">Found %1$s on the server. Reuse it instead of deploying again.</string>
+    <string name="cloud_deploy_existing_use">Use it</string>
+    <string name="cloud_deploy_reinstall">Deploy another one</string>
 </resources>

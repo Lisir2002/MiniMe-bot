@@ -106,6 +106,7 @@ import com.mini.bot.feature.settings.presentation.component.SettingsRow
 import com.mini.bot.feature.settings.presentation.component.settingsPageBackground
 import com.mini.bot.feature.agent.domain.model.ChatSession
 import com.mini.bot.feature.agent.presentation.ExternalSessionUiMapper
+import com.mini.bot.feature.cloud.data.CloudContainer
 import com.mini.bot.feature.cloud.data.CloudSessionSummary
 import com.mini.bot.feature.agent.presentation.AgentUIState
 import com.mini.bot.feature.plugin.domain.session.ExternalSessionGroup
@@ -182,6 +183,10 @@ fun ChatDrawerContent(
     sessions: List<ChatSession>,
     cloudSessions: List<CloudSessionSummary> = emptyList(),
     cloudSessionsLoading: Boolean = false,
+    cloudContainers: List<CloudContainer> = emptyList(),
+    selectedCloudProfileId: String? = null,
+    onSelectContainer: (String?, String) -> Unit = { _, _ -> },
+    onRefreshCloudContainers: () -> Unit = {},
     currentCloudSessionId: String? = null,
     onSelectCloudSession: (CloudSessionSummary) -> Unit = {},
     onRefreshCloudSessions: () -> Unit = {},
@@ -322,6 +327,10 @@ fun ChatDrawerContent(
                     sessions = sessions,
                     cloudSessions = cloudSessions,
                     cloudSessionsLoading = cloudSessionsLoading,
+                    cloudContainers = cloudContainers,
+                    selectedCloudProfileId = selectedCloudProfileId,
+                    onSelectContainer = onSelectContainer,
+                    onRefreshCloudContainers = onRefreshCloudContainers,
                     currentCloudSessionId = currentCloudSessionId,
                     onSelectCloudSession = onSelectCloudSession,
                     onRefreshCloudSessions = onRefreshCloudSessions,
@@ -673,6 +682,10 @@ private fun SessionListTab(
     sessions: List<ChatSession>,
     cloudSessions: List<CloudSessionSummary>,
     cloudSessionsLoading: Boolean,
+    cloudContainers: List<CloudContainer>,
+    selectedCloudProfileId: String?,
+    onSelectContainer: (String?, String) -> Unit,
+    onRefreshCloudContainers: () -> Unit,
     currentCloudSessionId: String?,
     onSelectCloudSession: (CloudSessionSummary) -> Unit,
     onRefreshCloudSessions: () -> Unit,
@@ -699,9 +712,13 @@ private fun SessionListTab(
             sessions = sessions,
             cloudSessions = cloudSessions,
             cloudSessionsLoading = cloudSessionsLoading,
+            cloudContainers = cloudContainers,
+            selectedCloudProfileId = selectedCloudProfileId,
+            onSelectContainer = onSelectContainer,
             currentCloudSessionId = currentCloudSessionId,
             onSelectCloudSession = onSelectCloudSession,
             onRefreshCloudSessions = onRefreshCloudSessions,
+            onRefreshCloudContainers = onRefreshCloudContainers,
             externalSessionGroups = externalSessionGroups,
             currentExternalSessionId = currentExternalSessionId,
             onSelectExternalSession = onSelectExternalSession,
@@ -730,9 +747,13 @@ private fun SessionListContent(
     sessions: List<ChatSession>,
     cloudSessions: List<CloudSessionSummary>,
     cloudSessionsLoading: Boolean,
+    cloudContainers: List<CloudContainer>,
+    selectedCloudProfileId: String?,
+    onSelectContainer: (String?, String) -> Unit,
     currentCloudSessionId: String?,
     onSelectCloudSession: (CloudSessionSummary) -> Unit,
     onRefreshCloudSessions: () -> Unit,
+    onRefreshCloudContainers: () -> Unit = {},
     externalSessionGroups: List<ExternalSessionGroup>,
     currentExternalSessionId: String?,
     onSelectExternalSession: (ExternalSessionSummary) -> Unit,
@@ -748,9 +769,12 @@ private fun SessionListContent(
     onSelect: (ChatSession) -> Unit,
     onLongClick: (ChatSession) -> Unit
 ) {
-    LaunchedEffect(Unit) { onRefreshCloudSessions() }
+    LaunchedEffect(Unit) {
+        onRefreshCloudSessions()
+        onRefreshCloudContainers()
+    }
 
-    if (sessions.isEmpty() && externalSessionGroups.isEmpty() && cloudSessions.isEmpty()) {
+    if (sessions.isEmpty() && externalSessionGroups.isEmpty() && cloudSessions.isEmpty() && cloudContainers.isEmpty()) {
         Box(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -799,6 +823,13 @@ private fun SessionListContent(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = if (selectionMode) 80.dp else 0.dp)
     ) {
+        item(key = "container-switcher", contentType = "container-switcher") {
+            ContainerSwitcher(
+                containers = cloudContainers,
+                selectedProfileId = selectedCloudProfileId,
+                onSelect = onSelectContainer
+            )
+        }
         if (cloudSessions.isNotEmpty() || cloudSessionsLoading) {
             val cloudGroupKey = "cloud"
             val cloudExpanded = cloudGroupKey !in collapsedGroupKeys
@@ -2045,3 +2076,51 @@ private fun sessionGroupLabel(groupKey: String, anchorSession: ChatSession): Str
 /** 云端会话的 ISO 时间转成本地排序用的毫秒；解析失败按 0 处理，不让异常影响列表。 */
 private fun parseCloudTimestamp(raw: String): Long =
     runCatching { Instant.parse(raw).toEpochMilli() }.getOrDefault(0L)
+
+/**
+ * 容器切换条：本地容器与每个云端容器各一枚，决定下面列表看哪一份会话。
+ * 云端容器来自最近一次刷新，未刷新时只显示本地一档。
+ */
+@Composable
+private fun ContainerSwitcher(
+    containers: List<CloudContainer>,
+    selectedProfileId: String?,
+    onSelect: (String?, String) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = Spacing.md, vertical = Spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        ContainerChip(
+            text = stringResource(R.string.cloud_drawer_local),
+            selected = selectedProfileId == null,
+            onClick = { onSelect(null, "") }
+        )
+        containers.forEach { container ->
+            val name = container.profile.name.ifBlank { container.profile.id }
+            ContainerChip(
+                text = name,
+                selected = selectedProfileId == container.profile.id,
+                onClick = { onSelect(container.profile.id, name) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ContainerChip(text: String, selected: Boolean, onClick: () -> Unit) {
+    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.md, vertical = Spacing.xs)
+    ) {
+        Text(text = text, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1)
+    }
+}

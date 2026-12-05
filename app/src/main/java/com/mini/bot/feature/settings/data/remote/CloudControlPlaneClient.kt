@@ -6,6 +6,7 @@ import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 @Serializable
@@ -182,6 +183,22 @@ class CloudControlPlaneClient(
             readTimeout = readTimeoutMs,
         )
         json.decodeFromString(CloudDeploymentOptions.serializer(), body)
+    }
+
+    /** 读服务器上已有的容器，部署前用它判断是否需要再装一遍。 */
+    suspend fun listContainers(
+        endpoint: CloudControlPlaneEndpoint,
+        deviceToken: String,
+    ): List<CloudContainerSummary> = withContext(Dispatchers.IO) {
+        val body = request(
+            endpoint = endpoint,
+            method = "GET",
+            path = "/api/v1/containers",
+            token = deviceToken,
+            body = null,
+            readTimeout = readTimeoutMs,
+        )
+        json.decodeFromString(ListSerializer(CloudContainerSummary.serializer()), body)
     }
 
     suspend fun deployContainer(

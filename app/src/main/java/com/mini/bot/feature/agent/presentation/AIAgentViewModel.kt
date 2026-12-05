@@ -113,6 +113,7 @@ import com.mini.bot.feature.agent.presentation.AgentAttachment
 import com.mini.bot.feature.agent.presentation.notification.AgentLiveNotificationManager
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager
 import com.mini.bot.feature.cloud.data.CloudChatController
+import com.mini.bot.feature.cloud.data.CloudContainer
 import com.mini.bot.feature.cloud.data.CloudChatState
 import com.mini.bot.feature.cloud.data.CloudPendingApproval
 import com.mini.bot.feature.cloud.data.CloudSessionApi
@@ -2080,8 +2081,19 @@ class AIAgentViewModel @Inject constructor(
 
     // region 云端会话
 
+    /** 侧边栏浏览的容器；[profileId] 为 null 表示本地容器。 */
+    data class CloudContainerTarget(val profileId: String, val name: String)
+
     private val _cloudSessions = MutableStateFlow<List<CloudSessionSummary>>(emptyList())
     val cloudSessions: StateFlow<List<CloudSessionSummary>> = _cloudSessions.asStateFlow()
+
+    private val _cloudContainers = MutableStateFlow<List<CloudContainer>>(emptyList())
+    val cloudContainers: StateFlow<List<CloudContainer>> = _cloudContainers.asStateFlow()
+
+    private val _containerTarget = MutableStateFlow<CloudContainerTarget?>(null)
+
+    /** 当前浏览的容器：null 为本地容器，非空为某个云端容器（按 profileId 区分）。 */
+    val containerTarget: StateFlow<CloudContainerTarget?> = _containerTarget.asStateFlow()
 
     private val _cloudSessionsLoading = MutableStateFlow(false)
     val cloudSessionsLoading: StateFlow<Boolean> = _cloudSessionsLoading.asStateFlow()
@@ -2113,7 +2125,10 @@ class AIAgentViewModel @Inject constructor(
         if (!cloudApi().isConfigured) return
         viewModelScope.launch {
             runCatching { cloudApi().listContainers() }
-                .onSuccess(onResult)
+                .onSuccess { containers ->
+                    _cloudContainers.value = containers
+                    onResult(containers)
+                }
                 .onFailure { FileLogger.w(TAG, "读取云端容器失败", it) }
         }
     }
@@ -2138,8 +2153,24 @@ class AIAgentViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 切换侧边栏要浏览的容器。切走时先退出当前云会话，避免会话 id 与容器归属不一致；
+     * 切到云端容器会顺手刷新该容器的会话列表。
+     */
+    fun selectContainer(profileId: String?, name: String) {
+        leaveExternalSessionForLocalSwitch()
+        closeCloudSession()
+        _containerTarget.value = profileId?.let { CloudContainerTarget(it, name) }
+        if (profileId != null) refreshCloudSessions()
+    }
+
     fun openCloudSession(session: CloudSessionSummary) {
         leaveExternalSessionForLocalSwitch()
+        _containerTarget.value = CloudContainerTarget(
+            profileId = session.profileId,
+            name = _cloudContainers.value.firstOrNull { it.profile.id == session.profileId }?.profile?.name
+                ?.ifBlank { null } ?: session.profileId,
+        )
         cloudChat.open(session)
     }
 

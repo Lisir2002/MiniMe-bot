@@ -83,6 +83,8 @@ import com.mini.bot.core.ui.LocalImageViewer
 import com.mini.bot.core.ui.readableContentMaxWidth
 import com.mini.bot.core.ui.rememberImageViewerState
 import com.mini.bot.core.ui.rememberViewerDecodeSpec
+import com.mini.bot.feature.agent.domain.permission.PermissionChoice
+import com.mini.bot.feature.agent.domain.tool.PendingToolPermission
 import com.mini.bot.feature.agent.domain.tool.question.UserQuestionAnswer
 import com.mini.bot.feature.agent.presentation.AgentUIMessage
 import com.mini.bot.feature.agent.presentation.AgentUIState
@@ -1876,23 +1878,6 @@ fun AIChatPanel(
                 }
             }
 
-            val cloudApproval by viewModel.cloudPendingApproval.collectAsStateWithLifecycle()
-            val cloudApprovalForBar = rememberLastNonNull(cloudApproval)
-            AnimatedVisibility(
-                visible = cloudApproval != null,
-                modifier = Modifier.graphicsLayer { alpha = floatingPanelAlpha },
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                cloudApprovalForBar?.let { approval ->
-                    CloudApprovalBar(
-                        approval = approval,
-                        onApprove = { viewModel.resolveCloudApproval(true) },
-                        onReject = { viewModel.resolveCloudApproval(false) }
-                    )
-                }
-            }
-
             if (showNewSessionSource) {
                 NewSessionSourceDialog(
                     cloudAvailable = true,
@@ -2037,15 +2022,28 @@ fun AIChatPanel(
 
             // 悬浮授权弹窗：独立于底栏排版流，悬浮于输入框上方，避免撑大底栏高度导致消息列表被顶上去。
             // 用户上下滑动消息列表时跟随透明弱化，不遮挡阅读视线。
-            val permissionForPanel = rememberLastNonNull(pendingPermission)
+            // 云端审批复用本地授权卡片：把待批命令包成同一个 PendingToolPermission。
+            val cloudApproval by viewModel.cloudPendingApproval.collectAsStateWithLifecycle()
+            val cloudPermission = cloudApproval?.let { approval ->
+                PendingToolPermission(
+                    id = approval.approvalId,
+                    toolName = "bash",
+                    title = stringResource(R.string.cloud_session_approval_title),
+                    summary = approval.risk.ifBlank { approval.command },
+                    details = approval.command,
+                    argsPreview = approval.command
+                )
+            }
+            val permissionRequest = pendingPermission ?: cloudPermission
+            val permissionForPanel = rememberLastNonNull(permissionRequest)
             var permissionPanelHeightPx by remember { mutableStateOf(0) }
             AnimatedVisibility(
-                visible = pendingPermission != null,
+                visible = permissionRequest != null,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(bottom = with(LocalDensity.current) { floatingLayerHeightPx.toDp() } + Spacing.xs)
-                    .onGloballyPositioned { permissionPanelHeightPx = if (pendingPermission != null) it.size.height else 0 },
+                    .onGloballyPositioned { permissionPanelHeightPx = if (permissionRequest != null) it.size.height else 0 },
                 enter = fadeIn(tween(220)) +
                         slideInVertically(tween(220)) { it / 3 } +
                         scaleIn(initialScale = 0.96f, animationSpec = tween(220)),
@@ -2056,7 +2054,13 @@ fun AIChatPanel(
                 permissionForPanel?.let { request ->
                     ToolPermissionPanel(
                         request = request,
-                        onChoice = { choice -> viewModel.resolveToolPermission(request.id, choice) },
+                        onChoice = { choice ->
+                            if (pendingPermission != null) {
+                                viewModel.resolveToolPermission(request.id, choice)
+                            } else {
+                                viewModel.resolveCloudApproval(choice != PermissionChoice.REJECT)
+                            }
+                        },
                         sessionTitle = pendingPermissionSessionTitle,
                         forceCollapse = dashboardCollapseActive,
                         isScrolling = listState.isScrollInProgress
@@ -2067,7 +2071,7 @@ fun AIChatPanel(
             // 滚动到底部按钮：悬浮在输入框右上角上方（避让底栏及可能悬浮的授权弹窗），离底超过半屏时
             // 显示，不看滚动方向——往上翻历史后停住恰恰是最需要一键回底的时刻；滚动时跟随输入框淡出。
             val permissionOffsetPx = with(LocalDensity.current) {
-                if (pendingPermission != null) permissionPanelHeightPx + Spacing.xs.toPx() else 0f
+                if (permissionRequest != null) permissionPanelHeightPx + Spacing.xs.toPx() else 0f
             }
             androidx.compose.animation.AnimatedVisibility(
                 visible = isFarFromBottom,

@@ -823,6 +823,8 @@ private fun ContainerStep(
     var selectedPresetId by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }
     var deploying by remember { mutableStateOf(false) }
+    // 服务器上已有的容器：先列出来，能复用就不再装一遍
+    var existing by remember { mutableStateOf<List<CloudContainerSummary>>(emptyList()) }
     var error by remember { mutableStateOf<Throwable?>(null) }
 
     LaunchedEffect(endpoint, deviceToken) {
@@ -840,6 +842,8 @@ private fun ContainerStep(
                 .filter { it.architecture == info.architecture }
                 .ifEmpty { options.images }
             images = matching
+            runCatching { client.listContainers(endpoint, deviceToken) }
+                .onSuccess { existing = it }
             presets = options.presets
             if (selectedImageId.isBlank() || matching.none { it.id == selectedImageId }) {
                 selectedImageId = matching.firstOrNull()?.id.orEmpty()
@@ -958,6 +962,32 @@ private fun ContainerStep(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.semanticColors.subtleText
         )
+
+        if (existing.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(Radius.lg),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(Spacing.md)) {
+                    Text(
+                        text = stringResource(R.string.cloud_deploy_existing_title),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    existing.forEach { container ->
+                        val label = container.profile.name.ifBlank { container.profile.id }
+                        Text(
+                            text = stringResource(R.string.cloud_deploy_existing_desc, label),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.semanticColors.subtleText
+                        )
+                        TextButton(onClick = { onCreated(container) }) {
+                            Text(stringResource(R.string.cloud_deploy_existing_use))
+                        }
+                    }
+                }
+            }
+        }
 
         Button(
             onClick = ::deploy,

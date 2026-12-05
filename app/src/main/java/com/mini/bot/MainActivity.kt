@@ -643,6 +643,16 @@ fun AppNavigation(
     val cloudSessions by agentViewModel.cloudSessions.collectAsStateWithLifecycle()
     val cloudSessionsLoading by agentViewModel.cloudSessionsLoading.collectAsStateWithLifecycle()
     val activeCloudSession by agentViewModel.activeCloudSession.collectAsStateWithLifecycle()
+    val cloudContainers by agentViewModel.cloudContainers.collectAsStateWithLifecycle()
+    val containerTarget by agentViewModel.containerTarget.collectAsStateWithLifecycle()
+    val selectedCloudProfileId = containerTarget?.profileId
+    // 会话列表跟随所选容器：本地看本地会话，某个云端容器就只看它的会话
+    val scopedSessions = if (selectedCloudProfileId == null) sessions else emptyList()
+    val scopedCloudSessions = if (selectedCloudProfileId == null) {
+        emptyList()
+    } else {
+        cloudSessions.filter { it.profileId == selectedCloudProfileId }
+    }
     LaunchedEffect(Unit) {
         agentViewModel.refreshExternalSessions()
     }
@@ -881,9 +891,12 @@ fun AppNavigation(
     val drawerBody: @Composable (Boolean) -> Unit = { animationsEnabled ->
         CompositionLocalProvider(LocalChatAnimationsEnabled provides animationsEnabled) {
         ChatDrawerContent(
-            sessions = sessions,
-            cloudSessions = cloudSessions,
+            sessions = scopedSessions,
+            cloudSessions = scopedCloudSessions,
             cloudSessionsLoading = cloudSessionsLoading,
+            cloudContainers = cloudContainers,
+            selectedCloudProfileId = selectedCloudProfileId,
+            onSelectContainer = { profileId, name -> agentViewModel.selectContainer(profileId, name) },
             currentCloudSessionId = activeCloudSession?.id,
             onSelectCloudSession = { session ->
                 agentViewModel.openCloudSession(session)
