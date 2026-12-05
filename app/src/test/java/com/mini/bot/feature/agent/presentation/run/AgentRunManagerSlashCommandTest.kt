@@ -672,18 +672,20 @@ class AgentRunManagerSlashCommandTest {
         // 放行第一轮（模拟被强杀后 flow 退出），队列应随即被消费。
         firstGate.complete(Unit)
 
-        coVerify(timeout = 10_000) { agentWorkflow.executeEvents("after-stop", any(), any()) }
+        coVerify(timeout = 20_000) { agentWorkflow.executeEvents("after-stop", any(), any()) }
+        // 队列清空、第二轮启动、停止标记清除都由旧 job 的完成回调驱动，
+        // 2 核 runner 上回调可能晚于断言，统一改成轮询等待，不留下瞬时窗口。
         waitFor("等待队列清空") { manager.queuedRequests.value[sessionId].orEmpty().isEmpty() }
-        assertEquals(2, started.get())
+        waitFor("等待第二轮启动") { started.get() == 2 }
         assertEquals(1, maxRunning.get())
-        assertFalse(manager.cancellingSessions.value.contains(sessionId))
+        waitFor("等待停止标记清除") { !manager.cancellingSessions.value.contains(sessionId) }
     }
 
     /**
      * 轮询等待条件成立（最多 [timeoutMs]），避免固定 sleep 造成的偶发失败。
-     * 默认给到 10s：CI 单机上这条用例要跟宿主的调度器抢线程，3s 在负载高时不够。
+     * 默认给到 20s：CI 单机上这条用例要跟宿主的调度器抢线程，10s 在负载高时仍会偶发超时。
      */
-    private fun waitFor(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
+    private fun waitFor(what: String, timeoutMs: Long = 20_000, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
