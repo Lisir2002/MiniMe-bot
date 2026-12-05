@@ -91,7 +91,6 @@ import com.mini.bot.feature.agent.presentation.AgentUIState
 import com.mini.bot.feature.agent.presentation.AIAgentViewModel
 import com.mini.bot.feature.agent.presentation.run.RewindContextUsage
 import com.mini.bot.feature.agent.presentation.MessageRole
-import com.mini.bot.feature.cloud.data.CloudContainer
 import com.mini.bot.feature.agent.presentation.QueuedRequest
 import com.mini.bot.feature.agent.presentation.StreamingAssistantMessage
 import com.mini.bot.feature.agent.presentation.hasVisibleContent
@@ -745,10 +744,8 @@ fun AIChatPanel(
     val subAgentCards by viewModel.subAgentCards.collectAsStateWithLifecycle()
 
     val currentSessionId by viewModel.currentSessionId.collectAsStateWithLifecycle()
-    // 云端会话：新建时先选容器来源（本地/云端），云端再选具体容器
-    var showNewSessionSource by remember { mutableStateOf(false) }
-    var showCloudPicker by remember { mutableStateOf(false) }
-    var cloudPickerContainers by remember { mutableStateOf<List<CloudContainer>?>(null) }
+    // 新建会话跟随侧边栏当前容器：本地容器就建本地会话，云端容器就直接建在该容器里。
+    val containerTarget by viewModel.containerTarget.collectAsStateWithLifecycle()
     // 工具卡片入场调度：只排本次浏览期间新追加到尾部的 TOOL 消息，逐个错开淡入。
     // 换会话时调度器重建，新会话的存量消息不入场。
     val entryScheduler = remember(currentSessionId) { MessageEntryScheduler() }
@@ -890,6 +887,50 @@ fun AIChatPanel(
 
     val cloudRunning by viewModel.cloudChatRunning.collectAsStateWithLifecycle()
     val isBusy = agentState is AgentUIState.Loading || agentState is AgentUIState.Streaming || cloudRunning
+
+    // 新建会话不再让人选来源：跟着侧边栏当前容器走。
+    // 本地容器直接新建；云端容器就在该容器里建云端会话，模型沿用当前选中的提供商。
+    val startNewSession: () -> Unit = {
+        val target = containerTarget
+        when {
+            target == null -> viewModel.newSession()
+            !viewModel.isCloudConfigured() -> Toast.makeText(
+                context,
+                context.getString(R.string.cloud_workspace_not_paired),
+                Toast.LENGTH_SHORT
+            ).show()
+
+            else -> {
+                val provider = activeProvider ?: providers.firstOrNull()
+                when {
+                    provider == null -> Toast.makeText(
+                        context,
+                        context.getString(R.string.cloud_workspace_no_provider),
+                        Toast.LENGTH_SHORT
+                    ).show()
+
+                    provider.effectiveModel.isBlank() -> Toast.makeText(
+                        context,
+                        context.getString(R.string.cloud_provider_no_model),
+                        Toast.LENGTH_SHORT
+                    ).show()
+
+                    else -> viewModel.createCloudSession(
+                        profileId = target.profileId,
+                        providerId = provider.id,
+                        model = provider.effectiveModel,
+                        onError = { message ->
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.cloud_new_session_failed, message),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                }
+            }
+        }
+    }
     val rewindUsage = (rewindContextUsage as? RewindContextUsage.Ready)?.takeIf {
         it.workspaceRef == currentSession?.workspaceRef && it.workspacePath == currentSession?.workspacePath &&
             activeProvider != null && it.estimate.providerId == activeProvider.id && it.estimate.model == activeProvider.effectiveModel
@@ -1654,9 +1695,7 @@ fun AIChatPanel(
                     keyboardController?.hide()
                     onOpenDrawer()
                 },
-                onNewChat = {
-                    if (viewModel.isCloudConfigured()) showNewSessionSource = true else viewModel.newSession()
-                },
+                onNewChat = startNewSession,
                 onNavigateToTerminal = {
                     if (activeCloudSession != null) {
                         Toast.makeText(
@@ -1939,62 +1978,6 @@ fun AIChatPanel(
                         sessionTitle = planApprovalSessionTitle
                     )
                 }
-            }
-
-            if (showNewSessionSource) {
-                NewSessionSourceDialog(
-                    cloudAvailable = true,
-                    cloudHint = null,
-                    onDismiss = { showNewSessionSource = false },
-                    onLocal = {
-                        showNewSessionSource = false
-                        viewModel.newSession()
-                    },
-                    onCloud = {
-                        showNewSessionSource = false
-                        cloudPickerContainers = null
-                        showCloudPicker = true
-                        viewModel.refreshCloudContainers { list -> cloudPickerContainers = list }
-                    }
-                )
-            }
-
-            if (showCloudPicker) {
-                CloudContainerPickerDialog(
-                    containers = cloudPickerContainers,
-                    onDismiss = { showCloudPicker = false },
-                    onPick = { container ->
-                        val provider = activeProvider ?: providers.firstOrNull()
-                        if (provider == null) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.cloud_workspace_no_provider),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else if (provider.effectiveModel.isBlank()) {
-                            // 没选模型就发到云端只会拿到服务端的「缺少模型名」，先在本地拦下并指路
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.cloud_provider_no_model),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            showCloudPicker = false
-                            viewModel.createCloudSession(
-                                profileId = container.profile.id,
-                                providerId = provider.id,
-                                model = provider.effectiveModel,
-                                onError = { message ->
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.cloud_new_session_failed, message),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            )
-                        }
-                    }
-                )
             }
 
             ChatInputBar(
