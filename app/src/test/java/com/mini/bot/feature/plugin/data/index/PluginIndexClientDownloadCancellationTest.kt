@@ -35,6 +35,7 @@ class PluginIndexClientDownloadCancellationTest {
         val server = ServerSocket(0)
         val requestChecked = CountDownLatch(1)
         val disconnected = AtomicBoolean(false)
+        val disconnectSeen = CountDownLatch(1)
         val serverFailure = AtomicBoolean(false)
         val serverThread = Thread {
             try {
@@ -61,6 +62,8 @@ class PluginIndexClientDownloadCancellationTest {
                     } catch (_: SocketTimeoutException) {
                     } catch (_: IOException) {
                         disconnected.set(true)
+                    } finally {
+                        disconnectSeen.countDown()
                     }
                 }
             } catch (_: IOException) {
@@ -91,7 +94,10 @@ class PluginIndexClientDownloadCancellationTest {
             withTimeout(5_000) { progressReceived.await() }
             assertTrue("The streamed download should still be active", download.isActive)
             download.cancelAndJoin()
-            assertTrue(requestChecked.await(5, TimeUnit.SECONDS))
+            assertTrue(requestChecked.await(10, TimeUnit.SECONDS))
+            // 服务端在读阻塞里感知断连需要一次线程调度，等它给出结论再断言，
+            // 否则机器较慢时会在标志还没置位前就来检查。
+            assertTrue("The server should observe the closed socket", disconnectSeen.await(10, TimeUnit.SECONDS))
             assertTrue("Cancellation should close the download socket", disconnected.get())
             assertTrue("The local server should handle the request", !serverFailure.get())
         } finally {
