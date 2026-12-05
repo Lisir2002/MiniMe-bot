@@ -169,6 +169,7 @@ fun main(args: Array<String>) {
             containerManager = containerManager,
             deploymentCatalog = deploymentCatalog,
             models = modelService,
+            modelGateway = modelGateway,
             approvals = approvalService,
             sessionService = sessionService,
             eventHub = eventHub,

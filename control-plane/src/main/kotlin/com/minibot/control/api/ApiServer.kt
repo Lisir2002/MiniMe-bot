@@ -10,6 +10,7 @@ import com.minibot.control.pairing.ClaimResult
 import com.minibot.control.pairing.DeviceRecord
 import com.minibot.control.pairing.PairingService
 import com.minibot.control.pairing.PairingStore
+import com.minibot.control.model.ModelGateway
 import com.minibot.control.model.ModelService
 import com.minibot.control.session.EventHub
 import com.minibot.control.tool.ApprovalService
@@ -46,6 +47,7 @@ fun Application.apiModule(
     deploymentCatalog: DeploymentCatalog,
     sessionService: SessionOperations,
     models: ModelService? = null,
+    modelGateway: ModelGateway? = null,
     approvals: ApprovalService? = null,
     eventHub: EventHub,
     serverId: String,
@@ -100,6 +102,7 @@ fun Application.apiModule(
                 modelRoutes(
                     pairingService = pairingService,
                     models = it,
+                    gateway = modelGateway,
                 )
             }
             approvals?.let {

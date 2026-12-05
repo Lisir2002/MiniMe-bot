@@ -74,6 +74,61 @@ class ModelGateway(
         }
     }
 
+    /**
+     * 连通性预检：用一次极小的非流式请求确认云端能否真正打到该绑定指向的地址。
+     * 与正式调用共用同样的错误码，App 可以在建会话/切模型前就拦下不可达的配置。
+     */
+    suspend fun probe(binding: ResolvedModelBinding) {
+        if (binding.credential.provider in NON_OPENAI_PROVIDERS) {
+            throw ModelException(
+                "model_not_supported",
+                "Provider ${binding.credential.provider} is not supported by this runtime",
+                409,
+            )
+        }
+        val secret = models.decryptCredential(binding.credential)
+        val body = buildJsonObject {
+            put("model", binding.definition.model)
+            put("stream", false)
+            put("max_tokens", 1)
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", "user")
+                    put("content", "ping")
+                })
+            })
+        }.toString()
+        withContext(Dispatchers.IO) {
+            val request = HttpRequest.newBuilder()
+                .uri(URI.create(endpoint(binding.credential.baseUrl)))
+                .timeout(Duration.ofSeconds(PROBE_TIMEOUT_SECONDS))
+                .header("Authorization", "Bearer $secret")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build()
+            val response = try {
+                httpClient.send(request, HttpResponse.BodyHandlers.ofString())
+            } catch (error: java.io.IOException) {
+                throw ModelException("network_error", "Model connection failed", 502)
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw ModelException("network_error", "Model connection failed", 502)
+            }
+            val status = response.statusCode()
+            if (status !in 200..299) {
+                throw when {
+                    status == 401 || status == 403 ->
+                        ModelException("auth_failed", "Model credential was rejected", 401)
+                    status == 429 ->
+                        ModelException("rate_limited", "Model provider rate limited the request", 429)
+                    status == 400 ->
+                        ModelException("provider_error", "Model provider rejected the request", 400)
+                    else -> ModelException("provider_error", "Model provider returned HTTP $status", status)
+                }
+            }
+        }
+    }
+
     private suspend fun streamOnce(
         binding: ResolvedModelBinding,
         secret: String,
@@ -243,6 +298,7 @@ class ModelGateway(
     private companion object {
         const val MAX_RETRIES = 2
         const val RETRY_BASE_MS = 1_000L
+        const val PROBE_TIMEOUT_SECONDS = 15L
         val NON_OPENAI_PROVIDERS = setOf(
             "anthropic",
             "claude",

@@ -253,6 +253,15 @@ class CloudSessionApi(context: Context) {
     }
 
     /** 切换会话使用的模型绑定；服务端下一轮生效，不动已有消息。 */
+    /** 让控制面探测这个绑定能不能真正打到模型地址；失败抛 CloudSessionException，code 与服务端一致。 */
+    suspend fun probeBinding(profileId: String, bindingId: String) {
+        val request = authorizedRequest(
+            "/api/v1/model-bindings/$bindingId/probe?profileId=$profileId",
+            "application/json",
+        ).post(ByteArray(0).toRequestBody(null)).build()
+        execute(request)
+    }
+
     suspend fun setModelBinding(sessionId: String, modelBindingId: String) {
         val body = json.encodeToString(
             CloudSetModelBindingBody.serializer(),

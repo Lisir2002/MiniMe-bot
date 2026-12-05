@@ -146,3 +146,7 @@ class ModelException(
     message: String,
     val status: Int = 500,
 ) : RuntimeException(message)
+
+/** 连通性预检结果；失败时走统一的 ErrorResponse，成功只回一个 ok。 */
+@Serializable
+data class ProbeModelBindingResponse(val ok: Boolean = true)

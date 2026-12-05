@@ -2023,6 +2023,13 @@ fun AIChatPanel(
             // 悬浮授权弹窗：独立于底栏排版流，悬浮于输入框上方，避免撑大底栏高度导致消息列表被顶上去。
             // 用户上下滑动消息列表时跟随透明弱化，不遮挡阅读视线。
             // 云端审批复用本地授权卡片：把待批命令包成同一个 PendingToolPermission。
+            val cloudModelNotice by viewModel.cloudModelNotice.collectAsStateWithLifecycle()
+            LaunchedEffect(cloudModelNotice) {
+                val message = cloudModelNotice ?: return@LaunchedEffect
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                viewModel.consumeCloudModelNotice()
+            }
+
             val cloudApproval by viewModel.cloudPendingApproval.collectAsStateWithLifecycle()
             val cloudPermission = cloudApproval?.let { approval ->
                 PendingToolPermission(

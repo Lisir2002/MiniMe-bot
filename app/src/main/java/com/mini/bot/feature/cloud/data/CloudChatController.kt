@@ -146,6 +146,11 @@ class CloudChatController(
                     onResult(it.describe())
                     return@launch
                 }
+            runCatching { api.probeBinding(session.profileId, binding.id) }
+                .onFailure {
+                    onResult(cloudModelFailureText(it.message.orEmpty()))
+                    return@launch
+                }
             runCatching { api.setModelBinding(session.id, binding.id) }
                 .onSuccess {
                     _state.value = _state.value.copy(
@@ -234,4 +239,16 @@ class CloudChatController(
         /** 服务端工具名是 `shell.exec`，本地工具卡按 `bash` 识别终端图标与行内提示。 */
         const val SHELL_TOOL_NAME = "bash"
     }
+}
+
+/** 把服务端的英文失败原因翻译成用户能懂的一句话；认不出的原样返回。 */
+internal fun cloudModelFailureText(raw: String): String = when {
+    raw.contains("Model connection failed", ignoreCase = true) ->
+        "云端连不上这个模型服务：地址在服务器上不可达，换一个服务器能访问的提供商地址"
+    raw.contains("credential was rejected", ignoreCase = true) ->
+        "模型服务拒绝了这把 Key，检查 API Key 是否有效"
+    raw.contains("rate limited", ignoreCase = true) -> "模型服务限流了，稍后再试"
+    raw.contains("exceed the model context", ignoreCase = true) -> "消息超出模型上下文长度"
+    raw.isBlank() -> "云端执行失败，稍后再试"
+    else -> raw
 }

@@ -43,7 +43,7 @@ class CloudChatReducer {
             "turn.failed" -> items + CloudChatItem(
                 id = "failed-${event.seq}",
                 kind = CloudChatItem.Kind.Notice,
-                text = payload.string("message").orEmpty().ifBlank { "本轮执行失败" },
+                text = cloudModelFailureText(payload.string("message").orEmpty()),
             )
             "turn.completed" -> items.map {
                 if (it.streaming) it.copy(streaming = false) else it

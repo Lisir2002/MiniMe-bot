@@ -114,6 +114,7 @@ import com.mini.bot.feature.agent.presentation.notification.AgentLiveNotificatio
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager
 import com.mini.bot.feature.cloud.data.CloudChatController
 import com.mini.bot.feature.cloud.data.CloudContainer
+import com.mini.bot.feature.cloud.data.cloudModelFailureText
 import com.mini.bot.feature.cloud.data.CloudChatState
 import com.mini.bot.feature.cloud.data.CloudPendingApproval
 import com.mini.bot.feature.cloud.data.CloudSessionApi
@@ -1936,7 +1937,9 @@ class AIAgentViewModel @Inject constructor(
         if (cloudChat.state.value.session != null) {
             viewModelScope.launch {
                 providerRepository.getProviderById(providerId)?.let { provider ->
-                    cloudChat.switchModel(provider.copy(selectedModel = model))
+                    cloudChat.switchModel(provider.copy(selectedModel = model)) { message ->
+                        if (!message.isNullOrBlank()) _cloudModelNotice.value = message
+                    }
                 }
             }
             return
@@ -2109,6 +2112,15 @@ class AIAgentViewModel @Inject constructor(
         .map { it.pendingApproval }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    private val _cloudModelNotice = MutableStateFlow<String?>(null)
+
+    /** 云端切模型失败的提示，由聊天页取走展示后清空。 */
+    val cloudModelNotice: StateFlow<String?> = _cloudModelNotice.asStateFlow()
+
+    fun consumeCloudModelNotice() {
+        _cloudModelNotice.value = null
+    }
+
     val cloudChatRunning: StateFlow<Boolean> = cloudChat.state
         .map { it.running }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
@@ -2209,6 +2221,12 @@ class AIAgentViewModel @Inject constructor(
                     onError(it.message ?: it.javaClass.simpleName)
                     return@launch
                 }
+            // 先让服务端试打一次模型地址，避免会话建好后第一句话才失败
+            val reachable = runCatching { api.probeBinding(profileId, binding.id) }
+            if (reachable.isFailure) {
+                onError(cloudModelFailureText(reachable.exceptionOrNull()?.message.orEmpty()))
+                return@launch
+            }
             val session = runCatching { api.createSession(profileId, CLOUD_SESSION_TITLE, binding.id) }
                 .getOrElse {
                     onError(it.message ?: it.javaClass.simpleName)
