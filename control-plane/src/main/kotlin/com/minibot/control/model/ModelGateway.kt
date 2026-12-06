@@ -18,6 +18,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import org.slf4j.LoggerFactory
 
 class ModelGateway(
     private val models: ModelService,
@@ -26,9 +27,12 @@ class ModelGateway(
         ignoreUnknownKeys = true
         isLenient = true
     }
+    private val logger = LoggerFactory.getLogger(ModelGateway::class.java)
     private val httpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(10))
-        .version(HttpClient.Version.HTTP_2)
+        // 部分 OpenAI 兼容网关的 SSE 在 HTTP/2 长连接复用后会发 GOAWAY，
+        // 表现为跑一段工具调用后突然 Model connection failed。SSE 固定走 HTTP/1.1 更稳。
+        .version(HttpClient.Version.HTTP_1_1)
         .build()
 
     suspend fun stream(
@@ -66,6 +70,7 @@ class ModelGateway(
                 delay(RETRY_BASE_MS * (1L shl (attempt - 1)))
             } catch (error: java.io.IOException) {
                 if (receivedAny || attempt >= MAX_RETRIES) {
+                    logger.warn("Model stream connection failed after {} attempts: {}", attempt + 1, error.toString())
                     throw ModelException("network_error", "Model connection failed", 502)
                 }
                 attempt++
@@ -296,7 +301,7 @@ class ModelGateway(
     )
 
     private companion object {
-        const val MAX_RETRIES = 2
+        const val MAX_RETRIES = 4
         const val RETRY_BASE_MS = 1_000L
         const val PROBE_TIMEOUT_SECONDS = 15L
         val NON_OPENAI_PROVIDERS = setOf(
