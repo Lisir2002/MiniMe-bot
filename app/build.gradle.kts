@@ -28,7 +28,8 @@ if (keystorePropertiesFile.exists()) {
 // 直接 fork 会让缓存条目被丢弃（external process started）。
 val gitDescribeOutput = providers.exec {
     workingDir = rootProject.projectDir
-    commandLine("git", "describe", "--tags", "--always", "--dirty")
+    // 只认 App 的 v* 标签；同一提交上可能还有 control-plane-v* 标签，不能被它抢走版本名。
+    commandLine("git", "describe", "--tags", "--always", "--dirty", "--match", "v*")
     isIgnoreExitValue = true
 }.standardOutput.asText
 
