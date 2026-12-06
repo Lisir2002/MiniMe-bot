@@ -1757,7 +1757,11 @@ class AIAgentViewModel @Inject constructor(
                 }
                 browseScope = scope
                 // 切到新工作区：恢复该工作区上次持久化的展开状态（无记录则只展开根），旧缓存整体作废。
-                _expandedPaths.value = loadExpansion(scope.workspace)
+                // 云端容器根自动展开，切过去就能看到工作区文件，不用再点一下。
+                val restored = loadExpansion(scope.workspace)
+                _expandedPaths.value = scope.cloudProfileId?.let {
+                    restored + cloudRootPath(it)
+                } ?: restored
                 _browseState.value = FileBrowseState.Loading
                 browseCommands.send(BrowseReload(full = true))
             }
