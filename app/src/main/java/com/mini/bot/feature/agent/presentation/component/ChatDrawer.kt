@@ -193,6 +193,9 @@ fun ChatDrawerContent(
     onRefreshCloudContainers: () -> Unit = {},
     currentCloudSessionId: String? = null,
     onSelectCloudSession: (CloudSessionSummary) -> Unit = {},
+    onRenameCloudSession: (CloudSessionSummary, String) -> Unit = { _, _ -> },
+    onDeleteCloudSession: (CloudSessionSummary) -> Unit = {},
+    onTogglePinCloudSession: (CloudSessionSummary) -> Unit = {},
     onRefreshCloudSessions: () -> Unit = {},
     sessionsLoading: Boolean = false,
     externalSessionGroups: List<ExternalSessionGroup> = emptyList(),
@@ -256,6 +259,9 @@ fun ChatDrawerContent(
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     val selection = rememberSaveableListSelectionState()
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var menuCloudSession by remember { mutableStateOf<CloudSessionSummary?>(null) }
+    var pendingCloudRename by remember { mutableStateOf<CloudSessionSummary?>(null) }
+    var pendingCloudDelete by remember { mutableStateOf<CloudSessionSummary?>(null) }
     var pendingDelete by remember { mutableStateOf<ChatSession?>(null) }
     var pendingRename by remember { mutableStateOf<ChatSession?>(null) }
     var menuSession by remember { mutableStateOf<ChatSession?>(null) }
@@ -340,6 +346,7 @@ fun ChatDrawerContent(
                     onRefreshCloudContainers = onRefreshCloudContainers,
                     currentCloudSessionId = currentCloudSessionId,
                     onSelectCloudSession = onSelectCloudSession,
+                    onLongClickCloudSession = { menuCloudSession = it },
                     onRefreshCloudSessions = onRefreshCloudSessions,
                     sessionsLoading = sessionsLoading,
                     externalSessionGroups = externalSessionGroups,
@@ -557,6 +564,76 @@ fun ChatDrawerContent(
         )
     }
 
+    menuCloudSession?.let { cloud ->
+        SessionActionSheet(
+            session = cloud.toChatSession(remember(cloud.updatedAt) { parseCloudTimestamp(cloud.updatedAt) }),
+            onTogglePin = {
+                menuCloudSession = null
+                onTogglePinCloudSession(cloud)
+            },
+            onRename = {
+                menuCloudSession = null
+                pendingCloudRename = cloud
+            },
+            onExport = {},
+            onBatchSelect = {},
+            onDelete = {
+                menuCloudSession = null
+                pendingCloudDelete = cloud
+            },
+            pluginEntries = emptyList(),
+            pluginLanguageTag = pluginLanguageTag,
+            onPluginEntry = {},
+            onDismiss = { menuCloudSession = null },
+            isExternal = true
+        )
+    }
+
+    pendingCloudRename?.let { cloud ->
+        var renameText by remember(cloud.id) { mutableStateOf(cloud.title) }
+        AlertDialog(
+            onDismissRequest = { pendingCloudRename = null },
+            title = { Text(stringResource(R.string.chat_rename_session)) },
+            text = {
+                AppTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onRenameCloudSession(cloud, renameText)
+                    pendingCloudRename = null
+                }) { Text(stringResource(R.string.common_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCloudRename = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+
+    pendingCloudDelete?.let { cloud ->
+        AlertDialog(
+            onDismissRequest = { pendingCloudDelete = null },
+            title = { Text(stringResource(R.string.chat_delete_session)) },
+            text = { Text(stringResource(R.string.chat_delete_session_confirm, cloud.title)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDeleteCloudSession(cloud)
+                    pendingCloudDelete = null
+                }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCloudDelete = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+
     menuExternalSession?.let { ext ->
         SessionActionSheet(
             session = ExternalSessionUiMapper.toChatSession(ext, stringResource(R.string.storage_untitled_session)),
@@ -675,6 +752,7 @@ private fun SessionListTab(
     onRefreshCloudContainers: () -> Unit,
     currentCloudSessionId: String?,
     onSelectCloudSession: (CloudSessionSummary) -> Unit,
+    onLongClickCloudSession: (CloudSessionSummary) -> Unit,
     onRefreshCloudSessions: () -> Unit,
     sessionsLoading: Boolean,
     externalSessionGroups: List<ExternalSessionGroup>,
@@ -706,6 +784,7 @@ private fun SessionListTab(
             onSelectContainer = onSelectContainer,
             currentCloudSessionId = currentCloudSessionId,
             onSelectCloudSession = onSelectCloudSession,
+            onLongClickCloudSession = onLongClickCloudSession,
             onRefreshCloudSessions = onRefreshCloudSessions,
             onRefreshCloudContainers = onRefreshCloudContainers,
             sessionsLoading = sessionsLoading,
@@ -743,6 +822,7 @@ private fun SessionListContent(
     onSelectContainer: (String?, String) -> Unit,
     currentCloudSessionId: String?,
     onSelectCloudSession: (CloudSessionSummary) -> Unit,
+    onLongClickCloudSession: (CloudSessionSummary) -> Unit,
     onRefreshCloudSessions: () -> Unit,
     onRefreshCloudContainers: () -> Unit = {},
     sessionsLoading: Boolean,
@@ -884,7 +964,7 @@ private fun SessionListContent(
                             isExecuting = cloudRunning,
                             awaitingPermission = cloud.pendingApproval,
                             onClick = { onSelectCloudSession(cloud) },
-                            onLongClick = {}
+                            onLongClick = { onLongClickCloudSession(cloud) }
                         )
                     }
                 }

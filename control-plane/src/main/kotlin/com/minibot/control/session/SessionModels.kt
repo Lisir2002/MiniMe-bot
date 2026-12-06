@@ -29,6 +29,8 @@ data class SessionRecord(
     val activeTurnStatus: String? = null,
     /** 该会话是否有等待用户决定的审批，列表里画一个提示点。 */
     val pendingApproval: Boolean = false,
+    /** 是否置顶；置顶会话排在列表最前。 */
+    val pinned: Boolean = false,
 )
 
 @Serializable
@@ -122,6 +124,13 @@ data class CreateTurnRequest(
     val attachments: List<String> = emptyList(),
 )
 
+/** 会话局部更新：字段为 null 表示不改。 */
+@Serializable
+data class UpdateSessionRequest(
+    val title: String? = null,
+    val pinned: Boolean? = null,
+)
+
 @Serializable
 data class SessionSummary(
     val id: String,
@@ -135,6 +144,8 @@ data class SessionSummary(
     val activeTurnStatus: String? = null,
     /** 是否有等待用户决定的审批。 */
     val pendingApproval: Boolean = false,
+    /** 是否置顶；置顶会话排在列表最前。 */
+    val pinned: Boolean = false,
 )
 
 fun SessionRecord.toSummary(): SessionSummary = SessionSummary(
@@ -147,6 +158,7 @@ fun SessionRecord.toSummary(): SessionSummary = SessionSummary(
     updatedAt = updatedAt,
     activeTurnStatus = activeTurnStatus,
     pendingApproval = pendingApproval,
+    pinned = pinned,
 )
 
 fun nowString(): String = Instant.now().toString()

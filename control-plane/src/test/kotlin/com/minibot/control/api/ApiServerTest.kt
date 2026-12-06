@@ -207,7 +207,11 @@ private object NoopSessionOperations : SessionOperations {
             updatedAt = "2026-12-05T00:00:00Z",
         )
     )
+    override fun getSession(sessionId: String): SessionRecord = listSessions().first { it.id == sessionId }
     override fun snapshot(sessionId: String): SessionSnapshot = unsupported()
+    override fun renameSession(sessionId: String, title: String): SessionRecord = unsupported()
+    override fun setSessionPinned(sessionId: String, pinned: Boolean): SessionRecord = unsupported()
+    override fun deleteSession(sessionId: String) = unsupported()
     override fun createTurn(sessionId: String, request: CreateTurnRequest): TurnCreation = unsupported()
     override fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord = unsupported()
     override fun cancelTurn(sessionId: String, turnId: String): TurnRecord = unsupported()

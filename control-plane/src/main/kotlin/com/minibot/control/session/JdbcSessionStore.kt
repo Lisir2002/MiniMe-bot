@@ -88,13 +88,35 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         return findSession(sessionId)
     }
 
+    override fun updateSessionPinned(sessionId: String, pinned: Boolean): SessionRecord? {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "UPDATE sessions SET pinned = ?, updated_at = now() WHERE id = ?",
+            ).use { statement ->
+                statement.setBoolean(1, pinned)
+                statement.setObject(2, UUID.fromString(sessionId))
+                if (statement.executeUpdate() == 0) return null
+            }
+        }
+        return findSession(sessionId)
+    }
+
+    override fun deleteSession(sessionId: String): Boolean {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement("DELETE FROM sessions WHERE id = ?").use { statement ->
+                statement.setObject(1, UUID.fromString(sessionId))
+                return statement.executeUpdate() > 0
+            }
+        }
+    }
+
     override fun listSessions(): List<SessionRecord> {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                SELECT id, profile_id, workspace_id, title, model_binding_id, last_seq, created_at, updated_at
+                SELECT id, profile_id, workspace_id, title, model_binding_id, last_seq, created_at, updated_at, pinned
                 FROM sessions
-                ORDER BY updated_at DESC
+                ORDER BY pinned DESC, updated_at DESC
                 """.trimIndent(),
             ).use { statement ->
                 statement.executeQuery().use { result ->
@@ -110,7 +132,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                SELECT id, profile_id, workspace_id, title, model_binding_id, last_seq, created_at, updated_at
+                SELECT id, profile_id, workspace_id, title, model_binding_id, last_seq, created_at, updated_at, pinned
                 FROM sessions
                 WHERE id = ?
                 """.trimIndent(),
@@ -799,6 +821,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             lastSeq = getLong("last_seq"),
             createdAt = getTimestamp("created_at").toInstant().toString(),
             updatedAt = getTimestamp("updated_at").toInstant().toString(),
+            pinned = getBoolean("pinned"),
         )
     }
 

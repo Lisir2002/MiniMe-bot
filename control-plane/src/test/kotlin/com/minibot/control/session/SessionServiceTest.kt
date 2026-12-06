@@ -3,6 +3,7 @@ package com.minibot.control.session
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SessionServiceTest {
@@ -45,6 +46,21 @@ class SessionServiceTest {
         assertEquals("session.renamed", events.first().type)
         assertTrue(events.any { it.type == "turn.created" })
         assertEquals("你好", store.findSession(session.id)?.title)
+    }
+
+    @Test
+    fun `rename pin and delete session`() {
+        val session = service.createSession(CreateSessionRequest(profileId, "旧标题"))
+        val renamed = service.renameSession(session.id, "  新标题  ")
+        assertEquals("新标题", renamed.title)
+        assertEquals("新标题", store.findSession(session.id)?.title)
+
+        val pinned = service.setSessionPinned(session.id, true)
+        assertTrue(pinned.pinned)
+
+        service.deleteSession(session.id)
+        assertNull(store.findSession(session.id))
+        assertTrue(store.listEvents(session.id, 0, 100).isEmpty())
     }
 
     @Test

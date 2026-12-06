@@ -57,6 +57,8 @@ data class CloudSessionSummary(
     val activeTurnStatus: String? = null,
     /** 是否有等待用户决定的审批。 */
     val pendingApproval: Boolean = false,
+    /** 是否置顶；置顶会话排在列表最前。 */
+    val pinned: Boolean = false,
 ) {
     /** 列表分组与本地会话复用同一套行组件，需要这一层转成 [ChatSession]。 */
     fun toChatSession(updatedAtMillis: Long): com.mini.bot.feature.agent.domain.model.ChatSession =
@@ -107,6 +109,12 @@ data class CloudTurnCreated(
     val turnId: String,
     val seq: Long = 0,
     val status: String = "",
+)
+
+@Serializable
+private data class CloudUpdateSessionBody(
+    val title: String? = null,
+    val pinned: Boolean? = null,
 )
 
 @Serializable
@@ -237,6 +245,26 @@ class CloudSessionApi(context: Context) {
         return json.decodeFromString(
             CloudSessionSummary.serializer(),
             postJson("/api/v1/sessions", body),
+        )
+    }
+
+    /** 改名或置顶；只改传进来的字段。 */
+    suspend fun updateSession(sessionId: String, title: String? = null, pinned: Boolean? = null): CloudSessionSummary {
+        val body = json.encodeToString(
+            CloudUpdateSessionBody.serializer(),
+            CloudUpdateSessionBody(title = title, pinned = pinned),
+        )
+        return json.decodeFromString(
+            CloudSessionSummary.serializer(),
+            patchJson("/api/v1/sessions/$sessionId", body),
+        )
+    }
+
+    suspend fun deleteSession(sessionId: String) {
+        execute(
+            authorizedRequest("/api/v1/sessions/$sessionId", "application/json")
+                .delete()
+                .build(),
         )
     }
 
@@ -393,6 +421,12 @@ class CloudSessionApi(context: Context) {
     private suspend fun postJson(path: String, body: String): String = execute(
         authorizedRequest(path = path, accept = "application/json")
             .post(body.toRequestBody(JSON_MEDIA))
+            .build(),
+    )
+
+    private suspend fun patchJson(path: String, body: String): String = execute(
+        authorizedRequest(path = path, accept = "application/json")
+            .patch(body.toRequestBody(JSON_MEDIA))
             .build(),
     )
 

@@ -27,10 +27,21 @@ class SessionException(val error: SessionError) : RuntimeException(error.message
 interface SessionOperations {
     fun createSession(request: CreateSessionRequest): SessionRecord
     fun listSessions(): List<SessionRecord>
+
+    fun getSession(sessionId: String): SessionRecord
     fun snapshot(sessionId: String): SessionSnapshot
     fun createTurn(sessionId: String, request: CreateTurnRequest): TurnCreation
     /** 切换会话使用的模型绑定；下一轮生效，不中断进行中的轮次。 */
     fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord
+
+    /** 重命名会话；返回更新后的记录，失败抛 [SessionException]。 */
+    fun renameSession(sessionId: String, title: String): SessionRecord
+
+    /** 置顶或取消置顶。 */
+    fun setSessionPinned(sessionId: String, pinned: Boolean): SessionRecord
+
+    /** 删除会话及其全部消息、事件与审批。 */
+    fun deleteSession(sessionId: String)
 
     fun cancelTurn(sessionId: String, turnId: String): TurnRecord
     fun events(sessionId: String, afterSeq: Long, limit: Int): List<StoredEvent>
@@ -103,6 +114,8 @@ class SessionService(
             )
         }
     }
+
+    override fun getSession(sessionId: String): SessionRecord = findSession(sessionId)
 
     override fun snapshot(sessionId: String): SessionSnapshot {
         val session = findSession(sessionId)
@@ -179,6 +192,38 @@ class SessionService(
         if (creation.events.isNotEmpty()) events.publish(creation.events)
         scheduler.enqueue(creation.turn)
         return creation
+    }
+
+    override fun renameSession(sessionId: String, title: String): SessionRecord {
+        val session = findSession(sessionId)
+        val clean = title.trim().ifBlank { "新会话" }
+        if (clean.length > 100) throw badRequest("invalid_title", "Title must be at most 100 characters")
+        val updated = store.updateSessionTitle(session.id, clean)
+            ?: throw SessionException(SessionError("session_not_found", "Session not found", 404))
+        events.append(
+            sessionId = session.id,
+            turnId = null,
+            messageId = null,
+            type = TurnEventTypes.SESSION_RENAMED,
+            payloadJson = buildJsonObject { put("title", clean) }.toString(),
+        )
+        return updated
+    }
+
+    override fun setSessionPinned(sessionId: String, pinned: Boolean): SessionRecord {
+        val session = findSession(sessionId)
+        return store.updateSessionPinned(session.id, pinned)
+            ?: throw SessionException(SessionError("session_not_found", "Session not found", 404))
+    }
+
+    override fun deleteSession(sessionId: String) {
+        val session = findSession(sessionId)
+        // 正在跑的轮次先取消，避免调度器拿着已删除的会话继续写事件。
+        val active = store.listTurns(session.id).firstOrNull {
+            it.status in setOf(TurnStatus.RUNNING, TurnStatus.WAITING_RUNTIME, TurnStatus.WAITING_APPROVAL)
+        }
+        if (active != null) runCatching { turnCanceller?.cancelRunning(active.id) }
+        if (!store.deleteSession(session.id)) throw SessionException(SessionError("session_not_found", "Session not found", 404))
     }
 
     override fun cancelTurn(sessionId: String, turnId: String): TurnRecord {

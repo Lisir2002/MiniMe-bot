@@ -6,6 +6,8 @@ import com.minibot.control.session.CreateTurnRequest
 import com.minibot.control.session.EventHub
 import com.minibot.control.session.SessionException
 import com.minibot.control.session.SessionOperations
+import com.minibot.control.session.SessionRecord
+import com.minibot.control.session.UpdateSessionRequest
 import com.minibot.control.session.SessionSummary
 import com.minibot.control.session.StoredEvent
 import com.minibot.control.session.toSummary
@@ -19,7 +21,9 @@ import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
+import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.coroutines.channels.Channel
@@ -71,6 +75,31 @@ fun Route.sessionRoutes(
             val request = call.receive<CreateSessionRequest>()
             try {
                 call.respond(HttpStatusCode.Created, sessions.createSession(request))
+            } catch (error: SessionException) {
+                call.respondSessionError(error)
+            }
+        }
+
+        patch("/{id}") {
+            if (!call.requireSessionDevice(pairingService)) return@patch
+            val sessionId = call.sessionId() ?: return@patch
+            val request = call.receive<UpdateSessionRequest>()
+            try {
+                var updated: SessionRecord? = null
+                if (request.title != null) updated = sessions.renameSession(sessionId, request.title)
+                if (request.pinned != null) updated = sessions.setSessionPinned(sessionId, request.pinned)
+                call.respond(updated ?: sessions.getSession(sessionId))
+            } catch (error: SessionException) {
+                call.respondSessionError(error)
+            }
+        }
+
+        delete("/{id}") {
+            if (!call.requireSessionDevice(pairingService)) return@delete
+            val sessionId = call.sessionId() ?: return@delete
+            try {
+                sessions.deleteSession(sessionId)
+                call.respond(HttpStatusCode.NoContent)
             } catch (error: SessionException) {
                 call.respondSessionError(error)
             }

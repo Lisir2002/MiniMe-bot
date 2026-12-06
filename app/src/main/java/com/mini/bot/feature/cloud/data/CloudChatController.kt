@@ -147,6 +147,13 @@ class CloudChatController(
         return all
     }
 
+    /** 改名成功后同步当前会话标题，不用等服务端事件绕一圈。 */
+    fun applyTitle(title: String) {
+        val session = _state.value.session ?: return
+        if (title.isBlank() || session.title == title) return
+        _state.value = _state.value.copy(session = session.copy(title = title))
+    }
+
     fun close() {
         streamJob?.cancel()
         streamJob = null

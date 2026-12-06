@@ -918,6 +918,9 @@ fun AppNavigation(
                 agentViewModel.openCloudSession(session)
                 if (permanentDrawer.not()) scope.launch { drawerState.close() }
             },
+            onRenameCloudSession = { session, title -> agentViewModel.renameCloudSession(session, title) },
+            onDeleteCloudSession = { session -> agentViewModel.deleteCloudSession(session) },
+            onTogglePinCloudSession = { session -> agentViewModel.togglePinCloudSession(session) },
             onRefreshCloudSessions = { agentViewModel.refreshCloudSessions() },
             externalSessionGroups = externalSessionGroups,
             currentExternalSessionId = activeExternalSession?.id,

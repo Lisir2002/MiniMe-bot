@@ -2304,6 +2304,48 @@ class AIAgentViewModel @Inject constructor(
         }
     }
 
+    /** 云端会话改名；成功后本地列表与当前会话标题一起更新，再静默校准一次服务端列表。 */
+    fun renameCloudSession(session: CloudSessionSummary, title: String) {
+        val clean = title.trim()
+        if (clean.isEmpty() || clean == session.title) return
+        viewModelScope.launch {
+            runCatching { cloudApi().updateSession(session.id, title = clean) }
+                .onSuccess { updated ->
+                    _cloudSessions.value = _cloudSessions.value.map {
+                        if (it.id == updated.id) it.copy(title = updated.title) else it
+                    }
+                    if (cloudChat.state.value.session?.id == updated.id) {
+                        cloudChat.applyTitle(updated.title)
+                    }
+                }
+        }
+    }
+
+    /** 云端会话置顶/取消置顶；列表按置顶优先排序。 */
+    fun togglePinCloudSession(session: CloudSessionSummary) {
+        val target = !session.pinned
+        viewModelScope.launch {
+            runCatching { cloudApi().updateSession(session.id, pinned = target) }
+                .onSuccess {
+                    _cloudSessions.value = _cloudSessions.value
+                        .map { row -> if (row.id == session.id) row.copy(pinned = target) else row }
+                        .sortedWith(compareByDescending<CloudSessionSummary> { it.pinned }
+                            .thenByDescending { it.updatedAt })
+                }
+        }
+    }
+
+    /** 删除云端会话；删的是当前打开的会话时先退回列表，避免继续向已删除的会话发消息。 */
+    fun deleteCloudSession(session: CloudSessionSummary) {
+        viewModelScope.launch {
+            runCatching { cloudApi().deleteSession(session.id) }
+                .onSuccess {
+                    if (cloudChat.state.value.session?.id == session.id) closeCloudSession()
+                    _cloudSessions.value = _cloudSessions.value.filterNot { it.id == session.id }
+                }
+        }
+    }
+
     /**
      * 切换侧边栏要浏览的容器。切走时先退出当前云会话，避免会话 id 与容器归属不一致；
      * 切到云端容器会顺手刷新该容器的会话列表。

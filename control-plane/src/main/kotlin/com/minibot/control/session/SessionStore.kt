@@ -16,6 +16,12 @@ interface SessionStore {
     /** 改写会话标题；返回 null 表示会话不存在。 */
     fun updateSessionTitle(sessionId: String, title: String): SessionRecord?
 
+    /** 置顶/取消置顶；返回 null 表示会话不存在。 */
+    fun updateSessionPinned(sessionId: String, pinned: Boolean): SessionRecord?
+
+    /** 删除会话及其消息、事件、审批；会话不存在返回 false。 */
+    fun deleteSession(sessionId: String): Boolean
+
     fun listSessions(): List<SessionRecord>
 
     /** 会话 id -> 未结束轮次的状态，用于列表页显示「运行中 / 待审批」。 */

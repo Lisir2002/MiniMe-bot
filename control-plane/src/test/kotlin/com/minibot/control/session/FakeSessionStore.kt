@@ -45,6 +45,21 @@ class FakeSessionStore : SessionStore {
         return updated
     }
 
+    override fun updateSessionPinned(sessionId: String, pinned: Boolean): SessionRecord? {
+        val session = sessions[sessionId] ?: return null
+        val updated = session.copy(pinned = pinned)
+        sessions[sessionId] = updated
+        return updated
+    }
+
+    override fun deleteSession(sessionId: String): Boolean {
+        val existed = sessions.remove(sessionId) != null
+        turns.values.filter { it.sessionId == sessionId }.forEach { turns.remove(it.id) }
+        messages.values.filter { it.sessionId == sessionId }.forEach { messages.remove(it.id) }
+        eventLog.removeAll { it.sessionId == sessionId }
+        return existed
+    }
+
     override fun activeTurnStatuses(): Map<String, String> =
         turns.values
             .filter { it.status in setOf(TurnStatus.QUEUED, TurnStatus.WAITING_RUNTIME, TurnStatus.RUNNING, TurnStatus.WAITING_APPROVAL) }
