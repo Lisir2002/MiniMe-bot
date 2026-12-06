@@ -64,8 +64,9 @@ class DockerToolExecutor(
         // 只有 shell 命令需要按内容判风险；文件读写走内核里的固定分类，
         // 读操作永远不会因为文件名里带 sudo 之类的词就被要求审批。
         val risk = when (ToolPolicy.classOf(request.tool)) {
-            ToolClass.READ -> ToolRisk.SAFE
-            ToolClass.WRITE -> ToolRisk.DANGER
+            // fs.write 在解析阶段就被限制在 /workspace 内，写的是会话自己的沙箱；
+            // 再让每个文件都弹一次审批只会把批量写文件卡成十几条空卡片。
+            ToolClass.READ, ToolClass.WRITE -> ToolRisk.SAFE
             ToolClass.EXEC -> ShellRiskClassifier.classify(request.command)
         }
         val timeoutMs = request.timeoutMs.coerceIn(1_000L, 600_000L)
