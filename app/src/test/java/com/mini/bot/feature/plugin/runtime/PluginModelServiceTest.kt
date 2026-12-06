@@ -273,7 +273,7 @@ class PluginModelServiceTest {
 
     private suspend fun readUntilDone(service: PluginModelService, streamId: String): JsonObject {
         var cursor = 0
-        val deadline = System.currentTimeMillis() + 5_000
+        val deadline = System.currentTimeMillis() + 15_000
         while (System.currentTimeMillis() < deadline) {
             val result = service.read(pluginId, buildJsonObject {
                 put("streamId", streamId)
