@@ -347,7 +347,7 @@ class CloudChatController(
 /** 把服务端的英文失败原因翻译成用户能懂的一句话；认不出的原样返回。 */
 internal fun cloudModelFailureText(raw: String): String = when {
     raw.contains("Model connection failed", ignoreCase = true) ->
-        "云端连不上这个模型服务：地址在服务器上不可达，换一个服务器能访问的提供商地址"
+        "和模型服务的连接中断了，已写好的文件都还在，直接发「继续」就能接着做"
     raw.contains("credential was rejected", ignoreCase = true) ->
         "模型服务拒绝了这把 Key，检查 API Key 是否有效"
     raw.contains("rate limited", ignoreCase = true) -> "模型服务限流了，稍后再试"
