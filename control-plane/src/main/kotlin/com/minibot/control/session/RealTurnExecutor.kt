@@ -74,6 +74,13 @@ class RealTurnExecutor(
                     throw TurnSuspended(turn.id, result.approvalId ?: approvalId)
                 }
                 persistToolMessage(turn, session, call, result)
+                if (result.errorCode == "approval_expired") {
+                    throw ModelException(
+                        "approval_expired",
+                        "审批等待超时，这条命令没有执行。需要继续时请重新发送请求。",
+                        409,
+                    )
+                }
                 conversation.clear()
                 conversation.addAll(buildHistory(session, binding.definition.contextWindow))
                 store.deleteCheckpoint(turn.id)
