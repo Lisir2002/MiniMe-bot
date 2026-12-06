@@ -76,10 +76,11 @@ fun main(args: Array<String>) {
         registryToken = config.registryToken,
     )
     val containerStore = JdbcContainerStore(database.dataSource)
+    val volumeManager = VolumeManager(config.dataDir)
     val containerManager = ContainerManager(
         engine = dockerEngine,
         store = containerStore,
-        volumes = VolumeManager(config.dataDir),
+        volumes = volumeManager,
         serverId = serverId,
     )
     val deploymentCatalog = DeploymentCatalog(
@@ -182,6 +183,7 @@ fun main(args: Array<String>) {
             serverId = serverId,
             serverName = config.serverName,
             version = BuildInfo.VERSION,
+            containerFiles = com.minibot.control.container.ContainerFileService(volumeManager),
         )
     }.start(wait = true)
 }

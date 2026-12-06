@@ -3,6 +3,7 @@ package com.minibot.control.api
 import com.minibot.control.config.AppConfig
 import com.minibot.control.container.ContainerException
 import com.minibot.control.container.ContainerService
+import com.minibot.control.container.ContainerFileService
 import com.minibot.control.container.DeployContainerRequest
 import com.minibot.control.container.DeploymentCatalog
 import com.minibot.control.pairing.BootstrapToken
@@ -53,6 +54,7 @@ fun Application.apiModule(
     serverId: String,
     serverName: String,
     version: String,
+    containerFiles: ContainerFileService? = null,
 ) {
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
         "aarch64", "arm64" -> "arm64"
@@ -268,6 +270,42 @@ fun Application.apiModule(
                 val request = call.receive<UpdateContainerRequest>()
                 try {
                     call.respond(containerManager.setPinned(profileId, request.pinned))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            get("/containers/{id}/files") {
+                if (!call.requireDevice(pairingService)) return@get
+                val profileId = call.profileId() ?: return@get
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@get
+                }
+                val path = call.request.queryParameters["path"] ?: "/workspace"
+                try {
+                    call.respond(files.list(profileId, path))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            get("/containers/{id}/files/content") {
+                if (!call.requireDevice(pairingService)) return@get
+                val profileId = call.profileId() ?: return@get
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@get
+                }
+                val path = call.request.queryParameters["path"]
+                if (path.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_path", "path is required"))
+                    return@get
+                }
+                try {
+                    call.respond(files.read(profileId, path))
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)
                 }

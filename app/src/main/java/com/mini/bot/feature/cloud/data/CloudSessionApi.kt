@@ -105,6 +105,27 @@ data class CloudEvent(
 )
 
 @Serializable
+data class CloudFileEntry(
+    val name: String,
+    val isDirectory: Boolean = false,
+    val size: Long = 0,
+    val lastModified: Long = 0,
+)
+
+@Serializable
+data class CloudFileListing(
+    val path: String = "",
+    val entries: List<CloudFileEntry> = emptyList(),
+)
+
+@Serializable
+data class CloudFileContent(
+    val path: String = "",
+    val content: String = "",
+    val truncated: Boolean = false,
+)
+
+@Serializable
 data class CloudTurnCreated(
     val turnId: String,
     val seq: Long = 0,
@@ -231,6 +252,22 @@ class CloudSessionApi(context: Context) {
         getJson("/api/v1/containers").let { body ->
             json.decodeFromString(ListSerializer(CloudContainer.serializer()), body)
         }
+
+    suspend fun listContainerFiles(profileId: String, path: String = "/workspace"): CloudFileListing {
+        val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+        return json.decodeFromString(
+            CloudFileListing.serializer(),
+            getJson("/api/v1/containers/$profileId/files?path=$encoded"),
+        )
+    }
+
+    suspend fun readContainerFile(profileId: String, path: String): CloudFileContent {
+        val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+        return json.decodeFromString(
+            CloudFileContent.serializer(),
+            getJson("/api/v1/containers/$profileId/files/content?path=$encoded"),
+        )
+    }
 
     suspend fun listSessions(): List<CloudSessionSummary> =
         getJson("/api/v1/sessions").let { body ->

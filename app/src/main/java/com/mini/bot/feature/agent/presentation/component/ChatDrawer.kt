@@ -1503,7 +1503,10 @@ private fun FileBrowserTab(
                                         if (node.entry.isDirectory) onToggleExpand(node.path)
                                         else onOpenFile(node.path)
                                     },
-                                    onLongClick = { menuNode = node },
+                                    onLongClick = {
+                                        // 云端文件树先只读：不弹新建/改名/删除菜单，避免点了才失败。
+                                        if (!node.path.startsWith("cloud://")) menuNode = node
+                                    },
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                                         fadeOutSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),

@@ -17,6 +17,13 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Box
@@ -755,6 +762,9 @@ fun AppNavigation(
         paneKind = WorkbenchPaneKind.NONE
     }
 
+    // 云端工作区文件先只读预览：树里的 cloud:// 路径不在本机，直接进编辑器会读不到。
+    var cloudFilePreview by remember { mutableStateOf<Pair<String, String>?>(null) }
+
     // 打开文件：大屏进右栏，窄窗跳全屏编辑器页。
     val openFile: (String, Int, Boolean) -> Unit = { filePath, line, fromDrawer ->
         if (expanded) {
@@ -787,9 +797,24 @@ fun AppNavigation(
     val drawerImageLoad = remember(agentViewModel.fileAccess, drawerDecodeSpec) {
         chatImageLoader(agentViewModel.fileAccess, drawerDecodeSpec.maxEdge, drawerDecodeSpec.maxPixels)
     }
-    val openTreeEntry: (String) -> Unit = { path ->
+    val openTreeEntry: (String) -> Unit = openTreeEntry@ { path ->
         val name = path.trimEnd('/').substringAfterLast('/')
         val ext = name.substringAfterLast('.', "").lowercase()
+        if (path.startsWith("cloud://")) {
+            if (ext in PREVIEWABLE_IMAGE_EXTS || ext in INSTALLABLE_APK_EXTS) {
+                Toast.makeText(context, "云端文件暂支持文本预览", Toast.LENGTH_SHORT).show()
+                return@openTreeEntry
+            }
+            scope.launch {
+                val text = agentViewModel.readCloudFile(path)
+                if (text == null) {
+                    Toast.makeText(context, "读取云端文件失败", Toast.LENGTH_SHORT).show()
+                } else {
+                    cloudFilePreview = name to text
+                }
+            }
+            return@openTreeEntry
+        }
         when {
             ext in PREVIEWABLE_IMAGE_EXTS -> drawerImageViewerState.show(
                 ImageViewerRequest(listOf(ImageSource.ContainerPath(path)), name)
@@ -1496,6 +1521,30 @@ fun AppNavigation(
             dismissButton = {
                 TextButton(onClick = { pendingPluginAction = null }) {
                     Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+
+    cloudFilePreview?.let { (name, text) ->
+        AlertDialog(
+            onDismissRequest = { cloudFilePreview = null },
+            title = { Text(name, style = MaterialTheme.typography.titleSmall) },
+            text = {
+                SelectionContainer {
+                    Text(
+                        text = text,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 480.dp)
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { cloudFilePreview = null }) {
+                    Text(stringResource(R.string.common_confirm))
                 }
             }
         )
