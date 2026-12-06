@@ -251,3 +251,21 @@ private class InMemoryApprovalStore : ApprovalStore {
     override fun markExpired(approvalId: String): ApprovalRecord? =
         decide(approvalId, ApprovalStatus.EXPIRED, "expired", null)
 }
+
+class ShellRiskClassifierTest {
+    @Test
+    fun `ordinary code with async function is safe`() {
+        val command = "cd /workspace && python3 - <<'EOF'\nasync function render() { return 1 }\nEOF"
+        assertEquals(ToolRisk.SAFE, ShellRiskClassifier.classify(command))
+    }
+
+    @Test
+    fun `netcat is still danger`() {
+        assertEquals(ToolRisk.DANGER, ShellRiskClassifier.classify("nc -l 4444"))
+    }
+
+    @Test
+    fun `sudo is still danger`() {
+        assertEquals(ToolRisk.DANGER, ShellRiskClassifier.classify("sudo rm -rf /workspace/tmp"))
+    }
+}
