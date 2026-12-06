@@ -111,6 +111,9 @@ class RealTurnExecutor(
                         model = binding.definition.model,
                         messages = conversation,
                         tools = if (tools != null) ToolCatalog.definitions() else emptyList(),
+                        // 输出上限按上下文预算放大：32K 上下文给 8K，长上下文模型最多给 16K。
+                        // 默认的 4K 在生成整文件时会中途截断，工具参数只剩半截。
+                        maxTokens = (binding.definition.contextWindow / 4).coerceIn(4_096, 16_384),
                     ),
                 ) { delta ->
                     buffer.append(delta)
@@ -138,6 +141,16 @@ class RealTurnExecutor(
             }
 
             buffer.flush()
+            if (result.finishReason == "length") {
+                // 输出被上限截断时工具调用参数必然不完整，不能当成正常回复收尾。
+                // 之前这里会直接 return，界面留下一段原始 <tool_call> 文本，任务看似完成实际没落盘。
+                store.updateMessageContent(messageId, result.text)
+                throw ModelException(
+                    "output_truncated",
+                    "模型输出达到当前上限被截断，文件没有写入。请把大文件拆成多次较小写入后重试。",
+                    422,
+                )
+            }
             store.updateMessageContent(messageId, result.text)
             store.updateMessageContentJson(
                 messageId,
