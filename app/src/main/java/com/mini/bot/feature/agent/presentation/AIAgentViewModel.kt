@@ -2427,6 +2427,28 @@ class AIAgentViewModel @Inject constructor(
         )
     }
 
+    /**
+     * 聊天页顶部切换云端工作区：除了更新文件页浏览目标，还要把当前会话切到该工作区。
+     * 有最近会话就打开最近一条，没有就回到新会话页，下一次发送按新工作区建会话。
+     * 会话运行中不切换，避免界面换了工作区而服务端任务还写在旧目录。
+     */
+    fun switchCloudWorkspace(workspace: CloudWorkspace) {
+        if (cloudChatRunning.value) return
+        val target = _cloudBrowseTarget.value ?: return
+        if (target.workspaceId == workspace.id) return
+        selectCloudWorkspace(workspace)
+        val active = activeCloudSession.value ?: return
+        if (active.workspaceId == workspace.id) return
+        val recent = _cloudSessions.value
+            .filter { it.profileId == workspace.profileId && it.workspaceId == workspace.id }
+            .maxByOrNull { it.updatedAt }
+        if (recent != null) {
+            openCloudSession(recent)
+        } else {
+            cloudChat.close()
+        }
+    }
+
     fun createCloudWorkspace(name: String, onResult: (CloudWorkspace?) -> Unit = {}) {
         val target = _cloudBrowseTarget.value ?: return onResult(null)
         viewModelScope.launch {

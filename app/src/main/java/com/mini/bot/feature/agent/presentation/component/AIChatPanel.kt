@@ -746,6 +746,10 @@ fun AIChatPanel(
     val currentSessionId by viewModel.currentSessionId.collectAsStateWithLifecycle()
     // 新建会话跟随侧边栏当前容器：本地容器就建本地会话，云端容器就直接建在该容器里。
     val containerTarget by viewModel.containerTarget.collectAsStateWithLifecycle()
+    val cloudWorkspaces by viewModel.cloudWorkspaces.collectAsStateWithLifecycle()
+    val cloudWorkspaceName by viewModel.cloudBrowseWorkspaceName.collectAsStateWithLifecycle()
+    val selectedCloudWorkspaceId by viewModel.selectedCloudWorkspaceId.collectAsStateWithLifecycle()
+    val cloudChatRunning by viewModel.cloudChatRunning.collectAsStateWithLifecycle()
     // 工具卡片入场调度：只排本次浏览期间新追加到尾部的 TOOL 消息，逐个错开淡入。
     // 换会话时调度器重建，新会话的存量消息不入场。
     val entryScheduler = remember(currentSessionId) { MessageEntryScheduler() }
@@ -1990,6 +1994,20 @@ fun AIChatPanel(
                 workspaceViewModel = workspaceViewModel,
                 hasRunningSessions = { viewModel.hasRunningSessionsInCurrentWorkspace() },
                 onSwitchWorkspaceConfirmed = { viewModel.stopAllAndCloseTerminal() },
+                cloudWorkspaceName = if (containerTarget != null) cloudWorkspaceName else null,
+                cloudWorkspaces = cloudWorkspaces,
+                selectedCloudWorkspaceId = selectedCloudWorkspaceId,
+                onSelectCloudWorkspace = { viewModel.switchCloudWorkspace(it) },
+                onCreateCloudWorkspace = { name, done ->
+                    viewModel.createCloudWorkspace(name) { done(it != null) }
+                },
+                onRenameCloudWorkspace = { workspace, name ->
+                    viewModel.renameCloudWorkspace(workspace, name)
+                },
+                onDeleteCloudWorkspace = { workspace, done ->
+                    viewModel.deleteCloudWorkspace(workspace) { done(it) }
+                },
+                cloudWorkspaceEnabled = !cloudChatRunning,
                 activeProvider = activeProvider,
                 providers = providers,
                 modelMetadata = modelMetadata,

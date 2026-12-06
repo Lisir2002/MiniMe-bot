@@ -115,6 +115,8 @@ import com.mini.bot.feature.settings.domain.model.ProviderDashboardState
 import com.mini.bot.feature.settings.domain.model.ProviderType
 import com.mini.bot.feature.workspace.presentation.WorkspaceViewModel
 import com.mini.bot.feature.workspace.presentation.component.WorkspaceIconButton
+import com.mini.bot.feature.workspace.presentation.component.CloudWorkspaceIconButton
+import com.mini.bot.feature.cloud.data.CloudWorkspace
 import com.mini.bot.core.ui.ExpandableChevronIcon
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.AlertCircle
@@ -159,6 +161,15 @@ internal fun ChatInputBar(
     workspaceViewModel: WorkspaceViewModel?,
     hasRunningSessions: () -> Boolean,
     onSwitchWorkspaceConfirmed: () -> Unit = {},
+    /** 非空表示当前在云端容器：工作区入口改用控制面的工作区列表，而不是本地 projects 目录。 */
+    cloudWorkspaceName: String? = null,
+    cloudWorkspaces: List<CloudWorkspace> = emptyList(),
+    selectedCloudWorkspaceId: String? = null,
+    onSelectCloudWorkspace: (CloudWorkspace) -> Unit = {},
+    onCreateCloudWorkspace: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onRenameCloudWorkspace: (CloudWorkspace, String) -> Unit = { _, _ -> },
+    onDeleteCloudWorkspace: (CloudWorkspace, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    cloudWorkspaceEnabled: Boolean = true,
     activeProvider: AIProviderConfig?,
     providers: List<AIProviderConfig>,
     modelMetadata: Map<String, ModelMetadata>,
@@ -617,7 +628,19 @@ internal fun ChatInputBar(
                             modifier = Modifier.onboardingTarget(OnboardingStep.OPEN_MODEL_PICKER)
                         )
 
-                        if (workspaceViewModel != null) {
+                        if (cloudWorkspaceName != null) {
+                            CloudWorkspaceIconButton(
+                                workspaces = cloudWorkspaces,
+                                selectedId = selectedCloudWorkspaceId,
+                                onSelect = onSelectCloudWorkspace,
+                                onCreate = onCreateCloudWorkspace,
+                                onRename = onRenameCloudWorkspace,
+                                onDelete = onDeleteCloudWorkspace,
+                                enabled = cloudWorkspaceEnabled,
+                                modifier = Modifier.size(36.dp),
+                                iconSize = 20.dp,
+                            )
+                        } else if (workspaceViewModel != null) {
                             WorkspaceIconButton(
                                 viewModel = workspaceViewModel,
                                 hasRunningSessions = hasRunningSessions,

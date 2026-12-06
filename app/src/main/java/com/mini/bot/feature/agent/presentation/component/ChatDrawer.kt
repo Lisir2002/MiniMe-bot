@@ -2316,7 +2316,7 @@ private fun CloudSessionsErrorRow(message: String, onRetry: () -> Unit) {
  * 删除仍被会话绑定的工作区时，控制面会拒绝，这里把失败原因留在弹窗里而不是静默关闭。
  */
 @Composable
-private fun CloudWorkspaceDialog(
+internal fun CloudWorkspaceDialog(
     workspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace>,
     selectedId: String?,
     onDismiss: () -> Unit,

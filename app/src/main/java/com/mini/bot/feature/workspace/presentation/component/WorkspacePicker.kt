@@ -53,6 +53,8 @@ import com.mini.bot.core.theme.Spacing
 import com.mini.bot.feature.workspace.domain.model.Workspace
 import com.mini.bot.feature.workspace.domain.model.WorkspaceType
 import com.mini.bot.feature.workspace.presentation.WorkspaceViewModel
+import com.mini.bot.feature.cloud.data.CloudWorkspace
+import com.mini.bot.feature.agent.presentation.component.CloudWorkspaceDialog
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Folder
 import compose.icons.feathericons.HardDrive
@@ -155,6 +157,52 @@ fun WorkspaceIconButton(
         hasRunningSessions = hasRunningSessions,
         onSwitchConfirmed = onSwitchConfirmed
     )
+}
+
+/**
+ * 云端容器下的工作区入口：和本地一样点图标弹出列表，但数据来自控制面。
+ * 文件名仍是本地 WorkspaceViewModel，不能用它来判断云端，否则会列出 `projects/default`。
+ */
+@Composable
+fun CloudWorkspaceIconButton(
+    workspaces: List<CloudWorkspace>,
+    selectedId: String?,
+    onSelect: (CloudWorkspace) -> Unit,
+    onCreate: (String, (Boolean) -> Unit) -> Unit,
+    onRename: (CloudWorkspace, String) -> Unit,
+    onDelete: (CloudWorkspace, (Boolean) -> Unit) -> Unit,
+    modifier: Modifier = Modifier,
+    iconSize: Dp = 24.dp,
+    enabled: Boolean = true,
+) {
+    var showDialog by remember { mutableStateOf(false) }
+    IconButton(
+        onClick = { if (enabled) showDialog = true },
+        enabled = enabled,
+        modifier = modifier,
+    ) {
+        Icon(
+            FeatherIcons.Folder,
+            contentDescription = stringResource(R.string.workspace_open),
+            tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
+            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
+            modifier = Modifier.size(iconSize),
+        )
+    }
+    if (showDialog) {
+        CloudWorkspaceDialog(
+            workspaces = workspaces,
+            selectedId = selectedId,
+            onDismiss = { showDialog = false },
+            onSelect = { workspace ->
+                onSelect(workspace)
+                showDialog = false
+            },
+            onCreate = { name, done -> onCreate(name, done) },
+            onRename = onRename,
+            onDelete = onDelete,
+        )
+    }
 }
 
 /**
