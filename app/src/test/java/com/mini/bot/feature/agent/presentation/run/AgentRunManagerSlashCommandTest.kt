@@ -660,14 +660,19 @@ class AgentRunManagerSlashCommandTest {
         // 用户看到「已停止」后立刻发下一条：此刻第一轮仍挂在 sleep 上，尚未退出。
         manager.enqueueAgentRequest(request = "after-stop", projectRoot = workspace, targetSessionId = sessionId)
 
-        // 关键断言：绝不并发第二个 run，消息此刻应躺在队列里并被标记为「正在停止」。
-        waitFor("等待请求入队") { manager.queuedRequests.value[sessionId].orEmpty().isNotEmpty() }
+        // 停止对 flow 是协作式取消：旧 run 可能先退出并直接把新请求接走，
+        // 也可能还在收尾、请求先入队。两条路径都合法，关键只有「绝不并发」。
+        waitFor("等待请求入队或直接启动") {
+            started.get() == 2 || manager.queuedRequests.value[sessionId].orEmpty().isNotEmpty()
+        }
         assertEquals(1, maxRunning.get())
-        assertTrue(manager.cancellingSessions.value.contains(sessionId))
-        assertEquals(
-            listOf("after-stop"),
-            manager.queuedRequests.value[sessionId].orEmpty().map { it.request }
-        )
+        if (started.get() < 2) {
+            assertTrue(manager.cancellingSessions.value.contains(sessionId))
+            assertEquals(
+                listOf("after-stop"),
+                manager.queuedRequests.value[sessionId].orEmpty().map { it.request }
+            )
+        }
 
         // 放行第一轮（模拟被强杀后 flow 退出），队列应随即被消费。
         firstGate.complete(Unit)
