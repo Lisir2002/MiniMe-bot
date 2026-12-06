@@ -44,9 +44,21 @@ data class CloudContainerInstance(
 )
 
 @Serializable
+data class CloudWorkspace(
+    val id: String,
+    val profileId: String = "",
+    val name: String = "",
+    val rootPath: String = "",
+    val isDefault: Boolean = false,
+    val createdAt: String = "",
+)
+
+@Serializable
 data class CloudSessionSummary(
     val id: String,
     val profileId: String = "",
+    val workspaceId: String? = null,
+    val workspacePath: String? = null,
     val title: String = "",
     val lastSeq: Long = 0,
     val createdAt: String = "",
@@ -142,7 +154,43 @@ private data class CloudUpdateSessionBody(
 private data class CloudCreateSessionBody(
     val profileId: String,
     val title: String,
+    val workspaceId: String? = null,
     val modelBindingId: String? = null,
+)
+
+@Serializable
+private data class CloudCreateWorkspaceBody(
+    val name: String,
+)
+
+@Serializable
+private data class CloudRenameWorkspaceBody(
+    val name: String,
+)
+
+@Serializable
+private data class CloudWriteFileBody(
+    val path: String,
+    val content: String,
+    val overwrite: Boolean = true,
+)
+
+@Serializable
+private data class CloudCreateDirectoryBody(
+    val path: String,
+)
+
+@Serializable
+private data class CloudRenameEntryBody(
+    val path: String,
+    val newName: String,
+)
+
+@Serializable
+private data class CloudCopyEntryBody(
+    val path: String,
+    val targetPath: String,
+    val overwrite: Boolean = false,
 )
 
 @Serializable
@@ -253,19 +301,147 @@ class CloudSessionApi(context: Context) {
             json.decodeFromString(ListSerializer(CloudContainer.serializer()), body)
         }
 
-    suspend fun listContainerFiles(profileId: String, path: String = "/workspace"): CloudFileListing {
-        val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+    suspend fun listWorkspaces(profileId: String): List<CloudWorkspace> =
+        json.decodeFromString(
+            ListSerializer(CloudWorkspace.serializer()),
+            getJson("/api/v1/containers/$profileId/workspaces"),
+        )
+
+    suspend fun createWorkspace(profileId: String, name: String): CloudWorkspace {
+        val body = json.encodeToString(CloudCreateWorkspaceBody.serializer(), CloudCreateWorkspaceBody(name))
         return json.decodeFromString(
-            CloudFileListing.serializer(),
-            getJson("/api/v1/containers/$profileId/files?path=$encoded"),
+            CloudWorkspace.serializer(),
+            postJson("/api/v1/containers/$profileId/workspaces", body),
         )
     }
 
-    suspend fun readContainerFile(profileId: String, path: String): CloudFileContent {
+    suspend fun renameWorkspace(profileId: String, workspaceId: String, name: String): CloudWorkspace {
+        val body = json.encodeToString(CloudRenameWorkspaceBody.serializer(), CloudRenameWorkspaceBody(name))
+        return json.decodeFromString(
+            CloudWorkspace.serializer(),
+            patchJson("/api/v1/containers/$profileId/workspaces/$workspaceId", body),
+        )
+    }
+
+    suspend fun deleteWorkspace(profileId: String, workspaceId: String) {
+        execute(
+            authorizedRequest("/api/v1/containers/$profileId/workspaces/$workspaceId", "application/json")
+                .delete()
+                .build(),
+        )
+    }
+
+    suspend fun listWorkspaceFiles(profileId: String, workspaceId: String, path: String = "/"): CloudFileListing {
+        val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+        return json.decodeFromString(
+            CloudFileListing.serializer(),
+            getJson("/api/v1/containers/$profileId/workspaces/$workspaceId/files?path=$encoded"),
+        )
+    }
+
+    suspend fun readWorkspaceFile(profileId: String, workspaceId: String, path: String): CloudFileContent {
         val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
         return json.decodeFromString(
             CloudFileContent.serializer(),
-            getJson("/api/v1/containers/$profileId/files/content?path=$encoded"),
+            getJson("/api/v1/containers/$profileId/workspaces/$workspaceId/files/content?path=$encoded"),
+        )
+    }
+
+    suspend fun writeWorkspaceFile(
+        profileId: String,
+        workspaceId: String,
+        path: String,
+        content: String,
+        overwrite: Boolean = true,
+    ) {
+        val body = json.encodeToString(
+            CloudWriteFileBody.serializer(),
+            CloudWriteFileBody(path, content, overwrite),
+        )
+        execute(
+            authorizedRequest(
+                "/api/v1/containers/$profileId/workspaces/$workspaceId/files/content",
+                "application/json",
+            ).put(body.toRequestBody(JSON_MEDIA)).build(),
+        )
+    }
+
+    suspend fun createWorkspaceDirectory(profileId: String, workspaceId: String, path: String) {
+        val body = json.encodeToString(CloudCreateDirectoryBody.serializer(), CloudCreateDirectoryBody(path))
+        postJson("/api/v1/containers/$profileId/workspaces/$workspaceId/files/dir", body)
+    }
+
+    suspend fun renameWorkspaceEntry(profileId: String, workspaceId: String, path: String, newName: String) {
+        val body = json.encodeToString(CloudRenameEntryBody.serializer(), CloudRenameEntryBody(path, newName))
+        postJson("/api/v1/containers/$profileId/workspaces/$workspaceId/files/rename", body)
+    }
+
+    suspend fun copyWorkspaceEntry(
+        profileId: String,
+        workspaceId: String,
+        path: String,
+        targetPath: String,
+        overwrite: Boolean = false,
+    ) {
+        val body = json.encodeToString(
+            CloudCopyEntryBody.serializer(),
+            CloudCopyEntryBody(path, targetPath, overwrite),
+        )
+        postJson("/api/v1/containers/$profileId/workspaces/$workspaceId/files/copy", body)
+    }
+
+    suspend fun deleteWorkspaceEntry(profileId: String, workspaceId: String, path: String) {
+        val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+        execute(
+            authorizedRequest(
+                "/api/v1/containers/$profileId/workspaces/$workspaceId/files?path=$encoded",
+                "application/json",
+            ).delete().build(),
+        )
+    }
+
+    suspend fun listContainerFs(profileId: String, path: String = "/"): CloudFileListing {
+        val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+        return json.decodeFromString(
+            CloudFileListing.serializer(),
+            getJson("/api/v1/containers/$profileId/fs?path=$encoded"),
+        )
+    }
+
+    suspend fun readContainerFs(profileId: String, path: String): CloudFileContent {
+        val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+        return json.decodeFromString(
+            CloudFileContent.serializer(),
+            getJson("/api/v1/containers/$profileId/fs/content?path=$encoded"),
+        )
+    }
+
+    suspend fun writeContainerFs(profileId: String, path: String, content: String, overwrite: Boolean = true) {
+        val body = json.encodeToString(
+            CloudWriteFileBody.serializer(),
+            CloudWriteFileBody(path, content, overwrite),
+        )
+        execute(
+            authorizedRequest("/api/v1/containers/$profileId/fs/content", "application/json")
+                .put(body.toRequestBody(JSON_MEDIA)).build(),
+        )
+    }
+
+    suspend fun createContainerDirectory(profileId: String, path: String) {
+        val body = json.encodeToString(CloudCreateDirectoryBody.serializer(), CloudCreateDirectoryBody(path))
+        postJson("/api/v1/containers/$profileId/fs/dir", body)
+    }
+
+    suspend fun renameContainerEntry(profileId: String, path: String, newName: String) {
+        val body = json.encodeToString(CloudRenameEntryBody.serializer(), CloudRenameEntryBody(path, newName))
+        postJson("/api/v1/containers/$profileId/fs/rename", body)
+    }
+
+    suspend fun deleteContainerEntry(profileId: String, path: String) {
+        val encoded = java.net.URLEncoder.encode(path, Charsets.UTF_8.name())
+        execute(
+            authorizedRequest("/api/v1/containers/$profileId/fs?path=$encoded", "application/json")
+                .delete().build(),
         )
     }
 
@@ -274,10 +450,15 @@ class CloudSessionApi(context: Context) {
             json.decodeFromString(ListSerializer(CloudSessionSummary.serializer()), body)
         }
 
-    suspend fun createSession(profileId: String, title: String, modelBindingId: String?): CloudSessionSummary {
+    suspend fun createSession(
+        profileId: String,
+        title: String,
+        modelBindingId: String?,
+        workspaceId: String? = null,
+    ): CloudSessionSummary {
         val body = json.encodeToString(
             CloudCreateSessionBody.serializer(),
-            CloudCreateSessionBody(profileId, title, modelBindingId),
+            CloudCreateSessionBody(profileId, title, workspaceId, modelBindingId),
         )
         return json.decodeFromString(
             CloudSessionSummary.serializer(),

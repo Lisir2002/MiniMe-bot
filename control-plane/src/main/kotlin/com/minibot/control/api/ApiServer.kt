@@ -4,8 +4,16 @@ import com.minibot.control.config.AppConfig
 import com.minibot.control.container.ContainerException
 import com.minibot.control.container.ContainerService
 import com.minibot.control.container.ContainerFileService
+import com.minibot.control.container.ContainerRootFileService
+import com.minibot.control.container.CopyEntryRequest
+import com.minibot.control.container.CreateDirectoryRequest
+import com.minibot.control.container.CreateWorkspaceRequest
 import com.minibot.control.container.DeployContainerRequest
 import com.minibot.control.container.DeploymentCatalog
+import com.minibot.control.container.RenameEntryRequest
+import com.minibot.control.container.UpdateWorkspaceRequest
+import com.minibot.control.container.WorkspaceService
+import com.minibot.control.container.WriteFileRequest
 import com.minibot.control.pairing.BootstrapToken
 import com.minibot.control.pairing.ClaimResult
 import com.minibot.control.pairing.DeviceRecord
@@ -34,6 +42,7 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import kotlinx.serialization.json.Json
@@ -55,6 +64,8 @@ fun Application.apiModule(
     serverName: String,
     version: String,
     containerFiles: ContainerFileService? = null,
+    workspaceService: WorkspaceService? = null,
+    containerRootFiles: ContainerRootFileService? = null,
 ) {
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
         "aarch64", "arm64" -> "arm64"
@@ -275,25 +286,93 @@ fun Application.apiModule(
                 }
             }
 
-            get("/containers/{id}/files") {
+            get("/containers/{id}/workspaces") {
                 if (!call.requireDevice(pairingService)) return@get
                 val profileId = call.profileId() ?: return@get
-                val files = containerFiles
-                if (files == null) {
-                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                val workspaces = workspaceService
+                if (workspaces == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("workspaces_unavailable", "Workspaces are not configured"))
                     return@get
                 }
-                val path = call.request.queryParameters["path"] ?: "/workspace"
                 try {
-                    call.respond(files.list(profileId, path))
+                    call.respond(workspaces.list(profileId))
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)
                 }
             }
 
-            get("/containers/{id}/files/content") {
+            post("/containers/{id}/workspaces") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val workspaces = workspaceService
+                if (workspaces == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("workspaces_unavailable", "Workspaces are not configured"))
+                    return@post
+                }
+                val request = call.receive<CreateWorkspaceRequest>()
+                try {
+                    call.respond(HttpStatusCode.Created, workspaces.create(profileId, request.name))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            patch("/containers/{id}/workspaces/{workspaceId}") {
+                if (!call.requireDevice(pairingService)) return@patch
+                val profileId = call.profileId() ?: return@patch
+                val workspaceId = call.workspaceId() ?: return@patch
+                val workspaces = workspaceService
+                if (workspaces == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("workspaces_unavailable", "Workspaces are not configured"))
+                    return@patch
+                }
+                val request = call.receive<UpdateWorkspaceRequest>()
+                try {
+                    val name = request.name?.takeIf { it.isNotBlank() }
+                    call.respond(if (name == null) workspaces.resolve(profileId, workspaceId) else workspaces.rename(profileId, workspaceId, name))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            delete("/containers/{id}/workspaces/{workspaceId}") {
+                if (!call.requireDevice(pairingService)) return@delete
+                val profileId = call.profileId() ?: return@delete
+                val workspaceId = call.workspaceId() ?: return@delete
+                val workspaces = workspaceService
+                if (workspaces == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("workspaces_unavailable", "Workspaces are not configured"))
+                    return@delete
+                }
+                try {
+                    workspaces.delete(profileId, workspaceId)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            get("/containers/{id}/workspaces/{workspaceId}/files") {
                 if (!call.requireDevice(pairingService)) return@get
                 val profileId = call.profileId() ?: return@get
+                val workspaceId = call.workspaceId() ?: return@get
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@get
+                }
+                val path = call.request.queryParameters["path"] ?: "/"
+                try {
+                    call.respond(files.list(profileId, workspaceId, path))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            get("/containers/{id}/workspaces/{workspaceId}/files/content") {
+                if (!call.requireDevice(pairingService)) return@get
+                val profileId = call.profileId() ?: return@get
+                val workspaceId = call.workspaceId() ?: return@get
                 val files = containerFiles
                 if (files == null) {
                     call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
@@ -305,7 +384,253 @@ fun Application.apiModule(
                     return@get
                 }
                 try {
+                    call.respond(files.read(profileId, workspaceId, path))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            put("/containers/{id}/workspaces/{workspaceId}/files/content") {
+                if (!call.requireDevice(pairingService)) return@put
+                val profileId = call.profileId() ?: return@put
+                val workspaceId = call.workspaceId() ?: return@put
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@put
+                }
+                val request = call.receive<WriteFileRequest>()
+                try {
+                    files.write(profileId, workspaceId, request)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            post("/containers/{id}/workspaces/{workspaceId}/files/dir") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val workspaceId = call.workspaceId() ?: return@post
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@post
+                }
+                val request = call.receive<CreateDirectoryRequest>()
+                try {
+                    files.mkdir(profileId, workspaceId, request.path)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            post("/containers/{id}/workspaces/{workspaceId}/files/rename") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val workspaceId = call.workspaceId() ?: return@post
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@post
+                }
+                val request = call.receive<RenameEntryRequest>()
+                try {
+                    files.rename(profileId, workspaceId, request)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            post("/containers/{id}/workspaces/{workspaceId}/files/copy") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val workspaceId = call.workspaceId() ?: return@post
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@post
+                }
+                val request = call.receive<CopyEntryRequest>()
+                try {
+                    files.copy(profileId, workspaceId, request)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            delete("/containers/{id}/workspaces/{workspaceId}/files") {
+                if (!call.requireDevice(pairingService)) return@delete
+                val profileId = call.profileId() ?: return@delete
+                val workspaceId = call.workspaceId() ?: return@delete
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@delete
+                }
+                val path = call.request.queryParameters["path"]
+                if (path.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_path", "path is required"))
+                    return@delete
+                }
+                try {
+                    files.delete(profileId, workspaceId, path)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            // 云端容器系统根，对应本地「内置 Alpine」根；和工作区根分开。
+            get("/containers/{id}/fs") {
+                if (!call.requireDevice(pairingService)) return@get
+                val profileId = call.profileId() ?: return@get
+                val files = containerRootFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("fs_unavailable", "Container filesystem is not configured"))
+                    return@get
+                }
+                val path = call.request.queryParameters["path"] ?: "/"
+                try {
+                    call.respond(files.list(profileId, path))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            get("/containers/{id}/fs/content") {
+                if (!call.requireDevice(pairingService)) return@get
+                val profileId = call.profileId() ?: return@get
+                val files = containerRootFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("fs_unavailable", "Container filesystem is not configured"))
+                    return@get
+                }
+                val path = call.request.queryParameters["path"]
+                if (path.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_path", "path is required"))
+                    return@get
+                }
+                try {
                     call.respond(files.read(profileId, path))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            put("/containers/{id}/fs/content") {
+                if (!call.requireDevice(pairingService)) return@put
+                val profileId = call.profileId() ?: return@put
+                val files = containerRootFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("fs_unavailable", "Container filesystem is not configured"))
+                    return@put
+                }
+                val request = call.receive<WriteFileRequest>()
+                try {
+                    files.write(profileId, request.path, request)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            post("/containers/{id}/fs/dir") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val files = containerRootFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("fs_unavailable", "Container filesystem is not configured"))
+                    return@post
+                }
+                val request = call.receive<CreateDirectoryRequest>()
+                try {
+                    files.mkdir(profileId, request.path)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            post("/containers/{id}/fs/rename") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val files = containerRootFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("fs_unavailable", "Container filesystem is not configured"))
+                    return@post
+                }
+                val request = call.receive<RenameEntryRequest>()
+                try {
+                    files.rename(profileId, request.path, request.newName)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            delete("/containers/{id}/fs") {
+                if (!call.requireDevice(pairingService)) return@delete
+                val profileId = call.profileId() ?: return@delete
+                val files = containerRootFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("fs_unavailable", "Container filesystem is not configured"))
+                    return@delete
+                }
+                val path = call.request.queryParameters["path"]
+                if (path.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_path", "path is required"))
+                    return@delete
+                }
+                try {
+                    files.delete(profileId, path)
+                    call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            // 兼容旧版 App：旧接口把整个 /workspace 当默认工作区。
+            get("/containers/{id}/files") {
+                if (!call.requireDevice(pairingService)) return@get
+                val profileId = call.profileId() ?: return@get
+                val files = containerFiles
+                val workspaces = workspaceService
+                if (files == null || workspaces == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@get
+                }
+                val path = call.request.queryParameters["path"] ?: "/workspace"
+                val relative = path.removePrefix("/workspace").ifBlank { "/" }
+                try {
+                    val workspace = workspaces.ensureDefault(profileId)
+                    call.respond(files.list(profileId, workspace.id, relative))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            get("/containers/{id}/files/content") {
+                if (!call.requireDevice(pairingService)) return@get
+                val profileId = call.profileId() ?: return@get
+                val files = containerFiles
+                val workspaces = workspaceService
+                if (files == null || workspaces == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@get
+                }
+                val path = call.request.queryParameters["path"]
+                if (path.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_path", "path is required"))
+                    return@get
+                }
+                val relative = path.removePrefix("/workspace").ifBlank { "/" }
+                try {
+                    val workspace = workspaces.ensureDefault(profileId)
+                    call.respond(files.read(profileId, workspace.id, relative))
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)
                 }
@@ -320,6 +645,18 @@ private suspend fun ApplicationCall.profileId(): String? {
         respond(
             HttpStatusCode.BadRequest,
             ErrorResponse("invalid_request", "Container id is required"),
+        )
+        return null
+    }
+    return id
+}
+
+private suspend fun ApplicationCall.workspaceId(): String? {
+    val id = parameters["workspaceId"]
+    if (id.isNullOrBlank()) {
+        respond(
+            HttpStatusCode.BadRequest,
+            ErrorResponse("invalid_request", "Workspace id is required"),
         )
         return null
     }

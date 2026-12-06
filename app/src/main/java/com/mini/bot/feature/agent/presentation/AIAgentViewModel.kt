@@ -77,6 +77,7 @@ import com.mini.bot.feature.terminal.domain.TerminalKeepaliveService
 import com.mini.bot.feature.terminal.domain.TerminalSessionManager
 import com.mini.bot.feature.terminal.domain.TerminalSessionProvider
 import com.mini.bot.feature.terminal.domain.takeTailLines
+import com.mini.bot.feature.workspace.domain.CloudFileAccess
 import com.mini.bot.feature.workspace.domain.FileAccessProvider
 import com.mini.bot.feature.workspace.domain.FileEntry
 import com.mini.bot.feature.workspace.domain.UriPathResolver
@@ -121,6 +122,7 @@ import com.mini.bot.feature.cloud.data.CloudPendingApproval
 import com.mini.bot.feature.cloud.data.CloudSessionApi
 import com.mini.bot.feature.cloud.data.CloudSessionPrefs
 import com.mini.bot.feature.cloud.data.CloudSessionSummary
+import com.mini.bot.feature.cloud.data.CloudWorkspace
 import com.mini.bot.feature.agent.presentation.run.AgentRunManager
 import com.mini.bot.feature.agent.presentation.run.ReasoningDurationEvent
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
@@ -739,18 +741,26 @@ class AIAgentViewModel @Inject constructor(
         val workspace: String,
         val profileId: String,
         val cloudProfileId: String?,
+        val cloudWorkspaceId: String?,
         val backendId: String,
         val environmentCacheKey: String,
         val isRemote: Boolean,
         val fileWatch: Boolean
     )
 
-    /** 云端文件树根当前对应的容器；null 表示不显示云端根。 */
-    private data class CloudBrowseTarget(val profileId: String, val name: String)
+    /** 云端文件页当前指向的容器 + 工作区；null 表示本地容器视图。 */
+    private data class CloudBrowseTarget(
+        val profileId: String,
+        val profileName: String,
+        val workspaceId: String,
+        val workspaceName: String,
+    )
 
     private val cloudPrefs = CloudSessionPrefs(context)
     private val _cloudBrowseTarget = MutableStateFlow(
-        cloudPrefs.containerProfileId()?.let { CloudBrowseTarget(it, cloudPrefs.containerName()) }
+        cloudPrefs.containerProfileId()?.let {
+            CloudBrowseTarget(it, cloudPrefs.containerName(), "", "")
+        }
     )
 
     private var browseScope: BrowseScope? = null
@@ -779,10 +789,11 @@ class AIAgentViewModel @Inject constructor(
             workspace = workspace,
             profileId = effectiveProfileId,
             cloudProfileId = cloud?.profileId,
+            cloudWorkspaceId = cloud?.workspaceId,
             backendId = backend.id,
-            environmentCacheKey = backend.environmentCacheKey(),
-            isRemote = backend.capabilities.isRemoteEnvironment,
-            fileWatch = backend.capabilities.fileWatch
+            environmentCacheKey = if (cloud != null) "cloud:${cloud.profileId}:${cloud.workspaceId}" else backend.environmentCacheKey(),
+            isRemote = cloud != null || backend.capabilities.isRemoteEnvironment,
+            fileWatch = cloud == null && backend.capabilities.fileWatch
         ) to FileTreeRoot.Container(
             label = if (isBuiltinBackend) profile.name else backend.displayName,
             osId = if (isBuiltinBackend) osMap[profile.id] else null,
@@ -845,6 +856,15 @@ class AIAgentViewModel @Inject constructor(
      */
     private fun buildBrowseNodes(): List<FileTreeNode>? {
         val expanded = _expandedPaths.value
+        val cloud = _cloudBrowseTarget.value
+        if (cloud != null) {
+            // 云端容器切换中工作区还没解析出来时，不要退回本地工作区，否则会闪出两套环境。
+            if (cloud.workspaceId.isBlank()) {
+                _browseState.value = FileBrowseState.Loading
+                return null
+            }
+            return buildCloudBrowseNodes(cloud, expanded)
+        }
         val workspaceRoot = WorkspacePathMapper.CONTAINER_ROOT
         val rootExpanded = workspaceRoot in expanded
         // 折叠着的工作区根不读目录：只有一行没有内容要显示，展开时才读
@@ -854,28 +874,9 @@ class AIAgentViewModel @Inject constructor(
             return null
         }
         val nodes = mutableListOf<FileTreeNode>()
-        nodes += rootNode(FileTreeRoot.Workspace, workspaceRoot, expanded, hasError = workspaceRoot in browseDirErrors)
+        nodes += rootNode(FileTreeRoot.Workspace(), workspaceRoot, expanded, hasError = workspaceRoot in browseDirErrors)
         if (rootExpanded && workspaceEntries != null) {
             appendBrowseChildren(workspaceRoot, workspaceEntries, depth = 1, expanded = expanded, ignorePatterns = browseIgnorePatterns, relParts = emptyList(), out = nodes)
-        }
-        // 云端容器工作区：侧边栏切到云端容器时，这里直接读控制面的 /workspace。
-        val cloud = _cloudBrowseTarget.value
-        if (cloud != null) {
-            val cloudRoot = cloudRootPath(cloud.profileId)
-            val cloudExpanded = cloudRoot in expanded
-            val cloudEntries = if (cloudExpanded) ensureDir(cloudRoot) else browseListings[cloudRoot]
-            nodes += rootNode(
-                FileTreeRoot.Container(label = "云端 · ${cloud.name}", osId = null, remote = true),
-                cloudRoot,
-                expanded,
-                hasError = cloudRoot in browseDirErrors
-            )
-            if (cloudExpanded && cloudEntries != null) {
-                appendBrowseChildren(
-                    cloudRoot, cloudEntries, depth = 1, expanded = expanded,
-                    ignorePatterns = emptyList(), relParts = emptyList(), out = nodes
-                )
-            }
         }
         // 当前容器根：读不到（容器未安装、远程未连接）时只把该行标红，不影响工作区那棵。
         val containerExpanded = CONTAINER_FS_ROOT in expanded
@@ -903,6 +904,55 @@ class AIAgentViewModel @Inject constructor(
     }
 
     /**
+     * 云端容器只展示两个根：当前会话绑定的那一个工作区，以及云容器自己的系统根。
+     * 本地工作区、内置 Alpine、本机文件夹都不参与，避免两套环境混在一起。
+     */
+    private fun buildCloudBrowseNodes(
+        cloud: CloudBrowseTarget,
+        expanded: Set<String>,
+    ): List<FileTreeNode>? {
+        val nodes = mutableListOf<FileTreeNode>()
+        val workspaceRoot = cloudRootPath(cloud)
+        val workspaceExpanded = workspaceRoot in expanded
+        val workspaceEntries = if (workspaceExpanded) ensureDir(workspaceRoot) else browseListings[workspaceRoot]
+        if (workspaceExpanded && workspaceEntries == null) {
+            _browseState.value = FileBrowseState.Error(browseDirErrors[workspaceRoot])
+            return null
+        }
+        nodes += rootNode(
+            FileTreeRoot.Workspace(cloud.workspaceName.ifBlank { "云端工作区" }),
+            workspaceRoot,
+            expanded,
+            hasError = workspaceRoot in browseDirErrors,
+        )
+        if (workspaceExpanded && workspaceEntries != null) {
+            appendBrowseChildren(
+                workspaceRoot, workspaceEntries, depth = 1, expanded = expanded,
+                ignorePatterns = emptyList(), relParts = emptyList(), out = nodes,
+            )
+        }
+
+        val configRoot = cloudConfigPath(cloud.profileId)
+        val configExpanded = configRoot in expanded
+        val configEntries = if (configExpanded) ensureDir(configRoot) else browseListings[configRoot]
+        nodes += rootNode(
+            FileTreeRoot.Container(label = "云端 · ${cloud.profileName}", osId = null, remote = true),
+            configRoot,
+            expanded,
+            hasError = configRoot in browseDirErrors,
+        )
+        if (configExpanded && configEntries != null) {
+            appendBrowseChildren(
+                configRoot, configEntries, depth = 1, expanded = expanded,
+                ignorePatterns = emptyList(), relParts = emptyList(), out = nodes,
+            )
+        }
+        browseDirtyAll = false
+        browseDirtyDirs.clear()
+        return nodes
+    }
+
+    /**
      * 取 [path] 的目录列表：命中缓存且未失效就直接用，否则读一次。
      * 读失败时保留旧列表（若有）并登记原因，返回旧列表；没有旧列表时返回 null。
      */
@@ -911,24 +961,9 @@ class AIAgentViewModel @Inject constructor(
         val dirty = browseDirtyAll || path in browseDirtyDirs
         if (cached != null && !dirty) return cached
         browseDirtyDirs -= path
-        val cloudProfileId = cloudProfileIdOf(path)
         runCatching {
-            if (cloudProfileId != null) {
-                val relative = path.removePrefix(cloudRootPath(cloudProfileId)).trimStart('/')
-                val containerPath = if (relative.isBlank()) "/workspace" else "/workspace/$relative"
-                kotlinx.coroutines.runBlocking { cloudApi().listContainerFiles(cloudProfileId, containerPath) }
-                    .entries
-                    .map {
-                        FileEntry(
-                            name = it.name,
-                            isDirectory = it.isDirectory,
-                            size = it.size,
-                            lastModified = it.lastModified,
-                        )
-                    }
-            } else {
-                fileAccess.listFiles(path)
-            }
+            // 本地路径走当前执行后端，云端路径由 DelegatingFileAccess 路由到 CloudFileAccess。
+            fileAccess.listFiles(path)
         }
             .onSuccess { entries ->
                 // 按名字去重：文件系统的 readdir 在 FUSE 存储（外部工作区/模拟存储）上可能重复返回同一条目，
@@ -1002,29 +1037,34 @@ class AIAgentViewModel @Inject constructor(
         }
     }
 
-    private fun cloudRootPath(profileId: String): String = "cloud://$profileId"
+    private fun cloudRootPath(cloud: CloudBrowseTarget): String =
+        CloudFileAccess.cloudRoot(cloud.profileId, cloud.workspaceId)
 
-    private fun cloudProfileIdOf(path: String): String? {
-        if (!path.startsWith("cloud://")) return null
-        return path.removePrefix("cloud://").substringBefore('/').takeIf { it.isNotBlank() }
+    private fun cloudConfigPath(profileId: String): String = CloudFileAccess.configRoot(profileId)
+
+    /** 文件树展开状态按“本地工作区 / 云端容器+工作区”分开存，切环境不会互相污染。 */
+    private fun browseExpansionKey(): String {
+        val cloud = _cloudBrowseTarget.value
+        return if (cloud != null) cloudExpansionKey() else _currentWorkspace.value
     }
 
-    private fun isCloudPath(path: String): Boolean = path.startsWith("cloud://")
+    private fun cloudExpansionKey(): String {
+        val cloud = _cloudBrowseTarget.value ?: return ""
+        return "cloud:${cloud.profileId}:${cloud.workspaceId}"
+    }
 
-    /** 读取云端工作区文件，供侧边栏只读预览；路径是文件树里的 `cloud://` 虚拟路径。 */
-    suspend fun readCloudFile(path: String): String? {
-        val profileId = cloudProfileIdOf(path) ?: return null
-        val relative = path.removePrefix(cloudRootPath(profileId)).trimStart('/')
-        val containerPath = if (relative.isBlank()) "/workspace" else "/workspace/$relative"
-        return runCatching { cloudApi().readContainerFile(profileId, containerPath).content }
+    private fun isCloudPath(path: String): Boolean = CloudFileAccess.isCloudPath(path)
+
+    /** 读取云端文件，供侧边栏预览；路径是文件树里的 `cloud://` 或 `cloud-config://` 虚拟路径。 */
+    suspend fun readCloudFile(path: String): String? =
+        runCatching { withContext(Dispatchers.IO) { fileAccess.readFile(path) } }
             .onFailure { FileLogger.w(TAG, "读取云端文件失败: $path", it) }
             .getOrNull()
-    }
 
     /** [path] 是否是文件树的根节点（工作区 / 容器 / 云端容器 / 本机文件夹）。 */
     private fun isBrowseRoot(path: String): Boolean =
         path == WorkspacePathMapper.CONTAINER_ROOT || path == CONTAINER_FS_ROOT ||
-            path == _cloudBrowseTarget.value?.let { cloudRootPath(it.profileId) } ||
+            _cloudBrowseTarget.value?.let { path == cloudRootPath(it) || path == cloudConfigPath(it.profileId) } == true ||
             _localFolders.value.any { WorkspacePathMapper.toLocalFolderContainerPath(it.hostPath) == path }
 
     /**
@@ -1036,8 +1076,9 @@ class AIAgentViewModel @Inject constructor(
         val gone = mutableSetOf<String>()
         // 容器根读出空列表通常意味着容器未安装/rootfs 刚建，不能据此判定其子目录都已消失
         val containerRootEmpty = browseListings[CONTAINER_FS_ROOT].isNullOrEmpty()
-        val cloudRootEmpty = _cloudBrowseTarget.value?.let {
-            browseListings[cloudRootPath(it.profileId)].isNullOrEmpty()
+        val cloudTarget = _cloudBrowseTarget.value
+        val cloudRootEmpty = cloudTarget?.let {
+            browseListings[cloudRootPath(it)].isNullOrEmpty() && browseListings[cloudConfigPath(it.profileId)].isNullOrEmpty()
         } ?: false
         // 按层级由浅到深：父目录已消失时子目录一并算消失，不必再依赖父目录列表
         for (path in expanded.sortedBy { p -> p.count { it == '/' } }) {
@@ -1048,7 +1089,9 @@ class AIAgentViewModel @Inject constructor(
                 continue
             }
             if (parent == CONTAINER_FS_ROOT && containerRootEmpty) continue
-            if (isCloudPath(parent) && cloudRootEmpty && parent == _cloudBrowseTarget.value?.let { cloudRootPath(it.profileId) }) continue
+            if (isCloudPath(parent) && cloudRootEmpty &&
+                (parent == cloudTarget?.let { cloudRootPath(it) } || parent == cloudTarget?.let { cloudConfigPath(it.profileId) })
+            ) continue
             val listing = browseListings[parent] ?: continue
             if (parent in browseDirErrors) continue
             if (listing.none { it.isDirectory && childPathPrefix(parent) + it.name == path }) gone += path
@@ -1056,14 +1099,14 @@ class AIAgentViewModel @Inject constructor(
         if (gone.isEmpty()) return false
         val remaining = expanded - gone
         _expandedPaths.value = remaining
-        saveExpansion(_currentWorkspace.value, remaining)
+        saveExpansion(browseExpansionKey(), remaining)
         return true
     }
 
     /** 缓存只保留当前展开集与全部根，其余（已折叠/已删除目录）丢弃，避免长期占用内存。 */
     private fun pruneBrowseCache() {
         val keep = _expandedPaths.value + WorkspacePathMapper.CONTAINER_ROOT + CONTAINER_FS_ROOT +
-            _cloudBrowseTarget.value?.let { cloudRootPath(it.profileId) }.orEmpty() +
+            _cloudBrowseTarget.value?.let { setOf(cloudRootPath(it), cloudConfigPath(it.profileId)) }.orEmpty() +
             _localFolders.value.map { WorkspacePathMapper.toLocalFolderContainerPath(it.hostPath) }
         browseListings.keys.retainAll(keep)
         browseDirErrors.keys.retainAll(keep)
@@ -1157,7 +1200,7 @@ class AIAgentViewModel @Inject constructor(
         }
         // 先落展开集再投命令：命令协程按展开集决定要读哪些目录
         _expandedPaths.value = updated
-        saveExpansion(_currentWorkspace.value, updated)
+        saveExpansion(browseExpansionKey(), updated)
         browseCommands.trySend(BrowseReload(paths = setOf(path)))
     }
 
@@ -1173,7 +1216,7 @@ class AIAgentViewModel @Inject constructor(
             }
         }.toSet()
         _expandedPaths.value = updated
-        saveExpansion(_currentWorkspace.value, updated)
+        saveExpansion(browseExpansionKey(), updated)
     }
 
     /**
@@ -1758,10 +1801,9 @@ class AIAgentViewModel @Inject constructor(
                 browseScope = scope
                 // 切到新工作区：恢复该工作区上次持久化的展开状态（无记录则只展开根），旧缓存整体作废。
                 // 云端容器根自动展开，切过去就能看到工作区文件，不用再点一下。
-                val restored = loadExpansion(scope.workspace)
-                _expandedPaths.value = scope.cloudProfileId?.let {
-                    restored + cloudRootPath(it)
-                } ?: restored
+                val target = _cloudBrowseTarget.value
+                val restored = loadExpansion(if (scope.cloudProfileId != null) cloudExpansionKey() else scope.workspace)
+                _expandedPaths.value = if (target != null) restored + cloudRootPath(target) else restored
                 _browseState.value = FileBrowseState.Loading
                 browseCommands.send(BrowseReload(full = true))
             }
@@ -2251,6 +2293,45 @@ class AIAgentViewModel @Inject constructor(
     private val _cloudContainers = MutableStateFlow<List<CloudContainer>>(emptyList())
     val cloudContainers: StateFlow<List<CloudContainer>> = _cloudContainers.asStateFlow()
 
+    private val _cloudWorkspaces = MutableStateFlow<List<CloudWorkspace>>(emptyList())
+    val cloudWorkspaces: StateFlow<List<CloudWorkspace>> = _cloudWorkspaces.asStateFlow()
+
+    val cloudBrowseWorkspaceName: StateFlow<String> = _cloudBrowseTarget
+        .map { it?.workspaceName.orEmpty() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _cloudBrowseTarget.value?.workspaceName.orEmpty())
+
+    val selectedCloudWorkspaceId: StateFlow<String?> = _cloudBrowseTarget
+        .map { it?.workspaceId?.takeIf { id -> id.isNotBlank() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, _cloudBrowseTarget.value?.workspaceId?.takeIf { it.isNotBlank() })
+
+    private val _cloudWorkspacesLoading = MutableStateFlow(false)
+    val cloudWorkspacesLoading: StateFlow<Boolean> = _cloudWorkspacesLoading.asStateFlow()
+
+    /** 并发刷新时只让最后一次请求落地，避免冷启动的默认 cloud-file 覆盖已恢复会话的工作区。 */
+    private var cloudWorkspaceRequestId = 0L
+
+    /** 只在会话本身切换时同步文件页，聊天轮次更新不把用户手动选的工作区弹回去。 */
+    private var lastCloudSessionWorkspaceSyncId: String? = null
+
+    init {
+        // 进程重建后仍停在云端容器：先把该容器的工作区列表拉回来，文件页才能落到 cloud-file。
+        cloudPrefs.containerProfileId()?.let { profileId ->
+            viewModelScope.launch { refreshCloudWorkspaces(profileId) }
+        }
+        // 冷启动恢复的云端会话可能绑在 legacy 等工作区：文件页要跟着会话走，而不是固定 cloud-file。
+        viewModelScope.launch {
+            activeCloudSession.collect { session ->
+                if (session == null || session.workspaceId.isNullOrBlank()) return@collect
+                if (session.id == lastCloudSessionWorkspaceSyncId) return@collect
+                lastCloudSessionWorkspaceSyncId = session.id
+                val target = _cloudBrowseTarget.value
+                if (target?.profileId == session.profileId && target.workspaceId != session.workspaceId) {
+                    refreshCloudWorkspaces(session.profileId, preferredWorkspaceId = session.workspaceId)
+                }
+            }
+        }
+    }
+
     /**
      * 直接以持久化的容器初始化：进程被杀后重开，侧边栏仍停在同一个云端容器，
      * 不必每次手动点一下容器才看得到云端会话列表。
@@ -2296,6 +2377,106 @@ class AIAgentViewModel @Inject constructor(
 
     fun isCloudConfigured(): Boolean = cloudApi().isConfigured
 
+    /**
+     * 拉取某个云端容器的工作区列表，并把文件页切到其中一个。
+     * [preferredWorkspaceId] 用于打开已有会话时优先落到会话绑定的工作区；否则落到 cloud-file 默认工作区。
+     */
+    fun refreshCloudWorkspaces(
+        profileId: String,
+        preferredWorkspaceId: String? = null,
+        onResult: (List<CloudWorkspace>) -> Unit = {},
+    ) {
+        if (!cloudApi().isConfigured) return
+        val requestId = ++cloudWorkspaceRequestId
+        _cloudWorkspacesLoading.value = true
+        viewModelScope.launch {
+            runCatching { cloudApi().listWorkspaces(profileId) }
+                .onSuccess { workspaces ->
+                    if (requestId != cloudWorkspaceRequestId) return@onSuccess
+                    _cloudWorkspaces.value = workspaces
+                    val target = _cloudBrowseTarget.value
+                    val preferred = preferredWorkspaceId
+                        ?: target?.workspaceId?.takeIf { id -> workspaces.any { it.id == id } }
+                        ?: workspaces.firstOrNull { it.isDefault }?.id
+                        ?: workspaces.firstOrNull()?.id
+                    val workspace = workspaces.firstOrNull { it.id == preferred }
+                    if (workspace != null) {
+                        val profileName = _containerTarget.value?.takeIf { it.profileId == profileId }?.name
+                            ?: target?.takeIf { it.profileId == profileId }?.profileName
+                            ?: profileId
+                        _cloudBrowseTarget.value = CloudBrowseTarget(
+                            profileId = profileId,
+                            profileName = profileName,
+                            workspaceId = workspace.id,
+                            workspaceName = workspace.name,
+                        )
+                    }
+                    onResult(workspaces)
+                }
+                .onFailure { FileLogger.w(TAG, "读取云端工作区失败", it) }
+            if (requestId == cloudWorkspaceRequestId) _cloudWorkspacesLoading.value = false
+        }
+    }
+
+    /** 文件页/新建会话切换到某个云端工作区；已有会话的 workspaceId 不变。 */
+    fun selectCloudWorkspace(workspace: CloudWorkspace) {
+        val target = _cloudBrowseTarget.value ?: return
+        _cloudBrowseTarget.value = target.copy(
+            workspaceId = workspace.id,
+            workspaceName = workspace.name,
+        )
+    }
+
+    fun createCloudWorkspace(name: String, onResult: (CloudWorkspace?) -> Unit = {}) {
+        val target = _cloudBrowseTarget.value ?: return onResult(null)
+        viewModelScope.launch {
+            runCatching { cloudApi().createWorkspace(target.profileId, name) }
+                .onSuccess { created ->
+                    refreshCloudWorkspaces(target.profileId, preferredWorkspaceId = created.id) {
+                        selectCloudWorkspace(created)
+                        onResult(created)
+                    }
+                }
+                .onFailure {
+                    FileLogger.w(TAG, "新建云端工作区失败", it)
+                    onResult(null)
+                }
+        }
+    }
+
+    fun renameCloudWorkspace(workspace: CloudWorkspace, newName: String) {
+        viewModelScope.launch {
+            runCatching { cloudApi().renameWorkspace(workspace.profileId, workspace.id, newName) }
+                .onSuccess { updated ->
+                    _cloudWorkspaces.value = _cloudWorkspaces.value.map {
+                        if (it.id == updated.id) updated else it
+                    }
+                    val target = _cloudBrowseTarget.value
+                    if (target?.workspaceId == updated.id) {
+                        _cloudBrowseTarget.value = target.copy(workspaceName = updated.name)
+                    }
+                }
+                .onFailure { FileLogger.w(TAG, "重命名云端工作区失败", it) }
+        }
+    }
+
+    fun deleteCloudWorkspace(workspace: CloudWorkspace, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            runCatching { cloudApi().deleteWorkspace(workspace.profileId, workspace.id) }
+                .onSuccess {
+                    if (_cloudBrowseTarget.value?.workspaceId == workspace.id) {
+                        _cloudBrowseTarget.value = _cloudBrowseTarget.value?.copy(workspaceId = "", workspaceName = "")
+                    }
+                    refreshCloudWorkspaces(workspace.profileId)
+                    onResult(true)
+                }
+                .onFailure {
+                    FileLogger.w(TAG, "删除云端工作区失败", it)
+                    onResult(false)
+                }
+        }
+    }
+
     /** 拉取控制面上的云容器列表，供新建会话时选择运行位置。 */
     fun refreshCloudContainers(onResult: (List<com.mini.bot.feature.cloud.data.CloudContainer>) -> Unit = {}) {
         if (!cloudApi().isConfigured) return
@@ -2319,6 +2500,7 @@ class AIAgentViewModel @Inject constructor(
         if (containers.any { it.profile.id == target.profileId }) return
         _containerTarget.value = null
         _cloudBrowseTarget.value = null
+        _cloudWorkspaces.value = emptyList()
         cloudPrefs.clearContainer()
         _cloudSessions.value = emptyList()
         _cloudSessionsError.value = null
@@ -2430,11 +2612,16 @@ class AIAgentViewModel @Inject constructor(
         leaveExternalSessionForLocalSwitch()
         closeCloudSession()
         _containerTarget.value = profileId?.let { CloudContainerTarget(it, name) }
-        _cloudBrowseTarget.value = profileId?.let { CloudBrowseTarget(it, name) }
         if (profileId != null) {
+            // 工作区列表拿到之前先清空文件页的云端目标，避免沿用上一个容器的工作区。
+            _cloudBrowseTarget.value = CloudBrowseTarget(profileId, name, "", "")
+            _cloudWorkspaces.value = emptyList()
             cloudPrefs.saveContainer(profileId, name)
+            refreshCloudWorkspaces(profileId)
             refreshCloudSessions()
         } else {
+            _cloudBrowseTarget.value = null
+            _cloudWorkspaces.value = emptyList()
             cloudPrefs.clearContainer()
         }
     }
@@ -2444,8 +2631,15 @@ class AIAgentViewModel @Inject constructor(
         val name = _cloudContainers.value.firstOrNull { it.profile.id == session.profileId }?.profile?.name
             ?.ifBlank { null } ?: session.profileId
         _containerTarget.value = CloudContainerTarget(session.profileId, name)
-        _cloudBrowseTarget.value = CloudBrowseTarget(session.profileId, name)
+        val knownWorkspace = _cloudWorkspaces.value.firstOrNull { it.id == session.workspaceId }
+        _cloudBrowseTarget.value = CloudBrowseTarget(
+            profileId = session.profileId,
+            profileName = name,
+            workspaceId = session.workspaceId.orEmpty(),
+            workspaceName = knownWorkspace?.name.orEmpty(),
+        )
         cloudPrefs.saveContainer(session.profileId, name)
+        refreshCloudWorkspaces(session.profileId, preferredWorkspaceId = session.workspaceId)
         cloudChat.open(session)
     }
 
@@ -2465,6 +2659,7 @@ class AIAgentViewModel @Inject constructor(
         profileId: String,
         providerId: String,
         model: String,
+        workspaceId: String? = null,
         onError: (String) -> Unit = {},
     ) {
         val api = cloudApi()
@@ -2490,7 +2685,9 @@ class AIAgentViewModel @Inject constructor(
                 onError(cloudModelFailureText(reachable.exceptionOrNull()?.message.orEmpty()))
                 return@launch
             }
-            val session = runCatching { api.createSession(profileId, CLOUD_SESSION_TITLE, binding.id) }
+            val selectedWorkspaceId = workspaceId
+                ?: _cloudBrowseTarget.value?.takeIf { it.profileId == profileId }?.workspaceId?.takeIf { it.isNotBlank() }
+            val session = runCatching { api.createSession(profileId, CLOUD_SESSION_TITLE, binding.id, selectedWorkspaceId) }
                 .getOrElse {
                     onError(it.message ?: it.javaClass.simpleName)
                     return@launch

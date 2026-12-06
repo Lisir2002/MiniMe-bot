@@ -71,7 +71,7 @@ class DockerToolExecutor(
         }
         val timeoutMs = request.timeoutMs.coerceIn(1_000L, 600_000L)
         try {
-            validate(request)
+            validate(request, session)
         } catch (error: ToolException) {
             val result = failedResult(request.callId, startedAt, error.code)
             events.append(
@@ -94,7 +94,7 @@ class DockerToolExecutor(
                     put("callId", request.callId)
                     put("tool", request.tool)
                     put("command", commandPreview)
-                    put("cwd", request.cwd ?: "/workspace")
+                    put("cwd", request.cwd ?: session.workspacePath ?: "/workspace")
                     put("risk", risk.name)
                     put("timeoutMs", timeoutMs)
                 }.toString(),
@@ -197,7 +197,7 @@ class DockerToolExecutor(
             val execResult = engine.exec(
                 containerId = containerId,
                 command = request.command,
-                cwd = request.cwd ?: "/workspace",
+                cwd = request.cwd ?: session.workspacePath ?: "/workspace",
                 timeoutMs = timeoutMs,
             ) { stream, chunk ->
                 output.accept(stream, chunk)
@@ -239,16 +239,17 @@ class DockerToolExecutor(
         }
     }
 
-    private fun validate(request: ToolRequest) {
+    private fun validate(request: ToolRequest, session: SessionRecord) {
         if (request.tool !in SUPPORTED_TOOLS) {
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")
         }
         if (request.command.isBlank() || request.command.length > 32_768) {
             throw ToolException("invalid_command", "Command must be between 1 and 32768 characters")
         }
-        val cwd = request.cwd ?: "/workspace"
-        if ((cwd != "/workspace" && !cwd.startsWith("/workspace/")) || cwd.split('/').any { it == ".." }) {
-            throw ToolException("invalid_cwd", "cwd must stay inside /workspace")
+        val root = session.workspacePath ?: "/workspace"
+        val cwd = request.cwd ?: root
+        if ((cwd != root && !cwd.startsWith("$root/")) || cwd.split('/').any { it == ".." }) {
+            throw ToolException("invalid_cwd", "cwd must stay inside the workspace")
         }
         if (request.timeoutMs !in 1_000L..600_000L) {
             throw ToolException("invalid_timeout", "timeoutMs must be between 1 and 600 seconds")

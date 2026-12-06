@@ -114,9 +114,11 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                SELECT id, profile_id, workspace_id, title, model_binding_id, last_seq, created_at, updated_at, pinned
-                FROM sessions
-                ORDER BY pinned DESC, updated_at DESC
+                SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
+                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned
+                FROM sessions s
+                LEFT JOIN workspaces w ON w.id = s.workspace_id
+                ORDER BY s.pinned DESC, s.updated_at DESC
                 """.trimIndent(),
             ).use { statement ->
                 statement.executeQuery().use { result ->
@@ -132,9 +134,11 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                SELECT id, profile_id, workspace_id, title, model_binding_id, last_seq, created_at, updated_at, pinned
-                FROM sessions
-                WHERE id = ?
+                SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
+                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned
+                FROM sessions s
+                LEFT JOIN workspaces w ON w.id = s.workspace_id
+                WHERE s.id = ?
                 """.trimIndent(),
             ).use { statement ->
                 statement.setObject(1, UUID.fromString(sessionId))
@@ -816,6 +820,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             id = getObject("id").toString(),
             profileId = getObject("profile_id").toString(),
             workspaceId = getObject("workspace_id")?.toString(),
+            workspacePath = getString("workspace_path"),
             title = getString("title"),
             modelBindingId = getString("model_binding_id"),
             lastSeq = getLong("last_seq"),

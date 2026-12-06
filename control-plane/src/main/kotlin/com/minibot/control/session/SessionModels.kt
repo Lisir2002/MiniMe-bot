@@ -20,6 +20,8 @@ data class SessionRecord(
     val id: String,
     val profileId: String,
     val workspaceId: String?,
+    /** 工作区在容器内的根路径，例如 `/workspace/cloud-file`；旧会话为空时按 `/workspace` 处理。 */
+    val workspacePath: String? = null,
     val title: String,
     val modelBindingId: String?,
     val lastSeq: Long,

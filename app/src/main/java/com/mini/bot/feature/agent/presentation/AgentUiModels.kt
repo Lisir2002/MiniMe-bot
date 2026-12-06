@@ -16,10 +16,8 @@ sealed interface FileTreeRoot {
     /** 根节点显示名。 */
     val label: String
 
-    /** 工作区根：显示名固定为 `workspace`，对应容器路径 `~/workspace`。 */
-    data object Workspace : FileTreeRoot {
-        override val label: String = "workspace"
-    }
+    /** 当前会话绑定的工作区根：本地为容器内 `~/workspace`，云端为 `cloud://<profile>/<workspace>`。 */
+    data class Workspace(override val label: String = "workspace") : FileTreeRoot
 
     /**
      * 用户通过文件树「+」添加的本机文件夹（宿主真实目录）。

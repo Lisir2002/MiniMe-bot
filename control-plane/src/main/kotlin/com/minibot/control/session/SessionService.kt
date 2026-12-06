@@ -2,6 +2,7 @@ package com.minibot.control.session
 
 import com.minibot.control.container.ContainerException
 import com.minibot.control.container.ContainerService
+import com.minibot.control.container.WorkspaceService
 import com.minibot.control.model.ModelException
 import com.minibot.control.model.ModelService
 import com.minibot.control.tool.ApprovalService
@@ -55,6 +56,7 @@ class SessionService(
     private val models: ModelService? = null,
     private val approvals: ApprovalService? = null,
     private val turnCanceller: TurnCanceller? = null,
+    private val workspaces: WorkspaceService? = null,
 ) : SessionOperations {
     private val createLocks = ConcurrentHashMap<String, ReentrantLock>()
     override fun createSession(request: CreateSessionRequest): SessionRecord {
@@ -73,8 +75,23 @@ class SessionService(
                 ),
             )
         }
-        val workspaceId = request.workspaceId?.trim()?.takeIf { it.isNotBlank() }
-            ?: store.ensureDefaultWorkspace(profileId)
+        val requestedWorkspaceId = request.workspaceId?.trim()?.takeIf { it.isNotBlank() }
+        val workspaceId = if (workspaces != null) {
+            try {
+                if (requestedWorkspaceId == null) workspaces.ensureDefault(profileId).id
+                else workspaces.resolve(profileId, requestedWorkspaceId).id
+            } catch (error: ContainerException) {
+                throw SessionException(
+                    SessionError(
+                        code = error.error.code,
+                        message = error.error.message,
+                        status = error.error.status,
+                    ),
+                )
+            }
+        } else {
+            requestedWorkspaceId ?: store.ensureDefaultWorkspace(profileId)
+        }
         val modelBindingId = request.modelBindingId?.trim()?.takeIf { it.isNotBlank() }
         if (modelBindingId != null && models != null) {
             try {

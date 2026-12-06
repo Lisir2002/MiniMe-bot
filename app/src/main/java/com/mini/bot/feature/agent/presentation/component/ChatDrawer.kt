@@ -234,6 +234,13 @@ fun ChatDrawerContent(
     onCancelPasteOverwrite: () -> Unit,
     onClearClipboard: () -> Unit,
     workspaceName: String = "",
+    isCloudWorkspace: Boolean = false,
+    cloudWorkspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace> = emptyList(),
+    selectedCloudWorkspaceId: String? = null,
+    onSelectCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace) -> Unit = {},
+    onCreateCloudWorkspace: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onRenameCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace, String) -> Unit = { _, _ -> },
+    onDeleteCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onAddLocalFolder: (Uri) -> Unit = {},
     onRemoveLocalFolder: (String) -> Unit = {},
     onUploadFiles: (String, List<Uri>) -> Unit = { _, _ -> },
@@ -369,6 +376,13 @@ fun ChatDrawerContent(
                 )
                 1 -> FileBrowserTab(
                     workspaceName = workspaceName,
+                    allowLocalFolderAction = !isCloudWorkspace,
+                    cloudWorkspaces = cloudWorkspaces,
+                    selectedCloudWorkspaceId = selectedCloudWorkspaceId,
+                    onSelectCloudWorkspace = onSelectCloudWorkspace,
+                    onCreateCloudWorkspace = onCreateCloudWorkspace,
+                    onRenameCloudWorkspace = onRenameCloudWorkspace,
+                    onDeleteCloudWorkspace = onDeleteCloudWorkspace,
                     state = browseState,
                     expandedPaths = expandedPaths,
                     expandingPath = expandingPath,
@@ -1328,6 +1342,13 @@ private fun SubAgentExpandToggle(
 @Composable
 private fun FileBrowserTab(
     workspaceName: String,
+    allowLocalFolderAction: Boolean,
+    cloudWorkspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace>,
+    selectedCloudWorkspaceId: String?,
+    onSelectCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace) -> Unit,
+    onCreateCloudWorkspace: (String, (Boolean) -> Unit) -> Unit,
+    onRenameCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace, String) -> Unit,
+    onDeleteCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace, (Boolean) -> Unit) -> Unit,
     state: FileBrowseState,
     expandedPaths: Set<String>,
     expandingPath: String?,
@@ -1389,6 +1410,22 @@ private fun FileBrowserTab(
         if (target != null && uri != null) onUploadFolder(target, uri)
     }
 
+    var workspaceDialogOpen by remember { mutableStateOf(false) }
+    if (workspaceDialogOpen) {
+        CloudWorkspaceDialog(
+            workspaces = cloudWorkspaces,
+            selectedId = selectedCloudWorkspaceId,
+            onDismiss = { workspaceDialogOpen = false },
+            onSelect = { workspace ->
+                onSelectCloudWorkspace(workspace)
+                workspaceDialogOpen = false
+            },
+            onCreate = { name, done -> onCreateCloudWorkspace(name, done) },
+            onRename = onRenameCloudWorkspace,
+            onDelete = onDeleteCloudWorkspace,
+        )
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         val title = if (workspaceName.isBlank()) stringResource(R.string.file_browser_title) else workspaceName
         // 标题行：当前工作区名 + 剪贴板/进行中指示 + 添加本机文件夹 + 刷新。
@@ -1420,16 +1457,31 @@ private fun FileBrowserTab(
                     color = MaterialTheme.colorScheme.primary
                 )
             }
-            IconButton(
-                onClick = { localFolderLauncher.launch(null) },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = FeatherIcons.Plus,
-                    contentDescription = stringResource(R.string.file_browser_add_folder),
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            if (!allowLocalFolderAction) {
+                IconButton(
+                    onClick = { workspaceDialogOpen = true },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = FeatherIcons.Folder,
+                        contentDescription = "切换工作区",
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (allowLocalFolderAction) {
+                IconButton(
+                    onClick = { localFolderLauncher.launch(null) },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = FeatherIcons.Plus,
+                        contentDescription = stringResource(R.string.file_browser_add_folder),
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             IconButton(
                 onClick = onRefresh,
@@ -1503,10 +1555,7 @@ private fun FileBrowserTab(
                                         if (node.entry.isDirectory) onToggleExpand(node.path)
                                         else onOpenFile(node.path)
                                     },
-                                    onLongClick = {
-                                        // 云端文件树先只读：不弹新建/改名/删除菜单，避免点了才失败。
-                                        if (!node.path.startsWith("cloud://")) menuNode = node
-                                    },
+                                    onLongClick = { menuNode = node },
                                     modifier = Modifier.animateItem(
                                         fadeInSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                                         fadeOutSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
@@ -2258,6 +2307,238 @@ private fun CloudSessionsErrorRow(message: String, onRetry: () -> Unit) {
             modifier = Modifier
                 .clickable(onClick = onRetry)
                 .padding(top = Spacing.xs)
+        )
+    }
+}
+
+/**
+ * 云端工作区管理：列表、切换、新建、重命名、删除。
+ * 删除仍被会话绑定的工作区时，控制面会拒绝，这里把失败原因留在弹窗里而不是静默关闭。
+ */
+@Composable
+private fun CloudWorkspaceDialog(
+    workspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace>,
+    selectedId: String?,
+    onDismiss: () -> Unit,
+    onSelect: (com.mini.bot.feature.cloud.data.CloudWorkspace) -> Unit,
+    onCreate: (String, (Boolean) -> Unit) -> Unit,
+    onRename: (com.mini.bot.feature.cloud.data.CloudWorkspace, String) -> Unit,
+    onDelete: (com.mini.bot.feature.cloud.data.CloudWorkspace, (Boolean) -> Unit) -> Unit,
+) {
+    var createOpen by remember { mutableStateOf(false) }
+    var createName by remember { mutableStateOf("") }
+    var createError by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<com.mini.bot.feature.cloud.data.CloudWorkspace?>(null) }
+    var deleteTarget by remember { mutableStateOf<com.mini.bot.feature.cloud.data.CloudWorkspace?>(null) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("云端工作区") },
+        text = {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "会话和文件都归属一个工作区",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        createName = ""
+                        createError = null
+                        createOpen = true
+                    }) { Text("新建") }
+                }
+                if (workspaces.isEmpty()) {
+                    Text(
+                        text = "正在读取工作区…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = Spacing.md),
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                        items(workspaces, key = { it.id }) { workspace ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelect(workspace) }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = FeatherIcons.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = Spacing.sm),
+                                ) {
+                                    Text(
+                                        text = workspace.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (workspace.isDefault) {
+                                        Text(
+                                            text = "新会话默认",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                }
+                                if (workspace.id == selectedId) {
+                                    Icon(
+                                        imageVector = FeatherIcons.CheckSquare,
+                                        contentDescription = "当前工作区",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { renameTarget = workspace },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FeatherIcons.Edit2,
+                                        contentDescription = "重命名工作区",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        deleteError = null
+                                        deleteTarget = workspace
+                                    },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = FeatherIcons.Trash2,
+                                        contentDescription = "删除工作区",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                deleteError?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = Spacing.sm),
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        },
+    )
+
+    if (createOpen) {
+        AlertDialog(
+            onDismissRequest = { createOpen = false },
+            title = { Text("新建 / 导入工作区") },
+            text = {
+                Column {
+                    AppTextField(
+                        value = createName,
+                        onValueChange = { createName = it },
+                        placeholder = "目录名；已存在则直接导入已有目录",
+                        singleLine = true,
+                        colors = dialogTextFieldColors(),
+                    )
+                    createError?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(top = Spacing.xs),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = createName.trim()
+                    if (name.isNotEmpty()) {
+                        onCreate(name) { ok ->
+                            if (ok) {
+                                createOpen = false
+                            } else {
+                                createError = "新建失败，名称可能已存在"
+                            }
+                        }
+                    }
+                }) { Text("创建") }
+            },
+            dismissButton = {
+                TextButton(onClick = { createOpen = false }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+
+    renameTarget?.let { workspace ->
+        var renameText by remember(workspace.id) { mutableStateOf(workspace.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("重命名工作区") },
+            text = {
+                AppTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    colors = dialogTextFieldColors(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = renameText.trim()
+                    if (name.isNotEmpty()) {
+                        onRename(workspace, name)
+                        renameTarget = null
+                    }
+                }) { Text(stringResource(R.string.common_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+
+    deleteTarget?.let { workspace ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("删除工作区") },
+            text = {
+                Text("删除「${workspace.name}」及其目录内容？仍有会话绑定时不会删除。")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete(workspace) { ok ->
+                        deleteTarget = null
+                        if (!ok) {
+                            deleteError = "删除失败：仍有会话绑定该工作区"
+                        }
+                    }
+                }) { Text(stringResource(R.string.common_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) { Text(stringResource(R.string.common_cancel)) }
+            },
         )
     }
 }

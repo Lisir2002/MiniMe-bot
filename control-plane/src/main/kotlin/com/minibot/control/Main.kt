@@ -3,10 +3,12 @@ package com.minibot.control
 import com.minibot.control.api.apiModule
 import com.minibot.control.config.AppConfig
 import com.minibot.control.container.ContainerManager
+import com.minibot.control.container.ContainerRootFileService
 import com.minibot.control.container.DeploymentCatalog
 import com.minibot.control.container.DockerJavaEngine
 import com.minibot.control.container.JdbcContainerStore
 import com.minibot.control.container.VolumeManager
+import com.minibot.control.container.WorkspaceService
 import com.minibot.control.db.Database
 import com.minibot.control.model.JdbcModelStore
 import com.minibot.control.model.ModelGateway
@@ -77,6 +79,7 @@ fun main(args: Array<String>) {
     )
     val containerStore = JdbcContainerStore(database.dataSource)
     val volumeManager = VolumeManager(config.dataDir)
+    val workspaceService = WorkspaceService(database.dataSource, volumeManager)
     val containerManager = ContainerManager(
         engine = dockerEngine,
         store = containerStore,
@@ -129,6 +132,7 @@ fun main(args: Array<String>) {
         models = modelService,
         approvals = approvalService,
         turnCanceller = turnScheduler,
+        workspaces = workspaceService,
     )
     turnScheduler.approvalStatus = { approvalId -> approvalService.find(approvalId)?.status }
     logger.info(
@@ -183,7 +187,9 @@ fun main(args: Array<String>) {
             serverId = serverId,
             serverName = config.serverName,
             version = BuildInfo.VERSION,
-            containerFiles = com.minibot.control.container.ContainerFileService(volumeManager),
+            containerFiles = com.minibot.control.container.ContainerFileService(workspaceService),
+            workspaceService = workspaceService,
+            containerRootFiles = ContainerRootFileService(dockerEngine, containerManager),
         )
     }.start(wait = true)
 }

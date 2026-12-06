@@ -50,6 +50,7 @@ object ToolCallParser {
             ?: throw ToolException("invalid_command", "command is required")
         if (command.isBlank()) throw ToolException("invalid_command", "command is required")
         val cwd = arguments["cwd"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { resolvePath(it, session) }
         val timeoutMs = arguments["timeoutMs"]?.jsonPrimitive?.intOrNull?.toLong() ?: 120_000L
         return request(call, turn, session, command, cwd, timeoutMs)
     }
@@ -60,12 +61,12 @@ object ToolCallParser {
         turn: TurnRecord,
         session: SessionRecord,
     ): ToolRequest {
-        val path = resolvePath(arguments.string("path"))
+        val path = resolvePath(arguments.string("path"), session)
         val start = (arguments["startLine"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
         val end = (arguments["endLine"]?.jsonPrimitive?.intOrNull ?: (start + 1999)).coerceAtLeast(start)
         if (end - start > 5000) throw ToolException("invalid_range", "一次最多读取 5000 行")
         val command = "sed -n ${quote("${start},${end}p")} -- ${quote(path)}"
-        return request(call, turn, session, command, WORKSPACE, 60_000L)
+        return request(call, turn, session, command, workspaceRoot(session), 60_000L)
     }
 
     private fun parseList(
@@ -74,9 +75,9 @@ object ToolCallParser {
         turn: TurnRecord,
         session: SessionRecord,
     ): ToolRequest {
-        val path = resolvePath(arguments.string("path"))
+        val path = resolvePath(arguments.string("path"), session)
         val command = "ls -la -- ${quote(path)}"
-        return request(call, turn, session, command, WORKSPACE, 60_000L)
+        return request(call, turn, session, command, workspaceRoot(session), 60_000L)
     }
 
     private fun parseSearch(
@@ -88,11 +89,11 @@ object ToolCallParser {
         val pattern = arguments.string("pattern")
             ?: throw ToolException("invalid_arguments", "pattern is required")
         if (pattern.isBlank()) throw ToolException("invalid_arguments", "pattern is required")
-        val path = resolvePath(arguments.string("path"))
+        val path = resolvePath(arguments.string("path"), session)
         val max = (arguments["maxResults"]?.jsonPrimitive?.intOrNull ?: 200).coerceIn(1, 1000)
         // grep 没有命中时退出码是 1，这里补 true，避免把「没搜到」当成工具失败。
         val command = "grep -rIn -m $max -- ${quote(pattern)} ${quote(path)} || true"
-        return request(call, turn, session, command, WORKSPACE, 120_000L)
+        return request(call, turn, session, command, workspaceRoot(session), 120_000L)
     }
 
     private fun parseWrite(
@@ -101,7 +102,7 @@ object ToolCallParser {
         turn: TurnRecord,
         session: SessionRecord,
     ): ToolRequest {
-        val path = resolvePath(arguments.string("path"))
+        val path = resolvePath(arguments.string("path"), session)
         val content = arguments.string("content")
             ?: throw ToolException("invalid_arguments", "content is required")
         if (content.toByteArray(Charsets.UTF_8).size > MAX_WRITE_BYTES) {
@@ -110,9 +111,10 @@ object ToolCallParser {
         if (content.lineSequence().any { it.trim() == HEREDOC }) {
             throw ToolException("invalid_content", "内容里不能出现 $HEREDOC 这一行")
         }
-        val parent = path.substringBeforeLast('/', WORKSPACE).ifBlank { WORKSPACE }
+        val root = workspaceRoot(session)
+        val parent = path.substringBeforeLast('/', root).ifBlank { root }
         val command = "mkdir -p -- ${quote(parent)} && cat > ${quote(path)} <<'$HEREDOC'\n$content\n$HEREDOC"
-        return request(call, turn, session, command, WORKSPACE, 60_000L)
+        return request(call, turn, session, command, root, 60_000L)
     }
 
     private fun request(
@@ -132,23 +134,33 @@ object ToolCallParser {
         timeoutMs = timeoutMs,
     )
 
-    /** 把模型给的路径收拢到 /workspace 内；相对路径按工作区解析。 */
-    private fun resolvePath(raw: String?): String {
+    /**
+     * 把模型给的路径收拢到会话自己的工作区内。
+     *
+     * 模型始终把 `/workspace` 当成工作区根；服务端把它翻译成真实目录，例如
+     * `/workspace/cloud-file`，这样同一容器里的多个工作区不会串。
+     */
+    private fun resolvePath(raw: String?, session: SessionRecord): String {
+        val root = workspaceRoot(session)
         val value = raw?.trim()?.takeIf { it.isNotEmpty() } ?: "."
         if (value.length > 1024) throw ToolException("invalid_path", "path is too long")
-        val absolute = when {
-            value == "." -> WORKSPACE
+        val candidate = when {
+            value == "." || value == WORKSPACE -> root
+            value.startsWith("$WORKSPACE/") -> root + value.removePrefix(WORKSPACE)
             value.startsWith("/") -> value
-            else -> "$WORKSPACE/$value"
+            else -> "$root/$value"
         }
-        val segments = absolute.split('/').filter { it.isNotEmpty() }
-        if (segments.any { it == ".." }) throw ToolException("invalid_path", "path must stay inside /workspace")
+        val segments = candidate.split('/').filter { it.isNotEmpty() }
+        if (segments.any { it == ".." }) throw ToolException("invalid_path", "path must stay inside the workspace")
         val normalized = "/" + segments.joinToString("/")
-        if (normalized != WORKSPACE && !normalized.startsWith("$WORKSPACE/")) {
-            throw ToolException("invalid_path", "path must stay inside /workspace")
+        if (normalized != root && !normalized.startsWith("$root/")) {
+            throw ToolException("invalid_path", "path must stay inside the workspace")
         }
         return normalized
     }
+
+    private fun workspaceRoot(session: SessionRecord): String =
+        session.workspacePath?.trim()?.takeIf { it.startsWith("$WORKSPACE/") } ?: WORKSPACE
 
     private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 

@@ -5,7 +5,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
-import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 
 @Serializable
 data class ContainerFileEntry(
@@ -28,19 +29,45 @@ data class ContainerFileContent(
     val truncated: Boolean,
 )
 
+@Serializable
+data class WriteFileRequest(
+    val path: String,
+    val content: String,
+    val overwrite: Boolean = true,
+)
+
+@Serializable
+data class CreateDirectoryRequest(
+    val path: String,
+)
+
+@Serializable
+data class RenameEntryRequest(
+    val path: String,
+    val newName: String,
+)
+
+@Serializable
+data class CopyEntryRequest(
+    val path: String,
+    val targetPath: String,
+    val overwrite: Boolean = false,
+)
+
 /**
- * 云端容器的只读文件浏览。
+ * 云端工作区的读写入口。
  *
- * 容器的 /workspace 是宿主机上的 bind mount，直接读卷目录比在容器里跑 ls/stat 稳定：
- * 不依赖镜像里有没有 coreutils，也不会把文件名里的空格、引号交给 shell 解析。
- * 只开放 /workspace 子树，其余容器路径（/etc、/proc 等）不属于用户工作区，不从这里暴露。
+ * 工作区根是宿主机上的 bind mount 子目录，例如 `volumes/<profile>/workspace/cloud-file`。
+ * 所有 API 路径都相对工作区根，`/` 表示工作区自己；容器系统目录不从这里暴露。
  */
-class ContainerFileService(private val volumes: VolumeManager) {
-    fun list(profileId: String, path: String): ContainerFileListing {
-        val root = workspaceRoot(profileId)
+class ContainerFileService(
+    private val workspaces: WorkspaceService,
+) {
+    fun list(profileId: String, workspaceId: String, path: String): ContainerFileListing {
+        val root = workspaceRoot(profileId, workspaceId)
         val target = resolve(root, path)
         if (!Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
-            throw ContainerException(ContainerError("not_a_directory", "Not a directory: $path", 400))
+            throw fileError("not_a_directory", "Not a directory: $path", 400)
         }
         val entries = Files.newDirectoryStream(target).use { stream ->
             stream.mapNotNull { child ->
@@ -55,56 +82,142 @@ class ContainerFileService(private val volumes: VolumeManager) {
                 }.getOrNull()
             }.sortedWith(compareByDescending<ContainerFileEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
         }
-        return ContainerFileListing(path = normalizeContainerPath(path), entries = entries)
+        return ContainerFileListing(path = normalizePath(path), entries = entries)
     }
 
-    fun read(profileId: String, path: String, maxBytes: Long = 2L * 1024 * 1024): ContainerFileContent {
-        val root = workspaceRoot(profileId)
+    fun read(profileId: String, workspaceId: String, path: String, maxBytes: Long = 2L * 1024 * 1024): ContainerFileContent {
+        val root = workspaceRoot(profileId, workspaceId)
         val target = resolve(root, path)
         if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
-            throw ContainerException(ContainerError("not_a_file", "Not a file: $path", 400))
+            throw fileError("not_a_file", "Not a file: $path", 400)
         }
         val size = Files.size(target)
-        val bytes = Files.newInputStream(target).use { input ->
-            input.readNBytes(maxBytes.toInt())
-        }
+        val bytes = Files.newInputStream(target).use { input -> input.readNBytes(maxBytes.toInt()) }
         return ContainerFileContent(
-            path = normalizeContainerPath(path),
+            path = normalizePath(path),
             content = String(bytes, StandardCharsets.UTF_8),
             truncated = size > bytes.size,
         )
     }
 
-    private fun workspaceRoot(profileId: String): Path =
-        Paths.get(volumes.ensure(profileId).workspace).toAbsolutePath().normalize()
+    fun write(profileId: String, workspaceId: String, request: WriteFileRequest) {
+        val root = workspaceRoot(profileId, workspaceId)
+        val target = resolve(root, request.path)
+        if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("is_a_directory", "Target is a directory: ${request.path}", 400)
+        }
+        if (!request.overwrite && Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("file_exists", "File already exists: ${request.path}", 409)
+        }
+        target.parent?.let { Files.createDirectories(it) }
+        Files.write(
+            target,
+            request.content.toByteArray(StandardCharsets.UTF_8),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING,
+            StandardOpenOption.WRITE,
+        )
+    }
+
+    fun mkdir(profileId: String, workspaceId: String, path: String) {
+        val root = workspaceRoot(profileId, workspaceId)
+        val target = resolve(root, path)
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(target)) {
+            throw fileError("file_exists", "A file already exists at: $path", 409)
+        }
+        Files.createDirectories(target)
+    }
+
+    fun delete(profileId: String, workspaceId: String, path: String) {
+        val root = workspaceRoot(profileId, workspaceId)
+        val target = resolve(root, path)
+        if (target == root) throw fileError("invalid_path", "Cannot delete the workspace root", 400)
+        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) return
+        Files.walk(target).use { paths ->
+            paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+        }
+    }
+
+    fun rename(profileId: String, workspaceId: String, request: RenameEntryRequest) {
+        val root = workspaceRoot(profileId, workspaceId)
+        val source = resolve(root, request.path)
+        if (source == root) throw fileError("invalid_path", "Cannot rename the workspace root", 400)
+        val newName = request.newName.trim()
+        if (newName.isEmpty() || newName == "." || newName == ".." ||
+            newName.contains('/') || newName.contains('\\')
+        ) {
+            throw fileError("invalid_name", "Invalid entry name", 400)
+        }
+        val target = source.parent.resolve(newName).normalize()
+        ensureInside(root, target)
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("file_exists", "Target already exists: $newName", 409)
+        }
+        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    fun copy(profileId: String, workspaceId: String, request: CopyEntryRequest) {
+        val root = workspaceRoot(profileId, workspaceId)
+        val source = resolve(root, request.path)
+        val target = resolve(root, request.targetPath)
+        if (source == root || target == root) throw fileError("invalid_path", "Cannot copy onto the workspace root", 400)
+        if (target.startsWith(source)) throw fileError("invalid_path", "Cannot copy a directory into itself", 400)
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) && !request.overwrite) {
+            throw fileError("file_exists", "Target already exists", 409)
+        }
+        copyRecursively(source, target, request.overwrite)
+    }
+
+    private fun copyRecursively(source: Path, target: Path, overwrite: Boolean) {
+        if (Files.isDirectory(source, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                if (!overwrite) throw fileError("file_exists", "Target already exists", 409)
+                if (!Files.isDirectory(target)) Files.delete(target)
+            }
+            Files.createDirectories(target)
+            Files.newDirectoryStream(source).use { stream ->
+                stream.forEach { child ->
+                    copyRecursively(child, target.resolve(child.fileName.toString()), overwrite)
+                }
+            }
+        } else {
+            target.parent?.let { Files.createDirectories(it) }
+            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+
+    private fun workspaceRoot(profileId: String, workspaceId: String): Path =
+        workspaces.hostDir(profileId, workspaces.resolve(profileId, workspaceId)).toAbsolutePath().normalize()
 
     private fun resolve(root: Path, raw: String): Path {
-        val relative = normalizeContainerPath(raw).removePrefix("/workspace").trimStart('/')
-        val target = root.resolve(relative).normalize()
-        if (!target.startsWith(root)) {
-            throw ContainerException(ContainerError("invalid_path", "Path must stay inside /workspace", 400))
-        }
-        // 防止符号链接把读取带到工作区外；不存在时保留原路径让上层报 not found。
-        if (Files.exists(target)) {
-            val real = target.toRealPath()
-            if (!real.startsWith(root.toRealPath())) {
-                throw ContainerException(ContainerError("invalid_path", "Path escapes /workspace", 400))
-            }
-        }
+        val relative = normalizePath(raw).removePrefix("/").trimStart('/')
+        val target = if (relative.isBlank()) root else root.resolve(relative).normalize()
+        ensureInside(root, target)
         return target
     }
 
-    private fun normalizeContainerPath(raw: String): String {
-        val clean = raw.trim().ifBlank { "/workspace" }
-        val absolute = if (clean.startsWith("/")) clean else "/workspace/$clean"
-        if (absolute == "/workspace") return absolute
-        if (!absolute.startsWith("/workspace/")) {
-            throw ContainerException(ContainerError("invalid_path", "Path must stay inside /workspace", 400))
+    private fun ensureInside(root: Path, target: Path) {
+        if (!target.startsWith(root)) {
+            throw fileError("invalid_path", "Path must stay inside the workspace", 400)
         }
+        val rootReal = root.toRealPath()
+        val check = if (Files.exists(target)) target else generateSequence(target.parent) { it.parent }
+            .firstOrNull { Files.exists(it) } ?: root
+        if (!check.toRealPath().startsWith(rootReal)) {
+            throw fileError("invalid_path", "Path escapes the workspace", 400)
+        }
+    }
+
+    private fun normalizePath(raw: String): String {
+        val clean = raw.trim().ifBlank { "/" }
+        val absolute = if (clean.startsWith("/")) clean else "/$clean"
         val segments = absolute.split('/').filter { it.isNotEmpty() }
         if (segments.any { it == ".." }) {
-            throw ContainerException(ContainerError("invalid_path", "Path must stay inside /workspace", 400))
+            throw fileError("invalid_path", "Path must stay inside the workspace", 400)
         }
         return "/" + segments.joinToString("/")
     }
+
+    private fun fileError(code: String, message: String, status: Int) =
+        ContainerException(ContainerError(code, message, status))
 }

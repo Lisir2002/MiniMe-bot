@@ -660,6 +660,9 @@ fun AppNavigation(
     val activeCloudSession by agentViewModel.activeCloudSession.collectAsStateWithLifecycle()
     val cloudContainers by agentViewModel.cloudContainers.collectAsStateWithLifecycle()
     val containerTarget by agentViewModel.containerTarget.collectAsStateWithLifecycle()
+    val cloudBrowseWorkspaceName by agentViewModel.cloudBrowseWorkspaceName.collectAsStateWithLifecycle()
+    val cloudWorkspaces by agentViewModel.cloudWorkspaces.collectAsStateWithLifecycle()
+    val selectedCloudWorkspaceId by agentViewModel.selectedCloudWorkspaceId.collectAsStateWithLifecycle()
     val selectedCloudProfileId = containerTarget?.profileId
     // 会话列表跟随所选容器：本地看本地会话，某个云端容器就只看它的会话
     val scopedSessions = if (selectedCloudProfileId == null) sessions else emptyList()
@@ -800,7 +803,7 @@ fun AppNavigation(
     val openTreeEntry: (String) -> Unit = openTreeEntry@ { path ->
         val name = path.trimEnd('/').substringAfterLast('/')
         val ext = name.substringAfterLast('.', "").lowercase()
-        if (path.startsWith("cloud://")) {
+        if (path.startsWith("cloud://") || path.startsWith("cloud-config://")) {
             if (ext in PREVIEWABLE_IMAGE_EXTS || ext in INSTALLABLE_APK_EXTS) {
                 Toast.makeText(context, "云端文件暂支持文本预览", Toast.LENGTH_SHORT).show()
                 return@openTreeEntry
@@ -966,7 +969,20 @@ fun AppNavigation(
             fileOpPaths = fileOpPaths,
             clipboard = browseClipboard,
             pasteConflict = pasteConflict,
-            workspaceName = currentWorkspace?.name.orEmpty(),
+            workspaceName = if (selectedCloudProfileId != null) cloudBrowseWorkspaceName else currentWorkspace?.name.orEmpty(),
+            isCloudWorkspace = selectedCloudProfileId != null,
+            cloudWorkspaces = cloudWorkspaces,
+            selectedCloudWorkspaceId = selectedCloudWorkspaceId,
+            onSelectCloudWorkspace = { agentViewModel.selectCloudWorkspace(it) },
+            onCreateCloudWorkspace = { name, done ->
+                agentViewModel.createCloudWorkspace(name) { done(it != null) }
+            },
+            onRenameCloudWorkspace = { workspace, name ->
+                agentViewModel.renameCloudWorkspace(workspace, name)
+            },
+            onDeleteCloudWorkspace = { workspace, done ->
+                agentViewModel.deleteCloudWorkspace(workspace) { done(it) }
+            },
             onToggleExpand = { agentViewModel.toggleExpand(it) },
             onOpenFile = openTreeEntry,
             onRefreshBrowse = { agentViewModel.refreshBrowse() },
