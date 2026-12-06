@@ -35,7 +35,7 @@ class DockerToolExecutor(
     private val events: EventStore,
     private val approvals: ApprovalService,
     private val dataDir: Path,
-    private val approvalTimeoutMs: Long = 600_000L,
+    private val approvalTimeoutMs: Long = 1_800_000L,
     private val maxExecPerContainer: Int = 4,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()

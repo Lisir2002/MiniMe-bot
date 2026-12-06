@@ -264,6 +264,15 @@ class RealTurnExecutor(
                         toolCallId = call.id,
                         name = call.name,
                     )
+                    // 审批超时说明用户没来得及点，不是模型该自己找路绕过；
+                    // 继续把 denied 结果喂给模型，它会反复重试最后回一句「回答已提交」。
+                    if (toolResult.errorCode == "approval_expired") {
+                        throw ModelException(
+                            "approval_expired",
+                            "审批等待超时，这条命令没有执行。需要继续时请重新发送请求。",
+                            409,
+                        )
+                    }
                 }
             }
         }
