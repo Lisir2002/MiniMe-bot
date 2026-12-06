@@ -2313,25 +2313,6 @@ class AIAgentViewModel @Inject constructor(
     /** 只在会话本身切换时同步文件页，聊天轮次更新不把用户手动选的工作区弹回去。 */
     private var lastCloudSessionWorkspaceSyncId: String? = null
 
-    init {
-        // 进程重建后仍停在云端容器：先把该容器的工作区列表拉回来，文件页才能落到 cloud-file。
-        cloudPrefs.containerProfileId()?.let { profileId ->
-            viewModelScope.launch { refreshCloudWorkspaces(profileId) }
-        }
-        // 冷启动恢复的云端会话可能绑在 legacy 等工作区：文件页要跟着会话走，而不是固定 cloud-file。
-        viewModelScope.launch {
-            activeCloudSession.collect { session ->
-                if (session == null || session.workspaceId.isNullOrBlank()) return@collect
-                if (session.id == lastCloudSessionWorkspaceSyncId) return@collect
-                lastCloudSessionWorkspaceSyncId = session.id
-                val target = _cloudBrowseTarget.value
-                if (target?.profileId == session.profileId && target.workspaceId != session.workspaceId) {
-                    refreshCloudWorkspaces(session.profileId, preferredWorkspaceId = session.workspaceId)
-                }
-            }
-        }
-    }
-
     /**
      * 直接以持久化的容器初始化：进程被杀后重开，侧边栏仍停在同一个云端容器，
      * 不必每次手动点一下容器才看得到云端会话列表。
@@ -2352,6 +2333,25 @@ class AIAgentViewModel @Inject constructor(
     val activeCloudSession: StateFlow<CloudSessionSummary?> = cloudChat.state
         .map { it.session }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    init {
+        // 进程重建后仍停在云端容器：先把该容器的工作区列表拉回来，文件页才能落到 cloud-file。
+        cloudPrefs.containerProfileId()?.let { profileId ->
+            viewModelScope.launch { refreshCloudWorkspaces(profileId) }
+        }
+        // 冷启动恢复的云端会话可能绑在 legacy 等工作区：文件页要跟着会话走，而不是固定 cloud-file。
+        viewModelScope.launch {
+            activeCloudSession.collect { session ->
+                if (session == null || session.workspaceId.isNullOrBlank()) return@collect
+                if (session.id == lastCloudSessionWorkspaceSyncId) return@collect
+                lastCloudSessionWorkspaceSyncId = session.id
+                val target = _cloudBrowseTarget.value
+                if (target?.profileId == session.profileId && target.workspaceId != session.workspaceId) {
+                    refreshCloudWorkspaces(session.profileId, preferredWorkspaceId = session.workspaceId)
+                }
+            }
+        }
+    }
 
     val cloudPendingApproval: StateFlow<CloudPendingApproval?> = cloudChat.state
         .map { it.pendingApproval }
