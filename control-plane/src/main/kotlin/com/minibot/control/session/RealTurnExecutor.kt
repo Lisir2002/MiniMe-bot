@@ -8,6 +8,7 @@ import com.minibot.control.model.ModelService
 import com.minibot.control.model.ModelToolCall
 import com.minibot.control.model.ResolvedModelBinding
 import com.minibot.control.tool.ToolCallParser
+import com.minibot.control.tool.ToolCallTextParser
 import com.minibot.control.tool.ToolCatalog
 import com.minibot.control.tool.ToolException
 import com.minibot.control.tool.ToolExecutor
@@ -104,18 +105,16 @@ class RealTurnExecutor(
                 turnId = turn.id,
                 messageId = messageId,
             )
-            val result = try {
-                gateway.stream(
-                    binding = binding,
-                    request = ModelCallRequest(
-                        model = binding.definition.model,
-                        messages = conversation,
-                        tools = if (tools != null) ToolCatalog.definitions() else emptyList(),
-                        // 输出上限按上下文预算放大：32K 上下文给 8K，长上下文模型最多给 16K。
-                        // 默认的 4K 在生成整文件时会中途截断，工具参数只剩半截。
-                        maxTokens = (binding.definition.contextWindow / 4).coerceIn(4_096, 16_384),
-                    ),
-                ) { delta ->
+            val request = ModelCallRequest(
+                model = binding.definition.model,
+                messages = conversation,
+                tools = if (tools != null) ToolCatalog.definitions() else emptyList(),
+                // 输出上限按上下文预算放大：32K 上下文给 8K，长上下文模型最多给 16K。
+                // 默认的 4K 在生成整文件时会中途截断，工具参数只剩半截。
+                maxTokens = (binding.definition.contextWindow / 4).coerceIn(4_096, 16_384),
+            )
+            var result = try {
+                gateway.stream(binding = binding, request = request) { delta ->
                     buffer.append(delta)
                 }
             } catch (error: Exception) {
@@ -140,7 +139,33 @@ class RealTurnExecutor(
                 throw error
             }
 
+            // 有些网关会忽略 max_tokens 或按 4K 硬截断。先把已生成内容拼回去，
+            // 让模型从中断处续写，最多续三轮；长文件通常一到两轮就能写完。
+            var accumulated = result.text
+            var continuations = 0
+            while (result.finishReason == "length" && result.toolCalls.isEmpty() && continuations < 3) {
+                continuations++
+                val continued = conversation +
+                    ModelGatewayMessage(role = "assistant", content = accumulated) +
+                    ModelGatewayMessage(
+                        role = "user",
+                        content = "上一条输出因长度上限被截断。请从中断处继续，只输出剩余内容，" +
+                            "不要重复已输出部分，不要解释，并补上完整的结尾。",
+                    )
+                val next = gateway.stream(binding = binding, request = request.copy(messages = continued)) { delta ->
+                    buffer.append(delta)
+                }
+                accumulated += next.text
+                result = next.copy(text = accumulated)
+            }
             buffer.flush()
+            // 少数模型会把工具调用写成文本格式；完整闭合的块直接转成标准调用。
+            if (result.toolCalls.isEmpty()) {
+                val parsed = ToolCallTextParser.parse(result.text)
+                if (parsed.calls.isNotEmpty()) {
+                    result = result.copy(text = parsed.text, toolCalls = parsed.calls)
+                }
+            }
             if (result.finishReason == "length") {
                 // 输出被上限截断时工具调用参数必然不完整，不能当成正常回复收尾。
                 // 之前这里会直接 return，界面留下一段原始 <tool_call> 文本，任务看似完成实际没落盘。
