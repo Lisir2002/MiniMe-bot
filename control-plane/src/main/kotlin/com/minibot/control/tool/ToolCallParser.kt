@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -40,6 +41,7 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.FS_LIST -> parseList(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.FS_SEARCH -> parseSearch(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.FS_WRITE -> parseWrite(call, canonical, arguments, turn, session)
+            com.minibot.kernel.ToolPolicy.FS_EDIT -> parseEdit(call, canonical, arguments, turn, session)
             else -> throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
         }
     }
@@ -149,6 +151,55 @@ object ToolCallParser {
         }
         val command = "${existsGuard}mkdir -p -- ${quote(parent)} && cat > ${quote(path)} <<'$HEREDOC'\n$content\n$HEREDOC"
         return request(call, canonical, turn, session, command, root, 60_000L)
+    }
+
+    private fun parseEdit(
+        call: ModelToolCall,
+        canonical: String,
+        arguments: Map<String, JsonElement>,
+        turn: TurnRecord,
+        session: SessionRecord,
+    ): ToolRequest {
+        val containerPath = resolvePath(arguments.string("path"), session)
+        val root = workspaceRoot(session)
+        val relative = when {
+            containerPath == root -> throw ToolException("invalid_path", "不能直接编辑工作区根目录")
+            containerPath.startsWith("$root/") -> containerPath.removePrefix("$root/")
+            else -> throw ToolException("invalid_path", "path must stay inside the workspace")
+        }
+        val rawEdits = arguments["edits"] as? kotlinx.serialization.json.JsonArray
+            ?: throw ToolException("invalid_arguments", "edits is required")
+        if (rawEdits.isEmpty()) throw ToolException("invalid_arguments", "edits is required")
+        if (rawEdits.size > 32) throw ToolException("invalid_arguments", "一次最多提交 32 个编辑")
+        val edits = rawEdits.mapIndexed { index, element ->
+            val obj = element as? kotlinx.serialization.json.JsonObject
+                ?: throw ToolException("invalid_arguments", "第 ${index + 1} 个编辑必须是对象")
+            val oldString = obj["old_string"]?.jsonPrimitive?.contentOrNull
+                ?: throw ToolException("invalid_arguments", "第 ${index + 1} 个编辑缺少 old_string")
+            val newString = obj["new_string"]?.jsonPrimitive?.contentOrNull
+                ?: throw ToolException("invalid_arguments", "第 ${index + 1} 个编辑缺少 new_string")
+            if (oldString.isEmpty()) {
+                throw ToolException("invalid_arguments", "第 ${index + 1} 个编辑的 old_string 不能为空")
+            }
+            if (oldString == newString) {
+                throw ToolException("invalid_arguments", "第 ${index + 1} 个编辑没有产生变化")
+            }
+            TextEdit(
+                oldString = oldString,
+                newString = newString,
+                replaceAll = obj["replace_all"]?.jsonPrimitive?.booleanOrNull == true,
+            )
+        }
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "editFile $containerPath",
+            cwd = root,
+            timeoutMs = 60_000L,
+            fileEdit = FileEditRequest(relative, edits),
+        )
     }
 
     /** 把本地 list 的 args 语法翻译成一条受约束的 ls 命令。 */
@@ -316,6 +367,7 @@ object ToolCallParser {
         cwd: String?,
         timeoutMs: Long,
         elevate: Boolean = false,
+        fileEdit: FileEditRequest? = null,
     ): ToolRequest = ToolRequest(
         callId = call.id,
         turnId = turn.id,
@@ -325,6 +377,7 @@ object ToolCallParser {
         cwd = cwd,
         timeoutMs = timeoutMs,
         elevate = elevate,
+        fileEdit = fileEdit,
     )
 
     /**

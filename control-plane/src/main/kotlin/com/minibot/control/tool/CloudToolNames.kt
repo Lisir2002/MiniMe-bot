@@ -11,6 +11,7 @@ object CloudToolNames {
     const val LIST = "list"
     const val SEARCH = "search"
     const val WRITE_FILE = "writeFile"
+    const val EDIT_FILE = "editFile"
     const val BASH = "Bash"
 
     private val aliases = mapOf(
@@ -22,6 +23,8 @@ object CloudToolNames {
         "fs.search" to ToolPolicy.FS_SEARCH,
         WRITE_FILE to ToolPolicy.FS_WRITE,
         "fs.write" to ToolPolicy.FS_WRITE,
+        EDIT_FILE to ToolPolicy.FS_EDIT,
+        "fs.edit" to ToolPolicy.FS_EDIT,
         BASH to ToolPolicy.SHELL_EXEC,
         "shell.exec" to ToolPolicy.SHELL_EXEC,
     )
@@ -31,6 +34,7 @@ object CloudToolNames {
         ToolPolicy.FS_LIST to LIST,
         ToolPolicy.FS_SEARCH to SEARCH,
         ToolPolicy.FS_WRITE to WRITE_FILE,
+        ToolPolicy.FS_EDIT to EDIT_FILE,
         ToolPolicy.SHELL_EXEC to BASH,
     )
 

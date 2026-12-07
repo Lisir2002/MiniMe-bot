@@ -111,6 +111,7 @@ fun main(args: Array<String>) {
         containers = containerManager,
         events = eventStore,
         approvals = approvalService,
+        containerFiles = containerFileService,
         dataDir = config.dataDir,
     )
     val turnScheduler = TurnScheduler(

@@ -90,9 +90,37 @@ class ToolCallParserTest {
     @Test
     fun `definitions use local container names`() {
         assertEquals(
-            listOf("readFile", "list", "search", "writeFile", "Bash"),
+            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash"),
             ToolCatalog.definitions().map { it.name },
         )
+    }
+
+    @Test
+    fun `editFile parses exact edits and maps workspace path`() {
+        val request = ToolCallParser.parse(
+            call(
+                "editFile",
+                """{"path":"/workspace/app/Main.kt","edits":[{"old_string":"fun a()","new_string":"fun b()","replace_all":true}]}""",
+            ),
+            turn,
+            session,
+        )
+        assertEquals("editFile", request.tool)
+        assertEquals("app/Main.kt", request.fileEdit?.path)
+        assertEquals(1, request.fileEdit?.edits?.size)
+        assertEquals(true, request.fileEdit?.edits?.first()?.replaceAll)
+        assertEquals("editFile /workspace/app/Main.kt", request.command)
+    }
+
+    @Test
+    fun `editFile rejects path outside workspace`() {
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(
+                call("editFile", """{"path":"/etc/passwd","edits":[{"old_string":"a","new_string":"b"}]}"""),
+                turn,
+                session,
+            )
+        }
     }
 
     @Test

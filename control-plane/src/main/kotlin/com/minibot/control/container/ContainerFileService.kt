@@ -30,6 +30,15 @@ data class ContainerFileContent(
     val truncated: Boolean,
 )
 
+data class EditOutcome(
+    val path: String,
+    val edits: Int,
+    val replacements: Int,
+    val totalLines: Int,
+    val addedLines: Int,
+    val removedLines: Int,
+)
+
 @Serializable
 data class WriteFileRequest(
     val path: String,
@@ -167,6 +176,92 @@ class ContainerFileService(
             StandardOpenOption.CREATE,
             StandardOpenOption.TRUNCATE_EXISTING,
             StandardOpenOption.WRITE,
+        )
+    }
+
+    /**
+     * 精确字符串替换。所有编辑先在内存里顺序应用，任一处失败都不写盘；
+     * 匹配时允许 LF/CRLF 差异，写回沿用文件原有的换行格式。
+     */
+    fun edit(
+        profileId: String,
+        workspaceId: String,
+        path: String,
+        edits: List<Pair<String, Pair<String, Boolean>>>,
+    ): EditOutcome {
+        val root = workspaceRoot(profileId, workspaceId)
+        val target = resolve(root, path)
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("not_a_file", "Not a file: $path", 404)
+        }
+        if (Files.size(target) > 4L * 1024 * 1024) {
+            throw fileError("file_too_large", "File is too large to edit: $path", 413)
+        }
+        val original = String(Files.readAllBytes(target), StandardCharsets.UTF_8)
+        val crlf = original.contains("\r\n")
+        var content = if (crlf) original.replace("\r\n", "\n") else original
+        var replacements = 0
+        var addedLines = 0
+        var removedLines = 0
+        edits.forEachIndexed { index, (oldRaw, newPair) ->
+            val oldString = if (crlf) oldRaw.replace("\r\n", "\n") else oldRaw
+            val newString = if (crlf) newPair.first.replace("\r\n", "\n") else newPair.first
+            val replaceAll = newPair.second
+            if (oldString.isEmpty()) {
+                throw fileError("empty_old_string", "第 ${index + 1} 个编辑的 old_string 不能为空", 400)
+            }
+            if (oldString == newString) {
+                throw fileError("no_op", "第 ${index + 1} 个编辑的 old_string 与 new_string 相同", 400)
+            }
+            var occurrences = 0
+            var cursor = 0
+            while (true) {
+                val hit = content.indexOf(oldString, cursor)
+                if (hit < 0) break
+                occurrences++
+                cursor = hit + oldString.length
+            }
+            if (occurrences == 0) {
+                throw fileError("no_match", "第 ${index + 1} 个编辑未在文件中找到 old_string", 409)
+            }
+            if (occurrences > 1 && !replaceAll) {
+                throw fileError("multiple_matches", "第 ${index + 1} 个编辑匹配到 $occurrences 处，请提供更长的唯一上下文，或设置 replace_all=true", 409)
+            }
+            val lineDelta = newString.count { it == '\n' } - oldString.count { it == '\n' }
+            if (lineDelta > 0) addedLines += lineDelta else removedLines += -lineDelta
+            if (replaceAll) {
+                content = content.replace(oldString, newString)
+                replacements += occurrences
+            } else {
+                val hit = content.indexOf(oldString)
+                content = content.substring(0, hit) + newString + content.substring(hit + oldString.length)
+                replacements++
+            }
+        }
+        if (content == (if (crlf) original.replace("\r\n", "\n") else original)) {
+            throw fileError("no_change", "编辑后文件内容没有变化", 400)
+        }
+        val bytes = (if (crlf) content.replace("\n", "\r\n") else content).toByteArray(StandardCharsets.UTF_8)
+        val permissions = runCatching { Files.getPosixFilePermissions(target) }.getOrNull()
+        val temp = Files.createTempFile(target.parent, ".edit-", ".tmp")
+        try {
+            Files.write(temp, bytes, StandardOpenOption.WRITE)
+            if (permissions != null) runCatching { Files.setPosixFilePermissions(temp, permissions) }
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+        return EditOutcome(
+            path = normalizePath(path),
+            edits = edits.size,
+            replacements = replacements,
+            totalLines = content.count { it == '\n' } + if (content.endsWith("\n")) 0 else 1,
+            addedLines = addedLines,
+            removedLines = removedLines,
         )
     }
 

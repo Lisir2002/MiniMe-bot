@@ -1,6 +1,7 @@
 package com.minibot.control.tool
 
 import com.minibot.control.container.ContainerException
+import com.minibot.control.container.ContainerFileService
 import com.minibot.control.container.ContainerService
 import com.minibot.control.container.DockerEngine
 import com.minibot.control.session.EventStore
@@ -34,6 +35,7 @@ class DockerToolExecutor(
     private val containers: ContainerService,
     private val events: EventStore,
     private val approvals: ApprovalService,
+    private val containerFiles: ContainerFileService? = null,
     private val dataDir: Path,
     private val approvalTimeoutMs: Long = 1_800_000L,
     private val maxExecPerContainer: Int = 4,
@@ -65,9 +67,10 @@ class DockerToolExecutor(
         // 读操作永远不会因为文件名里带 sudo 之类的词就被要求审批。
         val canonical = CloudToolNames.canonical(request.tool) ?: request.tool
         val risk = when (ToolPolicy.classOf(canonical)) {
-            // fs.write 在解析阶段就被限制在 /workspace 内，写的是会话自己的沙箱；
-            // 再让每个文件都弹一次审批只会把批量写文件卡成十几条空卡片。
-            ToolClass.READ, ToolClass.WRITE -> ToolRisk.SAFE
+            // 与本地 BUILD 模式一致：读操作直接放行，写文件和命令默认询问；
+            // 命令里的灾难性删除仍升级为 DANGER，交给审批层一次性确认。
+            ToolClass.READ -> ToolRisk.SAFE
+            ToolClass.WRITE -> ToolRisk.CONFIRM
             ToolClass.EXEC -> ShellRiskClassifier.classify(request.command)
         }
         val timeoutMs = request.timeoutMs.coerceIn(1_000L, 1_800_000L)
@@ -110,7 +113,7 @@ class DockerToolExecutor(
                 throw ToolException("approval_turn_mismatch", "Approval belongs to another turn", 409)
             }
             approval.status
-        } else if (risk == ToolRisk.DANGER || request.elevate) {
+        } else if (risk != ToolRisk.SAFE || request.elevate) {
             createdApproval = approvals.request(
                 turnId = turn.id,
                 sessionId = session.id,
@@ -155,6 +158,10 @@ class DockerToolExecutor(
                 approvalPending = pending,
                 approvalId = approvalId ?: createdApproval?.id,
             )
+        }
+
+        if (request.fileEdit != null) {
+            return executeFileEdit(turn, session, request, startedAt)
         }
 
         val summary = try {
@@ -240,20 +247,107 @@ class DockerToolExecutor(
         }
     }
 
+    private fun executeFileEdit(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val edit = request.fileEdit
+        if (edit == null) {
+            val result = failedResult(request.callId, startedAt, "invalid_arguments")
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, result),
+            )
+            return result
+        }
+        val workspaceId = session.workspaceId
+        if (workspaceId == null) {
+            val result = failedResult(request.callId, startedAt, "workspace_missing")
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, result),
+            )
+            return result
+        }
+        return try {
+            val files = containerFiles ?: throw ToolException("file_service_unavailable", "File service is unavailable")
+            val outcome = files.edit(
+                profileId = session.profileId,
+                workspaceId = workspaceId,
+                path = edit.path,
+                edits = edit.edits.map { TextEdit(it.oldString, it.newString, it.replaceAll) }
+                    .map { it.oldString to (it.newString to it.replaceAll) },
+            )
+            val text = "edited ${outcome.path} (${outcome.replacements} replacements, " +
+                "${outcome.totalLines} lines, +${outcome.addedLines}/-${outcome.removedLines})"
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = text,
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+            )
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.completed",
+                payloadJson = resultPayload(request, result),
+            )
+            result
+        } catch (error: ContainerException) {
+            val result = failedResult(request.callId, startedAt, error.error.code)
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, result),
+            )
+            result
+        } catch (error: Exception) {
+            val result = failedResult(request.callId, startedAt, "tool_execution_failed")
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, result),
+            )
+            result
+        }
+    }
+
     private fun validate(request: ToolRequest, session: SessionRecord) {
         if (request.tool !in SUPPORTED_TOOLS) {
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")
         }
-        if (request.command.isBlank() || request.command.length > 32_768) {
+        if (request.fileEdit == null && (request.command.isBlank() || request.command.length > 32_768)) {
             throw ToolException("invalid_command", "Command must be between 1 and 32768 characters")
+        }
+        request.fileEdit?.let { edit ->
+            if (edit.path.isBlank() || edit.path.split('/').any { it == ".." }) {
+                throw ToolException("invalid_path", "Edit path must stay inside the workspace")
+            }
+            if (edit.edits.isEmpty()) throw ToolException("invalid_arguments", "edits is required")
         }
         val root = session.workspacePath ?: "/workspace"
         val cwd = request.cwd ?: root
         if ((cwd != root && !cwd.startsWith("$root/")) || cwd.split('/').any { it == ".." }) {
             throw ToolException("invalid_cwd", "cwd must stay inside the workspace")
         }
-        if (request.timeoutMs !in 1_000L..600_000L) {
-            throw ToolException("invalid_timeout", "timeoutMs must be between 1 and 600 seconds")
+        if (request.timeoutMs !in 1_000L..1_800_000L) {
+            throw ToolException("invalid_timeout", "timeoutMs must be between 1 and 1800 seconds")
         }
     }
 
@@ -309,6 +403,7 @@ class DockerToolExecutor(
             ToolPolicy.FS_LIST,
             ToolPolicy.FS_SEARCH,
             ToolPolicy.FS_WRITE,
+            ToolPolicy.FS_EDIT,
         )
     }
 }
@@ -334,12 +429,17 @@ class ShellRiskClassifier {
             Regex("""\buseradd\b|\buserdel\b|\bpasswd\s+"""),
         )
 
+        private val safeCommand = Regex(
+            """^(?:echo|ls|cat|head|tail|grep|rg|pwd|wc|stat|file|du|df|sed\s+-n|whoami|date|uname|printenv|which|command\s+-v)(?:\s+[^;&|<>`]*)?$"""
+        )
+        private val safeGit = Regex("""^git\s+(?:status|diff|log|show|branch|rev-parse)(?:\s+[^;&|<>`]*)?$""")
+
         fun classify(command: String): ToolRisk {
-            return if (dangerPatterns.any { it.containsMatchIn(command) }) {
-                ToolRisk.DANGER
-            } else {
-                ToolRisk.SAFE
+            if (dangerPatterns.any { it.containsMatchIn(command) }) return ToolRisk.DANGER
+            if (safeCommand.matches(command.trim()) || safeGit.matches(command.trim())) {
+                return ToolRisk.SAFE
             }
+            return ToolRisk.CONFIRM
         }
     }
 }

@@ -7,6 +7,18 @@ enum class ToolRisk {
     DANGER,
 }
 
+data class TextEdit(
+    val oldString: String,
+    val newString: String,
+    val replaceAll: Boolean = false,
+)
+
+data class FileEditRequest(
+    /** 相对工作区根的路径；由解析层从 /workspace/... 映射而来。 */
+    val path: String,
+    val edits: List<TextEdit>,
+)
+
 data class ToolRequest(
     val callId: String,
     val turnId: String,
@@ -17,6 +29,8 @@ data class ToolRequest(
     val timeoutMs: Long,
     /** 模型显式申请一次性提权；云端没有本地那套前置拦截，仍交给审批层做人工确认。 */
     val elevate: Boolean = false,
+    /** 非空时由控制面直接读写工作区文件，不依赖容器命令。 */
+    val fileEdit: FileEditRequest? = null,
 )
 
 data class ToolResult(

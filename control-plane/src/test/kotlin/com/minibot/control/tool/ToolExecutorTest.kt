@@ -254,9 +254,9 @@ private class InMemoryApprovalStore : ApprovalStore {
 
 class ShellRiskClassifierTest {
     @Test
-    fun `ordinary code with async function is safe`() {
+    fun `ordinary code still needs confirmation`() {
         val command = "cd /workspace && python3 - <<'EOF'\nasync function render() { return 1 }\nEOF"
-        assertEquals(ToolRisk.SAFE, ShellRiskClassifier.classify(command))
+        assertEquals(ToolRisk.CONFIRM, ShellRiskClassifier.classify(command))
     }
 
     @Test

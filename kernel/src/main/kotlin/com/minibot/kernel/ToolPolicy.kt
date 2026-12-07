@@ -20,11 +20,12 @@ object ToolPolicy {
     const val FS_LIST = "fs.list"
     const val FS_SEARCH = "fs.search"
     const val FS_WRITE = "fs.write"
+    const val FS_EDIT = "fs.edit"
     const val SHELL_EXEC = "shell.exec"
 
     fun classOf(tool: String): ToolClass = when (tool) {
         FS_READ, FS_LIST, FS_SEARCH -> ToolClass.READ
-        FS_WRITE -> ToolClass.WRITE
+        FS_WRITE, FS_EDIT -> ToolClass.WRITE
         else -> ToolClass.EXEC
     }
 

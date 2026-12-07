@@ -80,6 +80,45 @@ object ToolCatalog {
         }
     """.trimIndent()
 
+    private val editFileParameters = """
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "文件路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。"
+            },
+            "edits": {
+              "type": "array",
+              "description": "要应用的编辑列表，按顺序依次生效，每个编辑在前一个的结果上匹配。",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "old_string": {
+                    "type": "string",
+                    "description": "要被替换的原文，除 LF/CRLF 换行差异外需与文件当前内容精确匹配（含缩进）。"
+                  },
+                  "new_string": {
+                    "type": "string",
+                    "description": "替换后的新内容，换行沿用匹配区域或文件的换行格式。传空字符串表示删除。"
+                  },
+                  "replace_all": {
+                    "type": "boolean",
+                    "description": "是否替换该 old_string 的全部匹配项。默认 false（要求唯一匹配）。"
+                  }
+                },
+                "required": ["old_string", "new_string"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["path", "edits"],
+          "additionalProperties": false
+        }
+    """.trimIndent()
+
     private val bashParameters = """
         {
           "type": "object",
@@ -125,6 +164,11 @@ object ToolCatalog {
                 name = CloudToolNames.WRITE_FILE,
                 description = "写入完整文件内容，文件不存在时自动创建（含父目录）。局部修改请用 editFile。",
                 parametersJson = writeFileParameters,
+            ),
+            ModelToolDefinition(
+                name = CloudToolNames.EDIT_FILE,
+                description = "按精确字符串匹配局部修改已有文件，是修改文件的首选。edits 可一次提交多处修改，整批原子生效（任一处失败则全部回滚）。整文件重写用 writeFile。",
+                parametersJson = editFileParameters,
             ),
             ModelToolDefinition(
                 name = CloudToolNames.BASH,

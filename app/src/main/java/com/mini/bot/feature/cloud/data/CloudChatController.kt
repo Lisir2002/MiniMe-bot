@@ -21,12 +21,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 
 /** 云端待审批：一条高风险工具调用正卡在服务端等用户决定。 */
 @kotlinx.serialization.Serializable
@@ -297,7 +295,7 @@ class CloudChatController(
                     approvalId = it.approvalId,
                     command = it.text,
                     risk = it.risk,
-                    toolName = it.toolName,
+                    toolName = CloudToolProjection.name(it.toolName),
                 )
             },
         )
@@ -362,9 +360,9 @@ class CloudChatController(
                                 id = "tool-$callId",
                                 kind = CloudChatItem.Kind.Tool,
                                 text = tool,
-                                toolName = tool,
+                                toolName = CloudToolProjection.name(tool),
                                 toolCallId = callId,
-                                command = toolCommand(call.textValue("arguments").orEmpty()),
+                                command = toolCommand(tool, call.textValue("arguments").orEmpty()),
                                 status = "RUNNING",
                                 createdAtMillis = createdAt,
                             )
@@ -413,11 +411,13 @@ class CloudChatController(
             runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull()
         } ?: 0L
 
-    private fun toolCommand(arguments: String): String {
+    private fun toolCommand(tool: String, arguments: String): String {
         if (arguments.isBlank()) return ""
         return runCatching {
             val obj = json.parseToJsonElement(arguments) as JsonObject
-            obj.textValue("command").orEmpty()
+            obj.textValue("command")?.takeIf { it.isNotBlank() }
+                ?: obj.textValue("path")?.let { "${CloudToolProjection.name(tool)} $it" }
+                ?: obj.textValue("args").orEmpty()
         }.getOrDefault("")
     }
 
@@ -638,7 +638,7 @@ class CloudChatController(
                     approvalId = it.approvalId,
                     command = it.text,
                     risk = it.risk,
-                    toolName = it.toolName,
+                    toolName = CloudToolProjection.name(it.toolName),
                 )
             },
         )
@@ -696,8 +696,8 @@ class CloudChatController(
                 role = MessageRole.TOOL,
                 content = item.output,
                 timestamp = timestamp,
-                toolName = item.toolName.ifBlank { SHELL_TOOL_NAME },
-                toolArgs = buildJsonObject { put("command", item.command) }.toString(),
+                toolName = CloudToolProjection.name(item.toolName.ifBlank { SHELL_TOOL_NAME }),
+                toolArgs = CloudToolProjection.args(item.toolName, item.command),
                 isError = item.status == "FAILED",
                 origin = MessageOrigin.CLOUD,
             )
