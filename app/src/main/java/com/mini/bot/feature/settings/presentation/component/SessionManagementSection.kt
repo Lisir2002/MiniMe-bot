@@ -145,12 +145,20 @@ private sealed interface PendingConfirmMove {
 internal fun SessionManagementSectionHost(
     viewModel: SessionManagementViewModel,
     selection: ListSelectionState,
+    activeCloudProfileId: String?,
     onOpenDetail: (String) -> Unit,
     onOpenInChat: (Workspace, String) -> Unit,
+    onOpenCloudSession: (com.mini.bot.feature.cloud.data.CloudSessionSummary) -> Unit,
     onFollowMovedSession: (Workspace, String) -> Unit,
     onStopAllAndCloseTerminal: () -> Unit,
     onSessionsMutated: () -> Unit
 ) {
+    LaunchedEffect(activeCloudProfileId) {
+        viewModel.setActiveCloudProfile(activeCloudProfileId)
+        // 云端容器切换后重新拉一次，保证“当前环境”和“云端”页签不展示上一个容器的缓存。
+        if (activeCloudProfileId != null) viewModel.refreshCloudSessions()
+    }
+    LaunchedEffect(Unit) { viewModel.refreshCloudSessions() }
     val allBuckets by viewModel.allBuckets.collectAsStateWithLifecycle()
     val filteredBuckets by viewModel.filteredBuckets.collectAsStateWithLifecycle()
     val scopeFilter by viewModel.scopeFilter.collectAsStateWithLifecycle()
@@ -159,6 +167,7 @@ internal fun SessionManagementSectionHost(
     val messageCounts by viewModel.messageCounts.collectAsStateWithLifecycle()
     val subSessionsByParent by viewModel.subSessionsByParent.collectAsStateWithLifecycle()
     val activeOrQueuedIds by viewModel.activeOrQueuedSessionIds.collectAsStateWithLifecycle()
+    val cloudError by viewModel.cloudError.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -198,6 +207,21 @@ internal fun SessionManagementSectionHost(
 
     val allRootSessions = remember(allBuckets) {
         allBuckets.flatMap { it.sessions }.associateBy { it.id }
+    }
+    val bucketBySessionId = remember(allBuckets) {
+        allBuckets.flatMap { bucket -> bucket.sessions.map { it.id to bucket } }.toMap()
+    }
+    val cloudSessionIds = remember(allBuckets) {
+        allBuckets.filter { it.source.isCloud }.flatMap { bucket -> bucket.sessions.map { it.id } }.toSet()
+    }
+    fun openManagedSession(sessionId: String) {
+        val bucket = bucketBySessionId[sessionId]
+        if (bucket?.source?.isCloud == true) {
+            viewModel.cloudSummary(sessionId)?.let(onOpenCloudSession)
+        } else {
+            viewModel.openSessionDetail(sessionId)
+            onOpenDetail(sessionId)
+        }
     }
     val visibleSelectableIds = remember(filteredBuckets) {
         filteredBuckets.flatMap { bucket -> bucket.sessions.map { it.id } }
@@ -278,11 +302,10 @@ internal fun SessionManagementSectionHost(
         messageCounts = messageCounts,
         subSessionsByParent = subSessionsByParent,
         activeOrQueuedIds = activeOrQueuedIds,
+        cloudSessionIds = cloudSessionIds,
+        cloudError = cloudError,
         selection = selection,
-        onOpenDetail = { sessionId ->
-            viewModel.openSessionDetail(sessionId)
-            onOpenDetail(sessionId)
-        },
+        onOpenDetail = { sessionId -> openManagedSession(sessionId) },
         onLongClickSession = { session, bucket ->
             menuSession = session to bucket
         },
@@ -298,27 +321,37 @@ internal fun SessionManagementSectionHost(
     )
 
     menuSession?.let { (session, bucket) ->
+        val isCloud = bucket.source.isCloud
         ManagedSessionActionSheet(
             session = session,
             bucket = bucket,
             isBusy = session.id in activeOrQueuedIds,
-            canMove = allBuckets.size > 1,
+            canMove = !isCloud && allBuckets.count { !it.source.isCloud } > 1,
+            canExport = !isCloud,
             onViewContent = {
                 menuSession = null
-                viewModel.openSessionDetail(session.id)
-                onOpenDetail(session.id)
+                openManagedSession(session.id)
             },
-            onOpenInChat = if (bucket.workspace != null && bucket.isAvailable) {
-                {
-                    val targetWs = bucket.workspace
-                    menuSession = null
-                    if (viewModel.needsSwitchConfirmation(targetWs)) {
-                        pendingConfirmMove = PendingConfirmMove.OpenInChat(targetWs, session.id)
-                    } else {
-                        onOpenInChat(targetWs, session.id)
+            onOpenInChat = when {
+                isCloud -> {
+                    {
+                        menuSession = null
+                        viewModel.cloudSummary(session.id)?.let(onOpenCloudSession)
                     }
                 }
-            } else null,
+                bucket.workspace != null && bucket.isAvailable -> {
+                    {
+                        val targetWs = bucket.workspace
+                        menuSession = null
+                        if (viewModel.needsSwitchConfirmation(targetWs)) {
+                            pendingConfirmMove = PendingConfirmMove.OpenInChat(targetWs, session.id)
+                        } else {
+                            onOpenInChat(targetWs, session.id)
+                        }
+                    }
+                }
+                else -> null
+            },
             onMoveToWorkspace = {
                 menuSession = null
                 if (session.id in activeOrQueuedIds) {
@@ -360,7 +393,7 @@ internal fun SessionManagementSectionHost(
     pendingMoveIds?.let { ids ->
         val sourcePaths = ids.mapNotNull { allRootSessions[it]?.workspacePath }.toSet()
         TargetWorkspacePickerSheet(
-            buckets = allBuckets,
+            buckets = allBuckets.filterNot { it.source.isCloud },
             disabledPaths = if (sourcePaths.size == 1) sourcePaths else emptySet(),
             onSelectBucket = { targetBucket ->
                 pendingMoveIds = null
@@ -525,6 +558,8 @@ private fun SessionManagementContent(
     messageCounts: Map<String, Int>,
     subSessionsByParent: Map<String, List<ChatSession>>,
     activeOrQueuedIds: Set<String>,
+    cloudSessionIds: Set<String>,
+    cloudError: String?,
     selection: ListSelectionState,
     onOpenDetail: (String) -> Unit,
     onLongClickSession: (ChatSession, WorkspaceBucket) -> Unit,
@@ -567,6 +602,7 @@ private fun SessionManagementContent(
             labels = listOf(
                 stringResource(R.string.session_mgmt_filter_all),
                 stringResource(R.string.session_mgmt_filter_current_env),
+                stringResource(R.string.session_mgmt_filter_cloud),
                 stringResource(R.string.session_mgmt_filter_remote_offline)
             ),
             onSelect = { index ->
@@ -584,10 +620,13 @@ private fun SessionManagementContent(
             if (!hasResults) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = stringResource(
-                            if (searchQuery.isNotBlank()) R.string.chat_search_no_result
-                            else R.string.session_mgmt_empty
-                        ),
+                        text = if (searchQuery.isNotBlank()) {
+                            stringResource(R.string.chat_search_no_result)
+                        } else if (scopeFilter == SessionScopeFilter.CLOUD && !cloudError.isNullOrBlank()) {
+                            cloudError
+                        } else {
+                            stringResource(R.string.session_mgmt_empty)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -644,6 +683,8 @@ private fun SessionManagementContent(
                                             session = session,
                                             messageCount = msgCount,
                                             subAgentCount = subCount,
+                                            containerTag = bucket.containerTag,
+                                            isCloud = bucket.source.isCloud,
                                             isBusy = isBusy,
                                             selectionMode = selection.isActive,
                                             checked = selection.isSelected(session.id),
@@ -699,7 +740,9 @@ private fun SessionManagementContent(
                 outerPadding = PaddingValues(bottom = Spacing.xs),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
-                if (allBuckets.size > 1) {
+                val canMoveSelection = allBuckets.count { !it.source.isCloud } > 1 &&
+                    selection.selectedKeys.none { it in cloudSessionIds }
+                if (canMoveSelection) {
                     SelectionActionButton(
                         text = stringResource(R.string.chat_batch_move),
                         enabled = selection.selectedCount > 0,
@@ -783,6 +826,7 @@ private fun WorkspaceBucketHeader(
 private fun SourceTagChip(bucket: WorkspaceBucket) {
     val label = when {
         bucket.isCurrent -> stringResource(R.string.chat_drawer_current_workspace_badge)
+        bucket.source == WorkspaceBucketSource.CLOUD -> stringResource(R.string.session_mgmt_tag_cloud)
         bucket.source == WorkspaceBucketSource.CURRENT_REMOTE -> stringResource(R.string.session_mgmt_tag_remote_connected)
         bucket.source == WorkspaceBucketSource.CURRENT_EXTERNAL -> stringResource(R.string.session_mgmt_tag_external)
         bucket.source == WorkspaceBucketSource.CURRENT_INTERNAL -> stringResource(R.string.session_mgmt_tag_local)
@@ -792,12 +836,12 @@ private fun SourceTagChip(bucket: WorkspaceBucket) {
     }
     val containerColor = when {
         bucket.isCurrent -> MaterialTheme.colorScheme.primaryContainer
-        bucket.source.isRemoteLike -> MaterialTheme.colorScheme.secondaryContainer
+        bucket.source.isRemoteLike || bucket.source.isCloud -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.semanticColors.capsuleSurface
     }
     val contentColor = when {
         bucket.isCurrent -> MaterialTheme.colorScheme.primary
-        bucket.source.isRemoteLike -> MaterialTheme.colorScheme.onSecondaryContainer
+        bucket.source.isRemoteLike || bucket.source.isCloud -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
@@ -820,6 +864,8 @@ private fun ManagedSessionCard(
     session: ChatSession,
     messageCount: Int,
     subAgentCount: Int,
+    containerTag: String,
+    isCloud: Boolean,
     isBusy: Boolean,
     selectionMode: Boolean,
     checked: Boolean,
@@ -888,7 +934,11 @@ private fun ManagedSessionCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 val meta = buildString {
-                    append(stringResource(R.string.session_mgmt_msg_count, messageCount))
+                    if (isCloud) {
+                        append(stringResource(R.string.session_mgmt_cloud_session))
+                    } else {
+                        append(stringResource(R.string.session_mgmt_msg_count, messageCount))
+                    }
                     if (subAgentCount > 0) {
                         append(" · ")
                         append(stringResource(R.string.session_mgmt_subagent_count, subAgentCount))
@@ -900,15 +950,43 @@ private fun ManagedSessionCard(
                         append(stringResource(R.string.session_mgmt_running_tag))
                     }
                 }
-                Text(
-                    text = meta,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                    color = if (isBusy) MaterialTheme.semanticColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (containerTag.isNotBlank()) {
+                        SessionContainerTag(text = containerTag, isCloud = isCloud)
+                        Spacer(Modifier.width(Spacing.xs))
+                    }
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = if (isBusy) MaterialTheme.semanticColors.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SessionContainerTag(text: String, isCloud: Boolean) {
+    Surface(
+        shape = RoundedCornerShape(Radius.pill),
+        color = if (isCloud) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.semanticColors.capsuleSurface
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+            color = if (isCloud) MaterialTheme.colorScheme.onSecondaryContainer
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .widthIn(max = 150.dp)
+                .padding(horizontal = 5.dp, vertical = 1.dp)
+        )
     }
 }
 
@@ -993,6 +1071,7 @@ private fun ManagedSessionActionSheet(
     bucket: WorkspaceBucket,
     isBusy: Boolean,
     canMove: Boolean,
+    canExport: Boolean = true,
     onViewContent: () -> Unit,
     onOpenInChat: (() -> Unit)?,
     onMoveToWorkspace: () -> Unit,
@@ -1068,12 +1147,14 @@ private fun ManagedSessionActionSheet(
                 tint = MaterialTheme.colorScheme.onSurface,
                 onClick = onRename
             )
-            ManagedSheetActionRow(
-                icon = FeatherIcons.Download,
-                label = stringResource(R.string.chat_export_session),
-                tint = MaterialTheme.colorScheme.onSurface,
-                onClick = onExport
-            )
+            if (canExport) {
+                ManagedSheetActionRow(
+                    icon = FeatherIcons.Download,
+                    label = stringResource(R.string.chat_export_session),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    onClick = onExport
+                )
+            }
             ManagedSheetActionRow(
                 icon = FeatherIcons.ArrowRight,
                 label = stringResource(R.string.chat_batch_select),
@@ -1781,6 +1862,7 @@ private fun SessionDetailMessageCard(
 }
 
 private fun iconForBucketSource(source: WorkspaceBucketSource): ImageVector = when (source) {
+    WorkspaceBucketSource.CLOUD,
     WorkspaceBucketSource.CURRENT_REMOTE,
     WorkspaceBucketSource.REMOTE_OR_OTHER -> FeatherIcons.Server
     WorkspaceBucketSource.CURRENT_EXTERNAL,

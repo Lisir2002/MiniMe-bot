@@ -927,8 +927,11 @@ fun AppNavigation(
         CompositionLocalProvider(LocalChatAnimationsEnabled provides animationsEnabled) {
         ChatDrawerContent(
             sessions = scopedSessions,
-            sessionsLoading = isInitializingWorkspace || isLoadingSessions ||
-                (currentWorkspace != null && currentSessionId == null),
+            // 停在云端容器时，本地会话 id 为空是正常态，不能让侧边栏一直转圈；云端列表有独立 loading。
+            sessionsLoading = selectedCloudProfileId == null && (
+                isInitializingWorkspace || isLoadingSessions ||
+                    (currentWorkspace != null && currentSessionId == null)
+                ),
             cloudSessions = scopedCloudSessions,
             cloudSessionsLoading = cloudSessionsLoading,
             cloudSessionsError = cloudSessionsError,
@@ -972,7 +975,16 @@ fun AppNavigation(
             onRenameCloudWorkspace = { workspace, name ->
                 agentViewModel.renameCloudWorkspace(workspace, name)
             },
-            onDeleteCloudWorkspace = { workspace -> agentViewModel.deleteCloudWorkspace(workspace) },
+            onDeleteCloudWorkspace = { workspace ->
+                agentViewModel.deleteCloudWorkspace(workspace) { ok, error ->
+                    val text = if (ok) {
+                        context.getString(R.string.cloud_workspace_deleted, workspace.name)
+                    } else {
+                        context.getString(R.string.cloud_workspace_delete_failed, error.orEmpty())
+                    }
+                    Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+                }
+            },
             onToggleExpand = { agentViewModel.toggleExpand(it) },
             onOpenFile = openTreeEntry,
             onRefreshBrowse = { agentViewModel.refreshBrowse() },
@@ -1224,6 +1236,11 @@ fun AppNavigation(
                         if (currentWorkspace?.ref != targetWs.ref) {
                             workspaceViewModel.selectWorkspace(targetWs.ref)
                         }
+                    },
+                    activeCloudProfileId = selectedCloudProfileId,
+                    onOpenCloudSession = { session ->
+                        agentViewModel.openCloudSession(session)
+                        navController.popBackStack()
                     },
                     onSessionsMutated = {
                         agentViewModel.ensureCurrentSessionStillInWorkspace()

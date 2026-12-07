@@ -367,9 +367,10 @@ class CloudSessionApi(context: Context) {
         )
     }
 
-    suspend fun deleteWorkspace(profileId: String, workspaceId: String) {
+    suspend fun deleteWorkspace(profileId: String, workspaceId: String, deleteSessions: Boolean = false) {
+        val query = if (deleteSessions) "?deleteSessions=true" else ""
         execute(
-            authorizedRequest("/api/v1/containers/$profileId/workspaces/$workspaceId", "application/json")
+            authorizedRequest("/api/v1/containers/$profileId/workspaces/$workspaceId$query", "application/json")
                 .delete()
                 .build(),
         )

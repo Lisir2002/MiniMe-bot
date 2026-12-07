@@ -2003,7 +2003,16 @@ fun AIChatPanel(
                 onRenameCloudWorkspace = { workspace, name ->
                     viewModel.renameCloudWorkspace(workspace, name)
                 },
-                onDeleteCloudWorkspace = { workspace -> viewModel.deleteCloudWorkspace(workspace) },
+                onDeleteCloudWorkspace = { workspace ->
+                    viewModel.deleteCloudWorkspace(workspace) { ok, error ->
+                        val text = if (ok) {
+                            context.getString(R.string.cloud_workspace_deleted, workspace.name)
+                        } else {
+                            context.getString(R.string.cloud_workspace_delete_failed, error.orEmpty())
+                        }
+                        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+                    }
+                },
                 cloudWorkspaceEnabled = !cloudChatRunning,
                 activeProvider = activeProvider,
                 providers = providers,

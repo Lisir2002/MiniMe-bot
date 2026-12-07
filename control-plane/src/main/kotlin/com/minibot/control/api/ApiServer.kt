@@ -380,7 +380,10 @@ fun Application.apiModule(
                     return@delete
                 }
                 try {
-                    workspaces.delete(profileId, workspaceId)
+                    val deleteSessions = call.request.queryParameters["deleteSessions"]
+                        ?.toBooleanStrictOrNull()
+                        ?: false
+                    workspaces.delete(profileId, workspaceId, deleteSessions)
                     call.respond(HttpStatusCode.NoContent)
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)

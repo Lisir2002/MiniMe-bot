@@ -120,6 +120,7 @@ import com.mini.bot.feature.cloud.data.cloudModelFailureText
 import com.mini.bot.feature.cloud.data.CloudChatState
 import com.mini.bot.feature.cloud.data.CloudPendingApproval
 import com.mini.bot.feature.cloud.data.CloudSessionApi
+import com.mini.bot.feature.cloud.data.CloudSessionException
 import com.mini.bot.feature.cloud.data.CloudSessionPrefs
 import com.mini.bot.feature.cloud.data.CloudSessionSummary
 import com.mini.bot.feature.cloud.data.CloudWorkspace
@@ -492,6 +493,7 @@ class AIAgentViewModel @Inject constructor(
 
     /** 若当前选中的本地会话已在会话管理页被删除或移走，切到当前工作区其余会话或补建空会话。 */
     fun ensureCurrentSessionStillInWorkspace() = viewModelScope.launch {
+        if (_containerTarget.value != null) return@launch
         if (_activeExternalSession.value != null) return@launch
         val ws = _currentWorkspace.value
         if (ws.isBlank()) return@launch
@@ -757,6 +759,18 @@ class AIAgentViewModel @Inject constructor(
     )
 
     private val cloudPrefs = CloudSessionPrefs(context)
+
+    /**
+     * 直接以持久化的容器初始化：进程被杀后重开，侧边栏仍停在同一个云端容器。
+     * 放在消息流之前声明，保证 [messagesState] 构造时能读到已初始化的容器状态。
+     */
+    private val _containerTarget = MutableStateFlow(
+        cloudPrefs.containerProfileId()?.let { CloudContainerTarget(it, cloudPrefs.containerName()) }
+    )
+
+    /** 当前浏览的容器：null 为本地容器，非空为某个云端容器（按 profileId 区分）。 */
+    val containerTarget: StateFlow<CloudContainerTarget?> = _containerTarget.asStateFlow()
+
     private val _cloudBrowseTarget = MutableStateFlow(
         cloudPrefs.containerProfileId()?.let {
             CloudBrowseTarget(it, cloudPrefs.containerName(), "", "")
@@ -1567,6 +1581,7 @@ class AIAgentViewModel @Inject constructor(
         val limit: Int,
         val externalState: ChatMessagesState?,
         val cloud: CloudChatState,
+        val cloudContainerSelected: Boolean = false,
     )
 
     /**
@@ -1581,9 +1596,15 @@ class AIAgentViewModel @Inject constructor(
     ) { id, limitMap, ext, extState, cloud ->
         MessagesSource(id, limitMap[id] ?: defaultLimit, if (ext != null) extState else null, cloud)
     }
-        .flatMapLatest { (id, limit, extState, cloud) ->
+        .combine(_containerTarget) { source, target ->
+            source.copy(cloudContainerSelected = target != null)
+        }
+        .flatMapLatest { (id, limit, extState, cloud, cloudSelected) ->
             if (cloud.session != null) {
                 flowOf(ChatMessagesState(cloud.session.id, cloud.messages, loaded = !cloud.loading))
+            } else if (cloudSelected) {
+                // 当前停在云端容器但会话还没恢复好：保持空白，不能把本地会话正文串到云端界面。
+                flowOf(ChatMessagesState(null, emptyList(), loaded = false))
             } else if (extState != null) {
                 flowOf(extState)
             } else if (id == null) {
@@ -1817,6 +1838,8 @@ class AIAgentViewModel @Inject constructor(
         viewModelScope.launch {
             _currentWorkspace.collectLatest { path ->
                 if (path.isBlank()) return@collectLatest
+                // 停在云端容器时，启动/切区只由云端恢复流程决定会话；本地会话留在后台，切回本地再恢复。
+                if (_containerTarget.value != null) return@collectLatest
                 _activeExternalSession.value = null
                 externalLoadJob?.cancel()
                 val pending = pendingFollowSession?.takeIf { it.first == path }
@@ -1939,13 +1962,8 @@ class AIAgentViewModel @Inject constructor(
     ) {
         // 云端会话：请求直接投给控制面，本地队列与运行器不参与。
         if (targetSessionId == null && cloudChat.state.value.session != null) {
-            // 和本地一样：模型不支持读图时，图片只作为附件记录，不参与模型请求。
-            val cloudAttachments = if (inputImages.isEmpty()) {
-                inputAttachments.filterNot { it.isImage }
-            } else {
-                inputAttachments
-            }
-            cloudChat.send(request, cloudAttachments)
+            // 图片是否进入模型由控制面按附件路径读取并决定；App 端不能因本地模型元数据缺失把图片附件删掉。
+            cloudChat.send(request, inputAttachments)
             return
         }
         val ext = _activeExternalSession.value
@@ -2323,16 +2341,6 @@ class AIAgentViewModel @Inject constructor(
     /** 只在会话本身切换时同步文件页，聊天轮次更新不把用户手动选的工作区弹回去。 */
     private var lastCloudSessionWorkspaceSyncId: String? = null
 
-    /**
-     * 直接以持久化的容器初始化：进程被杀后重开，侧边栏仍停在同一个云端容器，
-     * 不必每次手动点一下容器才看得到云端会话列表。
-     */
-    private val _containerTarget = MutableStateFlow(
-        cloudPrefs.containerProfileId()?.let { CloudContainerTarget(it, cloudPrefs.containerName()) }
-    )
-
-    /** 当前浏览的容器：null 为本地容器，非空为某个云端容器（按 profileId 区分）。 */
-    val containerTarget: StateFlow<CloudContainerTarget?> = _containerTarget.asStateFlow()
 
     private val _cloudSessionsLoading = MutableStateFlow(false)
     val cloudSessionsLoading: StateFlow<Boolean> = _cloudSessionsLoading.asStateFlow()
@@ -2345,9 +2353,9 @@ class AIAgentViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     init {
-        // 进程重建后仍停在云端容器：先把该容器的工作区列表拉回来，文件页才能落到 cloud-file。
+        // 进程重建后仍停在云端容器：完整恢复容器、工作区与会话；只有云端连不上才退回本地。
         cloudPrefs.containerProfileId()?.let { profileId ->
-            viewModelScope.launch { refreshCloudWorkspaces(profileId) }
+            viewModelScope.launch { restoreCloudContainerAtStartup(profileId) }
         }
         // 冷启动恢复的云端会话可能绑在 legacy 等工作区：文件页要跟着会话走，而不是固定 cloud-file。
         viewModelScope.launch {
@@ -2514,16 +2522,7 @@ class AIAgentViewModel @Inject constructor(
             it.profileId == profileId && it.workspaceId == workspaceId
         }
         sessions.maxByOrNull { it.updatedAt }?.let { return it }
-        val bindingId = bindingHint ?: resolveDefaultCloudBinding(profileId)
-        val created = runCatching {
-            cloudApi().createSession(profileId, CLOUD_SESSION_TITLE, bindingId, workspaceId)
-        }.getOrElse {
-            FileLogger.w(TAG, "为新工作区创建空白会话失败", it)
-            return null
-        }
-        _cloudSessions.value = (_cloudSessions.value + created).distinctBy { it.id }
-        refreshCloudSessions(quiet = true)
-        return created
+        return createBlankCloudSession(profileId, workspaceId, bindingHint)
     }
 
     /** 新云端会话沿用偏好设置里的默认模型；没设默认时退回第一个启用的提供商。 */
@@ -2553,19 +2552,42 @@ class AIAgentViewModel @Inject constructor(
         }
     }
 
-    fun deleteCloudWorkspace(workspace: CloudWorkspace, onResult: (Boolean) -> Unit = {}) {
+    fun deleteCloudWorkspace(workspace: CloudWorkspace, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
-            runCatching { cloudApi().deleteWorkspace(workspace.profileId, workspace.id) }
+            val target = _cloudBrowseTarget.value
+            val containerName = _containerTarget.value?.takeIf { it.profileId == workspace.profileId }?.name
+                ?: target?.takeIf { it.profileId == workspace.profileId }?.profileName
+                ?: workspace.profileId
+            val wasActiveWorkspace = target?.workspaceId == workspace.id ||
+                activeCloudSession.value?.workspaceId == workspace.id
+            runCatching { cloudApi().deleteWorkspace(workspace.profileId, workspace.id, deleteSessions = true) }
                 .onSuccess {
+                    if (wasActiveWorkspace) {
+                        closeCloudSession()
+                        cloudPrefs.clearWorkspace()
+                    }
                     if (_cloudBrowseTarget.value?.workspaceId == workspace.id) {
                         _cloudBrowseTarget.value = _cloudBrowseTarget.value?.copy(workspaceId = "", workspaceName = "")
                     }
-                    refreshCloudWorkspaces(workspace.profileId)
-                    onResult(true)
+                    if (wasActiveWorkspace && _containerTarget.value?.profileId == workspace.profileId) {
+                        // 删掉当前工作区后回到同容器的默认工作区，不能停在空白会话页。
+                        openCloudContainerConversation(workspace.profileId, containerName)
+                    } else {
+                        refreshCloudWorkspaces(workspace.profileId)
+                        refreshCloudSessions(quiet = true)
+                    }
+                    onResult(true, null)
                 }
                 .onFailure {
                     FileLogger.w(TAG, "删除云端工作区失败", it)
-                    onResult(false)
+                    val code = (it as? CloudSessionException)?.code.orEmpty()
+                    val message = when (code) {
+                        "workspace_busy" -> "该工作区还有会话在运行，请先停止"
+                        "workspace_in_use" -> "该工作区还有会话，未能删除"
+                        "workspace_default" -> "默认工作区不能删除"
+                        else -> it.message ?: it.javaClass.simpleName
+                    }
+                    onResult(false, message)
                 }
         }
     }
@@ -2591,12 +2613,7 @@ class AIAgentViewModel @Inject constructor(
     private fun dropStaleCloudTarget(containers: List<CloudContainer>) {
         val target = _containerTarget.value ?: return
         if (containers.any { it.profile.id == target.profileId }) return
-        _containerTarget.value = null
-        _cloudBrowseTarget.value = null
-        _cloudWorkspaces.value = emptyList()
-        cloudPrefs.clearContainer()
-        _cloudSessions.value = emptyList()
-        _cloudSessionsError.value = null
+        fallbackToLocalContainer(forgetContainer = true)
     }
 
     /** 云端轮次状态/标题变化时静默拉一次列表，保证侧边栏的运行态和标题跟聊天页一致。 */
@@ -2613,10 +2630,7 @@ class AIAgentViewModel @Inject constructor(
         if (!cloudApi().isConfigured) {
             _cloudSessions.value = emptyList()
             // 控制面已解绑/清空时，持久化的云端容器不再可用，回退到本地视图。
-            if (_containerTarget.value != null) {
-                _containerTarget.value = null
-                cloudPrefs.clearContainer()
-            }
+            if (_containerTarget.value != null) fallbackToLocalContainer(forgetContainer = true)
             return
         }
         ensureCloudListObserver()
@@ -2691,7 +2705,10 @@ class AIAgentViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching { cloudApi().deleteSession(session.id) }
                 .onSuccess {
-                    if (cloudChat.state.value.session?.id == session.id) closeCloudSession()
+                    if (cloudChat.state.value.session?.id == session.id) {
+                        closeCloudSession()
+                        cloudPrefs.clearSession()
+                    }
                     _cloudSessions.value = _cloudSessions.value.filterNot { it.id == session.id }
                 }
         }
@@ -2704,18 +2721,25 @@ class AIAgentViewModel @Inject constructor(
     fun selectContainer(profileId: String?, name: String) {
         leaveExternalSessionForLocalSwitch()
         closeCloudSession()
+        val previousProfileId = _containerTarget.value?.profileId
         _containerTarget.value = profileId?.let { CloudContainerTarget(it, name) }
         if (profileId != null) {
             // 工作区列表拿到之前先清空文件页的云端目标，避免沿用上一个容器的工作区。
             _cloudBrowseTarget.value = CloudBrowseTarget(profileId, name, "", "")
             _cloudWorkspaces.value = emptyList()
+            _cloudSessions.value = emptyList()
+            _cloudSessionsError.value = null
             cloudPrefs.saveContainer(profileId, name)
-            refreshCloudWorkspaces(profileId)
-            refreshCloudSessions()
+            if (previousProfileId != profileId) cloudPrefs.clearWorkspace()
+            // 点容器就和冷启动同一条路径：恢复该容器的工作区并在里面开会话或开最近会话。
+            viewModelScope.launch { openCloudContainerConversation(profileId, name) }
         } else {
             _cloudBrowseTarget.value = null
             _cloudWorkspaces.value = emptyList()
+            _cloudSessions.value = emptyList()
+            _cloudSessionsError.value = null
             cloudPrefs.clearContainer()
+            openLocalContainerConversation(applyStartupPreference = false)
         }
     }
 
@@ -2732,8 +2756,215 @@ class AIAgentViewModel @Inject constructor(
             workspaceName = knownWorkspace?.name.orEmpty(),
         )
         cloudPrefs.saveContainer(session.profileId, name)
+        if (!session.workspaceId.isNullOrBlank()) {
+            cloudPrefs.saveWorkspace(session.workspaceId, knownWorkspace?.name.orEmpty())
+        }
+        cloudPrefs.saveSession(session.id)
         refreshCloudWorkspaces(session.profileId, preferredWorkspaceId = session.workspaceId)
         cloudChat.open(session)
+    }
+
+    /**
+     * 冷启动恢复云端容器：容器、工作区和会话都按关闭前落下的指针恢复。
+     * 容器与工作区列表都成功拉回才算“云端在线”；任一请求失败就退回本地容器。
+     */
+    private suspend fun restoreCloudContainerAtStartup(profileId: String) {
+        val api = cloudApi()
+        if (!api.isConfigured) {
+            fallbackToLocalContainer(forgetContainer = true)
+            return
+        }
+        val containers = runCatching { api.listContainers() }.getOrElse {
+            FileLogger.w(TAG, "启动恢复云端容器失败，退回本地", it)
+            fallbackToLocalContainer(forgetContainer = false)
+            return
+        }
+        if (_containerTarget.value?.profileId != profileId) return
+        _cloudContainers.value = containers
+        val container = containers.firstOrNull { it.profile.id == profileId }
+        if (container == null) {
+            fallbackToLocalContainer(forgetContainer = true)
+            return
+        }
+        val name = container.profile.name.ifBlank { cloudPrefs.containerName().ifBlank { profileId } }
+        _containerTarget.value = CloudContainerTarget(profileId, name)
+        openCloudContainerConversation(profileId, name)
+    }
+
+    /**
+     * 进入一个云端容器：拉工作区和会话，再按启动偏好选出要打开的会话。
+     * 冷启动和手动点容器共用这条路径，避免两套逻辑对“云端在线/离线”判断不一致。
+     */
+    private suspend fun openCloudContainerConversation(profileId: String, name: String) {
+        val api = cloudApi()
+        if (!api.isConfigured) {
+            fallbackToLocalContainer(forgetContainer = true)
+            return
+        }
+        if (_containerTarget.value?.profileId != profileId) return
+        val workspaces = runCatching { api.listWorkspaces(profileId) }.getOrElse {
+            FileLogger.w(TAG, "读取云端工作区失败，退回本地", it)
+            fallbackToLocalContainer(forgetContainer = false)
+            return
+        }
+        if (_containerTarget.value?.profileId != profileId) return
+        _cloudWorkspaces.value = workspaces
+        var workspace = chooseCloudWorkspace(workspaces)
+        if (workspace != null) {
+            _cloudBrowseTarget.value = CloudBrowseTarget(profileId, name, workspace.id, workspace.name)
+            cloudPrefs.saveWorkspace(workspace.id, workspace.name)
+        } else {
+            _cloudBrowseTarget.value = CloudBrowseTarget(profileId, name, "", "")
+        }
+
+        val sessions = runCatching { api.listSessions() }.getOrElse {
+            FileLogger.w(TAG, "读取云端会话失败，退回本地", it)
+            fallbackToLocalContainer(forgetContainer = false)
+            return
+        }
+        if (_containerTarget.value?.profileId != profileId) return
+        _cloudSessions.value = sessions
+        _cloudSessionsError.value = null
+        // 工作区列表为空但会话还在（例如 legacy 工作区被隐藏）时，跟随最近会话的工作区，不能凭空新建。
+        if (workspace == null) {
+            val inferredId = sessions
+                .filter { it.profileId == profileId }
+                .maxByOrNull { it.updatedAt }
+                ?.workspaceId
+                ?.takeIf { it.isNotBlank() }
+            if (inferredId != null) {
+                val inferredName = "云端工作区 ${inferredId.take(8)}"
+                workspace = CloudWorkspace(
+                    id = inferredId,
+                    profileId = profileId,
+                    name = inferredName,
+                )
+                _cloudBrowseTarget.value = CloudBrowseTarget(profileId, name, inferredId, inferredName)
+                cloudPrefs.saveWorkspace(inferredId, inferredName)
+            }
+        }
+        openStartupCloudConversation(profileId, workspace, sessions)
+    }
+
+    /** 恢复时优先选关闭前的工作区；它被删了才退回默认工作区。 */
+    private fun chooseCloudWorkspace(workspaces: List<CloudWorkspace>): CloudWorkspace? {
+        if (workspaces.isEmpty()) return null
+        val savedId = cloudPrefs.workspaceId()
+        return workspaces.firstOrNull { it.id == savedId }
+            ?: workspaces.firstOrNull { it.isDefault }
+            ?: workspaces.firstOrNull()
+    }
+
+    /**
+     * 在已恢复的云端工作区里按“启动时会话”偏好选会话：
+     * 新开会话复用空会话或补一条；打开最近会话优先恢复关闭前那条，失效则取最近一条。
+     * 两条路径都只操作当前云端容器，不会创建或选中本地会话。
+     */
+    private suspend fun openStartupCloudConversation(
+        profileId: String,
+        workspace: CloudWorkspace?,
+        sessions: List<CloudSessionSummary>,
+    ) {
+        val workspaceId = workspace?.id
+        val scoped = if (workspaceId != null) {
+            sessions.filter { it.profileId == profileId && it.workspaceId == workspaceId }
+        } else {
+            emptyList()
+        }
+        val mode = generalSettingsRepository.startupSessionMode()
+        val preferred = when (mode) {
+            StartupSessionMode.NEW_SESSION -> scoped
+                .filter { it.lastSeq == 0L }
+                .maxByOrNull { it.updatedAt }
+            StartupSessionMode.RECENT_SESSION -> {
+                val savedId = cloudPrefs.sessionId()
+                scoped.firstOrNull { it.id == savedId }
+                    ?: scoped.maxByOrNull { it.updatedAt }
+            }
+        }
+        val conversation = preferred
+            ?: createBlankCloudSession(profileId, workspaceId, bindingHint = null)
+        if (conversation != null) {
+            openCloudSession(conversation)
+        } else {
+            // 云端仍然在线，只是这个工作区暂时建不出会话：留在云端新会话页，不退本地。
+            cloudChat.close()
+            _cloudSessionsError.value = "云端会话创建失败，请稍后重试"
+        }
+    }
+
+    private suspend fun createBlankCloudSession(
+        profileId: String,
+        workspaceId: String?,
+        bindingHint: String?,
+    ): CloudSessionSummary? {
+        val bindingId = bindingHint ?: resolveDefaultCloudBinding(profileId)
+        val created = runCatching {
+            cloudApi().createSession(profileId, CLOUD_SESSION_TITLE, bindingId, workspaceId)
+        }.getOrElse {
+            FileLogger.w(TAG, "创建云端空白会话失败", it)
+            return null
+        }
+        _cloudSessions.value = (_cloudSessions.value + created).distinctBy { it.id }
+        refreshCloudSessions(quiet = true)
+        return created
+    }
+
+    /**
+     * 云端不可用时的唯一退路：退出云端容器并恢复本地会话。
+     * 网络临时失败保留容器指针，下次启动仍会先尝试云端；只有控制面解绑或容器被删才清掉指针。
+     */
+    private fun fallbackToLocalContainer(forgetContainer: Boolean) {
+        if (forgetContainer) cloudPrefs.clearContainer()
+        _containerTarget.value = null
+        _cloudBrowseTarget.value = null
+        _cloudWorkspaces.value = emptyList()
+        _cloudSessions.value = emptyList()
+        _cloudSessionsError.value = null
+        cloudChat.close()
+        openLocalContainerConversation(applyStartupPreference = true)
+    }
+
+    /**
+     * 切回本地容器或云端失败兜底时打开本地会话：优先保留当前本地会话，
+     * 否则按保存指针、最近会话顺序恢复，最后才补建空会话。
+     */
+    private fun openLocalContainerConversation(applyStartupPreference: Boolean) {
+        val workspacePath = _currentWorkspace.value
+        if (workspacePath.isBlank()) return
+        viewModelScope.launch {
+            if (_containerTarget.value != null) return@launch
+            val currentId = _currentSessionId.value
+            val current = currentId?.let { sessionUseCase.getSessionById(it) }
+            if (current != null && current.workspacePath == workspacePath) return@launch
+            val saved = sessionSelectionStore.load()
+            val savedId = saved.first?.takeIf { saved.second == workspacePath }?.takeIf {
+                sessionUseCase.getSessionById(it) != null
+            }
+            val recent = sessionUseCase.getMostRecentSessionOfWorkspace(workspacePath)
+            val startupMode = if (applyStartupPreference) {
+                generalSettingsRepository.startupSessionMode()
+            } else {
+                null
+            }
+            val savedRunning = savedId?.let(agentRunManager::isSessionRunning) == true
+            val targetId = if (applyStartupPreference) {
+                resolveStartupSessionId(
+                    pendingSessionId = null,
+                    savedSessionId = savedId,
+                    restoreSavedSession = false,
+                    savedSessionRunning = savedRunning,
+                    recentSessionId = recent?.id,
+                    emptyRecentSessionId = recent?.id?.takeIf {
+                        startupMode == StartupSessionMode.NEW_SESSION && sessionUseCase.isSessionEmpty(it)
+                    },
+                    startupSessionMode = startupMode
+                ) ?: createAndUpsertSession(workspacePath)
+            } else {
+                savedId ?: recent?.id ?: createAndUpsertSession(workspacePath)
+            }
+            updateSelectedSessionId(targetId)
+        }
     }
 
     fun closeCloudSession() {

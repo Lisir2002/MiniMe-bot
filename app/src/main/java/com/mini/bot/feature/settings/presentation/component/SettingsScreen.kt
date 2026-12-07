@@ -250,6 +250,8 @@ fun SettingsScreen(
     onStopAllAndCloseTerminal: () -> Unit = {},
     onOpenSessionInWorkspace: (com.mini.bot.feature.workspace.domain.model.Workspace, String) -> Unit = { _, _ -> },
     onFollowMovedSession: (com.mini.bot.feature.workspace.domain.model.Workspace, String) -> Unit = { _, _ -> },
+    activeCloudProfileId: String? = null,
+    onOpenCloudSession: (com.mini.bot.feature.cloud.data.CloudSessionSummary) -> Unit = {},
     onSessionsMutated: () -> Unit = {},
     onRerunOnboarding: () -> Unit = {},
     onShowStarPrompt: () -> Unit = {},
@@ -1638,8 +1640,10 @@ fun SettingsScreen(
                     SessionManagementSectionHost(
                         viewModel = vm,
                         selection = selectionFor(SettingsSection.SessionManagement),
+                        activeCloudProfileId = activeCloudProfileId,
                         onOpenDetail = { section = SettingsSection.SessionDetail },
                         onOpenInChat = onOpenSessionInWorkspace,
+                        onOpenCloudSession = onOpenCloudSession,
                         onFollowMovedSession = onFollowMovedSession,
                         onStopAllAndCloseTerminal = onStopAllAndCloseTerminal,
                         onSessionsMutated = onSessionsMutated

@@ -37,6 +37,42 @@ class CloudSessionPrefsTest {
         assertEquals("", reopened.containerName())
     }
 
+
+    @Test
+    fun savedWorkspaceAndSessionSurviveNewInstance() {
+        prefs().saveContainer("profile-1", "我的云端容器")
+        prefs().saveWorkspace("ws-1", "cloud-file")
+        prefs().saveSession("session-1")
+
+        val reopened = prefs()
+        assertEquals("ws-1", reopened.workspaceId())
+        assertEquals("cloud-file", reopened.workspaceName())
+        assertEquals("session-1", reopened.sessionId())
+    }
+
+    @Test
+    fun clearingSessionKeepsWorkspace() {
+        prefs().saveWorkspace("ws-1", "cloud-file")
+        prefs().saveSession("session-1")
+        prefs().clearSession()
+
+        val reopened = prefs()
+        assertEquals("ws-1", reopened.workspaceId())
+        assertNull(reopened.sessionId())
+    }
+
+    @Test
+    fun clearingWorkspaceAlsoDropsSession() {
+        prefs().saveWorkspace("ws-1", "cloud-file")
+        prefs().saveSession("session-1")
+        prefs().clearWorkspace()
+
+        val reopened = prefs()
+        assertNull(reopened.workspaceId())
+        assertEquals("", reopened.workspaceName())
+        assertNull(reopened.sessionId())
+    }
+
     @Test
     fun blankIdIsTreatedAsLocal() {
         prefs().saveContainer("   ", "无名")

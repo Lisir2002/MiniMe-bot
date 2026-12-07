@@ -129,11 +129,25 @@ class WorkspaceService(
         return find(profileId, workspaceId) ?: workspace
     }
 
-    fun delete(profileId: String, workspaceId: String) {
+    fun delete(profileId: String, workspaceId: String, deleteSessions: Boolean = false) {
         initialize(profileId)
         val workspace = resolve(profileId, workspaceId)
         if (workspace.isDefault || workspace.name == DEFAULT_NAME) {
             throw workspaceError("workspace_default", "The default workspace cannot be deleted", 409)
+        }
+        if (deleteSessions) {
+            val running = dataSource.connection.use { connection ->
+                connection.prepareStatement(
+                    "SELECT count(*) FROM sessions s JOIN turns t ON t.session_id = s.id " +
+                        "WHERE s.workspace_id = ? AND t.status IN ('QUEUED','WAITING_RUNTIME','RUNNING','WAITING_APPROVAL')",
+                ).use { statement ->
+                    statement.setObject(1, UUID.fromString(workspaceId))
+                    statement.executeQuery().use { result -> result.next(); result.getInt(1) }
+                }
+            }
+            if (running > 0) {
+                throw workspaceError("workspace_busy", "Workspace still has $running running session(s)", 409)
+            }
         }
         val bound = dataSource.connection.use { connection ->
             connection.prepareStatement("SELECT count(*) FROM sessions WHERE workspace_id = ?").use { statement ->
@@ -141,17 +155,32 @@ class WorkspaceService(
                 statement.executeQuery().use { result -> result.next(); result.getInt(1) }
             }
         }
-        if (bound > 0) {
+        if (bound > 0 && !deleteSessions) {
             throw workspaceError("workspace_in_use", "Workspace still has $bound session(s)", 409)
         }
         val dir = hostDir(profileId, workspace)
         dataSource.connection.use { connection ->
-            connection.prepareStatement("DELETE FROM workspaces WHERE id = ? AND profile_id = ?").use { statement ->
-                statement.setObject(1, UUID.fromString(workspaceId))
-                statement.setObject(2, UUID.fromString(profileId))
-                if (statement.executeUpdate() == 0) {
-                    throw workspaceError("workspace_not_found", "Workspace not found", 404)
+            connection.autoCommit = false
+            try {
+                if (deleteSessions && bound > 0) {
+                    connection.prepareStatement("DELETE FROM sessions WHERE workspace_id = ?").use { statement ->
+                        statement.setObject(1, UUID.fromString(workspaceId))
+                        statement.executeUpdate()
+                    }
                 }
+                connection.prepareStatement("DELETE FROM workspaces WHERE id = ? AND profile_id = ?").use { statement ->
+                    statement.setObject(1, UUID.fromString(workspaceId))
+                    statement.setObject(2, UUID.fromString(profileId))
+                    if (statement.executeUpdate() == 0) {
+                        throw workspaceError("workspace_not_found", "Workspace not found", 404)
+                    }
+                }
+                connection.commit()
+            } catch (error: Exception) {
+                connection.rollback()
+                throw error
+            } finally {
+                connection.autoCommit = true
             }
         }
         runCatching {

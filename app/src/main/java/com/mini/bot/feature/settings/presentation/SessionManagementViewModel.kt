@@ -6,6 +6,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mini.bot.core.util.FileLogger
 import com.mini.bot.feature.agent.data.local.dao.AgentMessageDao
+import com.mini.bot.feature.cloud.data.CloudSessionApi
+import com.mini.bot.feature.cloud.data.CloudSessionSummary
+import com.mini.bot.feature.cloud.data.CloudWorkspace
 import com.mini.bot.feature.agent.domain.checkpoint.CheckpointManager
 import com.mini.bot.feature.agent.domain.model.ChatSession
 import com.mini.bot.feature.agent.domain.session.SessionSelectionStore
@@ -24,6 +27,9 @@ import java.io.OutputStream
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -42,6 +48,7 @@ import kotlinx.coroutines.withContext
 enum class SessionScopeFilter {
     ALL,
     CURRENT_ENV,
+    CLOUD,
     REMOTE_OR_OFFLINE
 }
 
@@ -49,6 +56,7 @@ enum class WorkspaceBucketSource {
     CURRENT_INTERNAL,
     CURRENT_EXTERNAL,
     CURRENT_REMOTE,
+    CLOUD,
     LOCAL_OFFLINE,
     EXTERNAL_OFFLINE,
     REMOTE_OR_OTHER;
@@ -58,6 +66,9 @@ enum class WorkspaceBucketSource {
 
     val isRemoteLike: Boolean
         get() = this == CURRENT_REMOTE || this == REMOTE_OR_OTHER
+
+    val isCloud: Boolean
+        get() = this == CLOUD
 }
 
 @Immutable
@@ -68,7 +79,11 @@ data class WorkspaceBucket(
     val workspace: Workspace? = null,
     val isCurrent: Boolean = false,
     val isAvailable: Boolean = false,
-    val sessions: List<ChatSession> = emptyList()
+    val sessions: List<ChatSession> = emptyList(),
+    /** 每条会话都要显示的容器标签；云端为容器名，本机为“本地容器”。 */
+    val containerTag: String = "",
+    /** 云端工作区所属的容器 profile；本地/离线为空。 */
+    val cloudProfileId: String? = null,
 )
 
 @Immutable
@@ -119,15 +134,34 @@ class SessionManagementViewModel @Inject constructor(
         const val SNIPPET_CONTEXT = 32
     }
 
+    private var cloudRefreshRequestId = 0L
+
     private val projectsRootPath: String by lazy {
         File(context.filesDir, "projects").absolutePath.trimEnd('/')
     }
+
+    private val cloudApi by lazy { CloudSessionApi(context) }
 
     private val _scopeFilter = MutableStateFlow(SessionScopeFilter.ALL)
     val scopeFilter: StateFlow<SessionScopeFilter> = _scopeFilter.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    /** 当前正在使用的云端容器；null 表示停在本地容器。 */
+    private val _activeCloudProfileId = MutableStateFlow<String?>(null)
+    val activeCloudProfileId: StateFlow<String?> = _activeCloudProfileId.asStateFlow()
+
+    private val _cloudBuckets = MutableStateFlow<List<WorkspaceBucket>>(emptyList())
+    val cloudBuckets: StateFlow<List<WorkspaceBucket>> = _cloudBuckets.asStateFlow()
+
+    private val _cloudSessionIndex = MutableStateFlow<Map<String, CloudSessionSummary>>(emptyMap())
+
+    private val _cloudLoading = MutableStateFlow(false)
+    val cloudLoading: StateFlow<Boolean> = _cloudLoading.asStateFlow()
+
+    private val _cloudError = MutableStateFlow<String?>(null)
+    val cloudError: StateFlow<String?> = _cloudError.asStateFlow()
 
     private val _selectedSessionId = MutableStateFlow<String?>(null)
     val selectedSessionId: StateFlow<String?> = _selectedSessionId.asStateFlow()
@@ -153,8 +187,9 @@ class SessionManagementViewModel @Inject constructor(
     val activeOrQueuedSessionIds: StateFlow<Set<String>> = combine(
         allSessionEntities,
         agentRunManager.agentStates,
-        agentRunManager.queuedRequests
-    ) { entities, states, queued ->
+        agentRunManager.queuedRequests,
+        _cloudSessionIndex
+    ) { entities, states, queued, cloudSessions ->
         val subsByParent = entities.filter { it.parentId != null }.groupBy { it.parentId!! }
         buildSet {
             entities.filter { it.parentId == null }.forEach { root ->
@@ -165,31 +200,43 @@ class SessionManagementViewModel @Inject constructor(
                 }
                 if (busy) add(root.id)
             }
+            cloudSessions.values.filter {
+                !it.activeTurnStatus.isNullOrBlank() || it.pendingApproval
+            }.forEach { add(it.id) }
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
     val allBuckets: StateFlow<List<WorkspaceBucket>> = combine(
         workspaceRepository.workspaces,
         workspaceRepository.current,
-        allSessionEntities
-    ) { workspaces, currentWs, entities ->
+        allSessionEntities,
+        _cloudBuckets
+    ) { workspaces, currentWs, entities, cloudBuckets ->
         buildWorkspaceBuckets(
             workspaces = workspaces,
             currentWorkspace = currentWs,
             rootSessions = entities.filter { it.parentId == null }.map { it.toDomain() },
             projectsRootPath = projectsRootPath
-        )
+        ) + cloudBuckets
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val filteredBuckets: StateFlow<List<WorkspaceBucket>> = combine(
         allBuckets,
         scopeFilter,
-        searchQuery
-    ) { buckets, filter, query ->
+        searchQuery,
+        _activeCloudProfileId
+    ) { buckets, filter, query, activeCloudProfileId ->
         val byScope = when (filter) {
             SessionScopeFilter.ALL -> buckets
-            SessionScopeFilter.CURRENT_ENV -> buckets.filter { it.source.isCurrentBackend && it.isAvailable }
-            SessionScopeFilter.REMOTE_OR_OFFLINE -> buckets.filter { !it.source.isCurrentBackend || !it.isAvailable }
+            SessionScopeFilter.CURRENT_ENV -> if (activeCloudProfileId != null) {
+                // 当前环境是云端时只展示这个容器，和侧边栏/文件页保持同一份隔离状态。
+                buckets.filter { it.source.isCloud && it.cloudProfileId == activeCloudProfileId }
+            } else {
+                buckets.filter { !it.source.isCloud && it.source.isCurrentBackend && it.isAvailable }
+            }
+            SessionScopeFilter.CLOUD -> buckets.filter { it.source.isCloud }
+            SessionScopeFilter.REMOTE_OR_OFFLINE ->
+                buckets.filter { !it.source.isCloud && (!it.source.isCurrentBackend || !it.isAvailable) }
         }
         val keyword = query.trim()
         if (keyword.isEmpty()) {
@@ -285,6 +332,104 @@ class SessionManagementViewModel @Inject constructor(
     fun updateSearchQuery(query: String) {
         _searchQuery.value = query
     }
+
+    /** 由聊天页同步当前容器；侧边栏在云端时“当前环境”只展示该云端容器的会话。 */
+    fun setActiveCloudProfile(profileId: String?) {
+        if (_activeCloudProfileId.value != profileId) _activeCloudProfileId.value = profileId
+    }
+
+    fun cloudSummary(sessionId: String): CloudSessionSummary? = _cloudSessionIndex.value[sessionId]
+
+    fun isCloudSession(sessionId: String): Boolean = _cloudSessionIndex.value.containsKey(sessionId)
+
+    /**
+     * 拉取所有云端容器的会话，按“容器 + 工作区”分组。
+     * 云端列表失败只影响云端分组，本地会话和离线历史仍然照常展示。
+     */
+    fun refreshCloudSessions() {
+        if (!cloudApi.isConfigured) {
+            _cloudBuckets.value = emptyList()
+            _cloudSessionIndex.value = emptyMap()
+            _cloudError.value = null
+            _cloudLoading.value = false
+            return
+        }
+        val requestId = ++cloudRefreshRequestId
+        _cloudLoading.value = true
+        viewModelScope.launch {
+            val containers = runCatching { cloudApi.listContainers() }
+                .getOrElse {
+                    FileLogger.w(TAG, "会话管理读取云端容器失败", it)
+                    emptyList()
+                }
+            val sessions = runCatching { cloudApi.listSessions() }
+                .getOrElse {
+                    if (requestId == cloudRefreshRequestId) {
+                        _cloudError.value = it.message ?: it.javaClass.simpleName
+                        _cloudLoading.value = false
+                    }
+                    return@launch
+                }
+            val workspacesByProfile = coroutineScope {
+                containers.map { container ->
+                    async {
+                        container.profile.id to runCatching { cloudApi.listWorkspaces(container.profile.id) }
+                            .getOrDefault(emptyList())
+                    }
+                }.awaitAll().toMap()
+            }
+            if (requestId != cloudRefreshRequestId) return@launch
+            val containerNames = containers.associate { it.profile.id to it.profile.name }
+            val activeProfile = _activeCloudProfileId.value
+            val buckets = sessions
+                .groupBy { it.profileId to it.workspaceId.orEmpty() }
+                .map { (key, list) ->
+                    val (profileId, workspaceId) = key
+                    val path = "cloud://$profileId/${workspaceId.ifBlank { "default" }}"
+                    val workspaceName = workspacesByProfile[profileId]
+                        ?.firstOrNull { it.id == workspaceId }
+                        ?.name
+                        ?.ifBlank { null }
+                        ?: if (workspaceId.isBlank()) "默认工作区"
+                        else "云端工作区 ${workspaceId.take(8)}"
+                    val containerName = containerNames[profileId]
+                        ?.ifBlank { null }
+                        ?: profileId
+                    WorkspaceBucket(
+                        path = path,
+                        name = workspaceName,
+                        source = WorkspaceBucketSource.CLOUD,
+                        isCurrent = activeProfile == profileId,
+                        isAvailable = true,
+                        containerTag = "云端·$containerName",
+                        cloudProfileId = profileId,
+                        sessions = list
+                            .sortedWith(
+                                compareByDescending<CloudSessionSummary> { it.pinned }
+                                    .thenByDescending { parseCloudTime(it.updatedAt) }
+                            )
+                            .map { summary ->
+                                summary.toChatSession(parseCloudTime(summary.updatedAt)).copy(
+                                    workspacePath = path,
+                                    isPinned = summary.pinned,
+                                )
+                            }
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<WorkspaceBucket> { it.isCurrent }
+                        .thenByDescending { bucket -> bucket.sessions.maxOfOrNull { it.updatedAt } ?: 0L }
+                        .thenBy { it.name.lowercase() }
+                )
+            _cloudBuckets.value = buckets
+            _cloudSessionIndex.value = sessions.associateBy { it.id }
+            _cloudError.value = null
+            _cloudLoading.value = false
+        }
+    }
+
+    private fun parseCloudTime(raw: String): Long =
+        runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrDefault(0L)
 
     fun openSessionDetail(sessionId: String) {
         _selectedSessionId.value = sessionId
@@ -382,21 +527,39 @@ class SessionManagementViewModel @Inject constructor(
     fun renameSession(sessionId: String, newTitle: String) = viewModelScope.launch {
         val trimmed = newTitle.trim()
         if (trimmed.isEmpty()) return@launch
+        if (isCloudSession(sessionId)) {
+            runCatching { cloudApi.updateSession(sessionId, title = trimmed) }
+                .onSuccess { refreshCloudSessions() }
+                .onFailure { FileLogger.w(TAG, "重命名云端会话失败", it) }
+            return@launch
+        }
         sessionUseCase.updateTitle(sessionId, trimmed)
     }
 
     fun togglePinSession(session: ChatSession) = viewModelScope.launch {
+        if (isCloudSession(session.id)) {
+            runCatching { cloudApi.updateSession(session.id, pinned = !session.isPinned) }
+                .onSuccess { refreshCloudSessions() }
+                .onFailure { FileLogger.w(TAG, "置顶云端会话失败", it) }
+            return@launch
+        }
         sessionUseCase.updatePinned(session.id, !session.isPinned)
     }
 
     fun deleteSessions(sessionIds: Collection<String>, onDone: () -> Unit = {}) = viewModelScope.launch {
         val activeSet = activeOrQueuedSessionIds.value
-        sessionIds.distinct()
-            .filterNot { it in activeSet }
-            .forEach { id ->
-                checkpointManager.clearSessionCheckpoints(id)
-                sessionUseCase.deleteSession(id)
-            }
+        val distinct = sessionIds.distinct().filterNot { it in activeSet }
+        val cloudIds = distinct.filter(::isCloudSession)
+        val localIds = distinct.filterNot(::isCloudSession)
+        cloudIds.forEach { id ->
+            runCatching { cloudApi.deleteSession(id) }
+                .onFailure { FileLogger.w(TAG, "删除云端会话失败: $id", it) }
+        }
+        localIds.forEach { id ->
+            checkpointManager.clearSessionCheckpoints(id)
+            sessionUseCase.deleteSession(id)
+        }
+        if (cloudIds.isNotEmpty()) refreshCloudSessions()
         if (_selectedSessionId.value in sessionIds) {
             _selectedSessionId.value = null
         }
@@ -455,7 +618,12 @@ internal fun buildWorkspaceBuckets(
             workspace = ws,
             isCurrent = currentWorkspace?.ref == ws.ref,
             isAvailable = ws.available,
-            sessions = sessionsByPath[ws.path].orEmpty()
+            sessions = sessionsByPath[ws.path].orEmpty(),
+            containerTag = when (ws.type) {
+                WorkspaceType.INTERNAL -> "本地容器"
+                WorkspaceType.EXTERNAL_LOCAL -> "本地·外部目录"
+                WorkspaceType.REMOTE -> "远程·${ws.name}"
+            }
         )
     }
 
@@ -471,7 +639,12 @@ internal fun buildWorkspaceBuckets(
                 workspace = null,
                 isCurrent = false,
                 isAvailable = false,
-                sessions = list
+                sessions = list,
+                containerTag = when (source) {
+                    WorkspaceBucketSource.LOCAL_OFFLINE -> "本地·离线"
+                    WorkspaceBucketSource.EXTERNAL_OFFLINE -> "外部目录·离线"
+                    else -> "远程/离线"
+                }
             )
         }
         .sortedByDescending { bucket -> bucket.sessions.maxOfOrNull { it.updatedAt } ?: 0L }
