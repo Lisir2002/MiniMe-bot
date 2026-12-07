@@ -14,13 +14,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** 云端待审批：一条高风险工具调用正卡在服务端等用户决定。 */
+@kotlinx.serialization.Serializable
 data class CloudPendingApproval(
     val turnId: String,
     val approvalId: String,
@@ -52,6 +61,15 @@ class CloudChatController(
 ) {
     private val api = CloudSessionApi(context)
     private val reducer = CloudChatReducer()
+    private val cacheStore = CloudChatCacheStore(context)
+    private val json = Json { ignoreUnknownKeys = true }
+    private val cacheWriteMutex = Mutex()
+
+    /** 最近用过的会话直接放内存，避免切回时还要读盘。 */
+    private val memoryCache = object : java.util.LinkedHashMap<String, CloudChatCache>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CloudChatCache>): Boolean =
+            size > MAX_MEMORY_SESSIONS
+    }
 
     private val _state = MutableStateFlow(CloudChatState())
     val state: StateFlow<CloudChatState> = _state.asStateFlow()
@@ -60,44 +78,125 @@ class CloudChatController(
     private var lastSeq = 0L
     private var runningTurnId: String? = null
     private var streamJob: Job? = null
+    private var persistJob: Job? = null
+    private var cacheEndpoint: String = ""
+    /** 只有从 seq 0 完整折叠过、或从缓存续读到最新时，才允许写缓存，避免把半截历史固化。 */
+    private var fullyLoaded = false
 
     val isConfigured: Boolean
         get() = api.isConfigured
 
     fun open(session: CloudSessionSummary) {
-        if (_state.value.session?.id == session.id) return
+        val currentId = _state.value.session?.id
+        if (currentId == session.id && streamJob?.isActive == true) return
+        // 切走之前先把当前会话的最新投影落盘；写入拿走快照，随后清空状态也不会丢。
+        flushCurrentSession()
         streamJob?.cancel()
+        persistJob?.cancel()
+        val endpoint = api.serverUrl.trimEnd('/')
+        cacheEndpoint = endpoint
         items = emptyList()
         lastSeq = 0
         runningTurnId = null
-        _state.value = CloudChatState(session = session, loading = true)
+        fullyLoaded = false
+
+        val cached = memoryCache[session.id]
+            ?.takeIf { it.endpoint == endpoint && it.version == CACHE_VERSION }
+        if (cached != null) {
+            restoreCache(cached, session)
+        } else {
+            _state.value = CloudChatState(session = session, loading = true)
+        }
+
         streamJob = scope.launch {
-            // 先取快照定状态：应用被杀后台再回来时，「在跑 / 排队 / 待审批」由服务端说了算，
-            // 不靠客户端事件回放去猜。快照失败也不影响后面的历史回放。
+            // 内存没命中时再读磁盘；读盘期间仍然先显示加载态，避免白屏。
+            if (!fullyLoaded) {
+                val disk = cacheStore.read(session.id, endpoint)
+                if (disk != null && _state.value.session?.id == session.id) {
+                    restoreCache(disk, session)
+                }
+            }
+            if (_state.value.session?.id != session.id) return@launch
+
             val snapshot = runCatching { api.snapshot(session.id) }.getOrNull()
-            // 再补齐历史事件：重开页面时能直接看到之前的对话、工具过程与审批结果。
-            // 服务端单页最多 500 条，长会话必须翻页取完；否则只回放前 500 条，随后快照把
-            // lastSeq 推到最新，中间的 500~lastSeq 再也不会被补上，表现就是对话只剩一半。
-            runCatching { loadAllEvents(session.id) }
-                .onSuccess { history ->
-                    history.forEach { applyEvent(it) }
-                    _state.value = _state.value.copy(loading = false)
+            if (_state.value.session?.id != session.id) return@launch
+
+            if (!fullyLoaded) {
+                // 服务端快照只带最近 100 条聚合消息：先拿它铺首屏，随后仍用完整事件回放校正，
+                // 这样「看见内容」和「数据完整」不互相取舍。
+                if (snapshot != null && items.isEmpty()) {
+                    val seeded = snapshotToItems(snapshot)
+                    if (seeded.isNotEmpty()) {
+                        items = seeded
+                        _state.value = _state.value.copy(
+                            messages = items.toUiMessages(),
+                            loading = false,
+                            running = snapshotHasActiveTurn(snapshot),
+                        )
+                    }
                 }
-                .onFailure {
-                    _state.value = _state.value.copy(loading = false, error = it.describe())
+                val history = runCatching { loadEventsAfter(session.id, 0) }
+                if (_state.value.session?.id != session.id) return@launch
+                if (history.isSuccess) {
+                    rebuildFromEvents(history.getOrThrow())
+                    fullyLoaded = true
+                    _state.value = _state.value.copy(messages = items.toUiMessages(), loading = false)
+                } else {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        error = history.exceptionOrNull()?.describe(),
+                    )
                 }
-            if (snapshot != null) applySnapshot(snapshot)
+            } else if (snapshot != null) {
+                if (snapshot.lastSeq < lastSeq) {
+                    // 服务端 seq 回退只可能是会话被重建；缓存立即作废，重新完整回放。
+                    val history = runCatching { loadEventsAfter(session.id, 0) }
+                    if (_state.value.session?.id != session.id) return@launch
+                    history.onSuccess { rebuildFromEvents(it) }
+                        .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+                } else if (snapshot.lastSeq > lastSeq) {
+                    // 只补缓存游标之后的部分；seq 出现断口说明服务端已经裁剪/重置，再全量兜底。
+                    val missed = runCatching { loadEventsAfter(session.id, lastSeq) }
+                    if (_state.value.session?.id != session.id) return@launch
+                    missed.onSuccess { events ->
+                        val first = events.firstOrNull()
+                        if (first != null && first.seq > lastSeq + 1) {
+                            val history = runCatching { loadEventsAfter(session.id, 0) }
+                            history.onSuccess { rebuildFromEvents(it) }
+                                .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+                        } else {
+                            events.forEach { applyEvent(it) }
+                        }
+                    }.onFailure {
+                        _state.value = _state.value.copy(error = it.describe())
+                    }
+                }
+            }
+
+            snapshot?.let { applySnapshot(it, advanceSeq = false) }
+            if (fullyLoaded) {
+                _state.value = _state.value.copy(
+                    messages = items.toUiMessages(),
+                    loading = false,
+                    running = _state.value.running,
+                )
+                schedulePersist()
+            }
+
             while (true) {
                 try {
                     api.stream(session.id, lastSeq).collect { event ->
-                        // 掉线太久时服务端只补最近 1000 条，seq 会跳号。发现缺口先补历史，
+                        // 掉线太久时服务端只补最近 1000 条，seq 会跳号。发现缺口先全量重建，
                         // 否则中间那段对话会永久缺失，看起来像数据被截断。
                         if (event.seq > lastSeq + 1) {
-                            runCatching { loadAllEvents(session.id) }
-                                .onSuccess { all -> all.forEach { applyEvent(it) } }
+                            val full = runCatching { loadEventsAfter(session.id, 0) }
+                            full.onSuccess { rebuildFromEvents(it) }
+                        } else {
+                            applyEvent(event)
                         }
-                        applyEvent(event)
                     }
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
                 } catch (error: Exception) {
                     _state.value = _state.value.copy(connected = false)
                 }
@@ -112,8 +211,8 @@ class CloudChatController(
      * 2. 当前轮次仍在跑或队列里还有轮次时，恢复「停止」需要的 turnId；
      * 3. 服务端已经没有任何活跃轮次时，清掉本地的运行标记，避免界面一直转圈。
      */
-    private fun applySnapshot(snapshot: CloudSnapshot) {
-        if (snapshot.lastSeq > lastSeq) lastSeq = snapshot.lastSeq
+    private fun applySnapshot(snapshot: CloudSnapshot, advanceSeq: Boolean = true) {
+        if (advanceSeq && snapshot.lastSeq > lastSeq) lastSeq = snapshot.lastSeq
         val current = snapshot.currentTurn
         val queued = snapshot.queue.any { TurnStates.isActive(it.status) }
         val active = current?.takeIf { TurnStates.isActive(it.status) }
@@ -132,10 +231,77 @@ class CloudChatController(
         }
     }
 
-    /** 逐页拉完整事件历史；某页不足一页即结束，seq 不前进时也退出避免死循环。 */
-    private suspend fun loadAllEvents(sessionId: String): List<CloudEvent> {
+    private fun snapshotHasActiveTurn(snapshot: CloudSnapshot): Boolean =
+        snapshot.currentTurn?.let { TurnStates.isActive(it.status) } == true ||
+            snapshot.queue.any { TurnStates.isActive(it.status) }
+
+    /** 从缓存恢复界面：不碰网络，先让切回会话的用户立刻看到上次的内容。 */
+    private fun restoreCache(cache: CloudChatCache, session: CloudSessionSummary) {
+        items = cache.items
+        lastSeq = cache.lastSeq
+        runningTurnId = cache.runningTurnId
+        fullyLoaded = true
+        _state.value = CloudChatState(
+            session = session,
+            messages = items.toUiMessages(),
+            loading = false,
+            connected = false,
+            running = cache.running,
+            pendingApproval = cache.pendingApproval,
+        )
+    }
+
+    /** 用完整事件序列重建投影，替换掉快照铺底的临时内容。 */
+    private fun rebuildFromEvents(events: List<CloudEvent>) {
+        var fresh = emptyList<CloudChatItem>()
+        var seq = 0L
+        var running = false
+        if (events.isNotEmpty()) {
+            events.sortedBy { it.seq }.forEach { event ->
+                if (event.seq <= seq) return@forEach
+                fresh = reducer.apply(fresh, event)
+                seq = event.seq
+                running = when (event.type) {
+                    TurnEventTypes.TURN_CREATED,
+                    TurnEventTypes.TURN_STARTED,
+                    TurnEventTypes.TURN_WAITING_APPROVAL,
+                    TurnEventTypes.TURN_RECOVERED,
+                    TurnEventTypes.APPROVAL_REQUESTED,
+                    TurnEventTypes.TOOL_STARTED,
+                    -> true
+                    TurnEventTypes.TURN_COMPLETED,
+                    TurnEventTypes.TURN_FAILED,
+                    TurnEventTypes.TURN_INTERRUPTED,
+                    -> false
+                    else -> running
+                }
+            }
+        }
+        items = fresh
+        lastSeq = seq
+        runningTurnId = null
+        val pending = items.lastOrNull {
+            it.kind == CloudChatItem.Kind.Approval && it.status == "PENDING"
+        }
+        _state.value = _state.value.copy(
+            messages = items.toUiMessages(),
+            running = running,
+            pendingApproval = pending?.let {
+                CloudPendingApproval(
+                    turnId = it.turnId,
+                    approvalId = it.approvalId,
+                    command = it.text,
+                    risk = it.risk,
+                    toolName = it.toolName,
+                )
+            },
+        )
+    }
+
+    /** 逐页拉事件；[afterSeq] 为 0 时是完整回放，大于 0 时只补缓存缺口。 */
+    private suspend fun loadEventsAfter(sessionId: String, afterSeq: Long): List<CloudEvent> {
         val all = ArrayList<CloudEvent>()
-        var after = 0L
+        var after = afterSeq
         while (true) {
             val batch = api.events(sessionId, after)
             if (batch.isEmpty()) break
@@ -148,25 +314,177 @@ class CloudChatController(
         return all
     }
 
+    /**
+     * 服务端快照里的聚合消息转成首屏投影。
+     * 只用于「还没完整回放」的冷启动铺底，工具输出、用量等会随后由完整事件校正。
+     */
+    private fun snapshotToItems(snapshot: CloudSnapshot): List<CloudChatItem> {
+        val out = ArrayList<CloudChatItem>()
+        snapshot.messages.forEach { message ->
+            val meta = runCatching { json.parseToJsonElement(message.contentJson).jsonObject }.getOrNull()
+            val createdAt = parseMillis(message.createdAt)
+            when (message.role) {
+                "user" -> out += CloudChatItem(
+                    id = message.id,
+                    kind = CloudChatItem.Kind.User,
+                    text = message.content,
+                    createdAtMillis = createdAt,
+                    attachments = meta?.parseAttachments().orEmpty(),
+                )
+                "assistant" -> {
+                    val calls = meta?.get("toolCalls")?.jsonArray?.mapNotNull { raw ->
+                        runCatching { raw.jsonObject }.getOrNull()
+                    }.orEmpty()
+                    val usage = meta?.get("usage") as? JsonObject
+                    if (message.content.isNotBlank()) {
+                        out += CloudChatItem(
+                            id = message.id,
+                            kind = CloudChatItem.Kind.Assistant,
+                            text = message.content,
+                            createdAtMillis = createdAt,
+                            inputTokens = usage?.intValue("inputTokens") ?: 0,
+                            outputTokens = usage?.intValue("outputTokens") ?: 0,
+                            cachedInputTokens = usage?.intValue("cachedInputTokens") ?: 0,
+                            durationMillis = usage?.intValue("durationMs"),
+                            ttfbMillis = usage?.intValue("ttfbMs"),
+                        )
+                    }
+                    calls.forEach { call ->
+                        val callId = call.textValue("id").orEmpty()
+                        val tool = call.textValue("name").orEmpty()
+                        if (callId.isNotBlank()) {
+                            out += CloudChatItem(
+                                id = "tool-$callId",
+                                kind = CloudChatItem.Kind.Tool,
+                                text = tool,
+                                toolName = tool,
+                                toolCallId = callId,
+                                command = toolCommand(call.textValue("arguments").orEmpty()),
+                                status = "RUNNING",
+                                createdAtMillis = createdAt,
+                            )
+                        }
+                    }
+                }
+                "tool" -> {
+                    val callId = meta?.textValue("toolCallId").orEmpty()
+                    val index = out.indexOfFirst { it.kind == CloudChatItem.Kind.Tool && it.toolCallId == callId }
+                    if (index >= 0) {
+                        val exitCode = meta?.intValue("exitCode")
+                        val failed = meta?.textValue("errorCode").orEmpty().isNotBlank() ||
+                            meta?.get("denied")?.jsonPrimitive?.contentOrNull == "true"
+                        out[index] = out[index].copy(
+                            output = message.content,
+                            status = if (failed) "FAILED" else "DONE",
+                            text = exitCode?.let { "exit $it" } ?: out[index].text,
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private fun JsonObject.parseAttachments(): List<CloudMessageAttachment> =
+        (this["attachments"] as? kotlinx.serialization.json.JsonArray)?.jsonArray?.mapNotNull { raw ->
+            val item = runCatching { raw.jsonObject }.getOrNull() ?: return@mapNotNull null
+            CloudMessageAttachment(
+                name = item.textValue("name").orEmpty(),
+                path = item.textValue("path").orEmpty(),
+                mimeType = item.textValue("mimeType").orEmpty(),
+                sizeBytes = item.textValue("sizeBytes")?.toLongOrNull() ?: 0,
+                isImage = item.textValue("isImage")?.toBooleanStrictOrNull() == true,
+            )
+        }.orEmpty()
+
+    private fun JsonObject.textValue(key: String): String? =
+        this[key]?.jsonPrimitive?.contentOrNull
+
+    private fun JsonObject.intValue(key: String): Int? =
+        this[key]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+
+    private fun parseMillis(raw: String?): Long =
+        raw?.takeIf { it.isNotBlank() }?.let {
+            runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull()
+        } ?: 0L
+
+    private fun toolCommand(arguments: String): String {
+        if (arguments.isBlank()) return ""
+        return runCatching {
+            val obj = json.parseToJsonElement(arguments) as JsonObject
+            obj.textValue("command").orEmpty()
+        }.getOrDefault("")
+    }
+
+    /** 当前会话可缓存时生成快照；没完整加载完的会话不写，避免把半截历史固化。 */
+    private fun currentCache(): CloudChatCache? {
+        val session = _state.value.session ?: return null
+        if (!fullyLoaded || cacheEndpoint.isBlank()) return null
+        return CloudChatCache(
+            endpoint = cacheEndpoint,
+            session = session,
+            lastSeq = lastSeq,
+            items = items,
+            running = _state.value.running,
+            runningTurnId = runningTurnId,
+            pendingApproval = _state.value.pendingApproval,
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    private fun schedulePersist() {
+        if (!fullyLoaded) return
+        persistJob?.cancel()
+        persistJob = scope.launch {
+            delay(PERSIST_DEBOUNCE_MS)
+            persistNow()
+        }
+    }
+
+    private suspend fun persistNow() {
+        val cache = currentCache() ?: return
+        memoryCache[cache.session.id] = cache
+        cacheWriteMutex.withLock { cacheStore.write(cache) }
+    }
+
+    /** 切走/关闭时立刻落盘，不等防抖计时器。 */
+    private fun flushCurrentSession() {
+        val cache = currentCache() ?: return
+        memoryCache[cache.session.id] = cache
+        scope.launch { cacheWriteMutex.withLock { cacheStore.write(cache) } }
+    }
+
     /** 改名成功后同步当前会话标题，不用等服务端事件绕一圈。 */
     fun applyTitle(title: String) {
         val session = _state.value.session ?: return
         if (title.isBlank() || session.title == title) return
         _state.value = _state.value.copy(session = session.copy(title = title))
+        schedulePersist()
     }
 
     fun close() {
+        flushCurrentSession()
         streamJob?.cancel()
         streamJob = null
+        persistJob?.cancel()
         items = emptyList()
         lastSeq = 0
         runningTurnId = null
+        fullyLoaded = false
         _state.value = CloudChatState()
     }
 
     fun reload() {
         val session = _state.value.session ?: return
-        _state.value = _state.value.copy(session = null)
+        flushCurrentSession()
+        memoryCache.remove(session.id)
+        scope.launch { cacheStore.delete(session.id) }
+        streamJob?.cancel()
+        streamJob = null
+        items = emptyList()
+        lastSeq = 0
+        fullyLoaded = false
+        _state.value = CloudChatState()
         open(session)
     }
 
@@ -183,6 +501,7 @@ class CloudChatController(
                 .onSuccess { created ->
                     runningTurnId = created.turnId
                     _state.value = _state.value.copy(running = true)
+                    schedulePersist()
                 }
                 .onFailure { _state.value = _state.value.copy(error = it.describe()) }
         }
@@ -317,6 +636,9 @@ class CloudChatController(
                 )
             },
         )
+        // token 级增量不落盘：正文还在长，频繁重写整份缓存代价太高；
+        // 消息完成、工具状态和审批变化才值得写，进程被杀后由快照补回中间态。
+        if (event.type != TurnEventTypes.MESSAGE_DELTA) schedulePersist()
     }
 
     /**
@@ -404,6 +726,12 @@ class CloudChatController(
         const val EVENT_PAGE_SIZE = 500
 
         const val RECONNECT_DELAY_MS = 3_000L
+
+        /** 切回会话时内存里最多保留几个投影；淘汰后仍可从磁盘缓存恢复。 */
+        const val MAX_MEMORY_SESSIONS = 8
+
+        /** 流式事件频繁到达，落盘防抖，避免每来一段就写一次文件。 */
+        const val PERSIST_DEBOUNCE_MS = 1_500L
 
         /** 服务端工具名是 `shell.exec`，本地工具卡按 `bash` 识别终端图标与行内提示。 */
         const val SHELL_TOOL_NAME = "bash"

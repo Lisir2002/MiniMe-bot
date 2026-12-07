@@ -109,6 +109,9 @@ data class CloudMessage(
     val role: String = "",
     val content: String = "",
     val turnId: String? = null,
+    /** 原始元数据 JSON：附件、工具调用、用量都从这里还原。 */
+    val contentJson: String = "",
+    val createdAt: String = "",
 )
 
 @Serializable
@@ -570,6 +573,7 @@ class CloudSessionApi(context: Context) {
         val request = authorizedBinaryRequest(
             path = "/api/v1/containers/$profileId/workspaces/$workspaceId/files/upload",
             query = mapOf("path" to path, "overwrite" to overwrite.toString()),
+            accept = "application/json",
         ).post(
             object : RequestBody() {
                 override fun contentType() = "application/octet-stream".toMediaType()
@@ -795,7 +799,11 @@ class CloudSessionApi(context: Context) {
         }
     }
 
-    private fun authorizedBinaryRequest(path: String, query: Map<String, String>): Request.Builder {
+    private fun authorizedBinaryRequest(
+        path: String,
+        query: Map<String, String>,
+        accept: String = "application/octet-stream",
+    ): Request.Builder {
         val token = store.loadDeviceToken()
         if (token.isNullOrBlank()) throw CloudSessionException("not_paired", "请先在部署向导完成配对")
         val baseUrl = store.loadEndpoint().trimEnd('/')
@@ -806,7 +814,7 @@ class CloudSessionApi(context: Context) {
         return Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
-            .header("Accept", "application/octet-stream")
+            .header("Accept", accept)
             .header("User-Agent", "Mini-AIBOT-Android")
     }
 

@@ -1,6 +1,7 @@
 package com.mini.bot.feature.cloud.data
 
 import com.minibot.kernel.TurnEventTypes
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -8,6 +9,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** 会话里的一屏内容：用户消息、助手消息、工具调用、审批请求和系统提示。 */
+@Serializable
 data class CloudChatItem(
     val id: String,
     val kind: Kind,

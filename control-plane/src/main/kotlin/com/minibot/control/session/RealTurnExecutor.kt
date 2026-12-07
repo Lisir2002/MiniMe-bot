@@ -187,6 +187,7 @@ class RealTurnExecutor(
                 )
             }
             store.updateMessageContent(messageId, result.text)
+            val usage = result.usage
             store.updateMessageContentJson(
                 messageId,
                 buildJsonObject {
@@ -195,11 +196,18 @@ class RealTurnExecutor(
                     put("step", step)
                     put("finishReason", result.finishReason ?: "")
                     put("toolCalls", toolCallsJson(result.toolCalls))
+                    // 和事件里的 usage 保持同一份数据：快照铺首屏时也能显示 token 与耗时。
+                    put("usage", buildJsonObject {
+                        usage.inputTokens?.let { put("inputTokens", it) }
+                        usage.outputTokens?.let { put("outputTokens", it) }
+                        usage.cachedInputTokens?.let { put("cachedInputTokens", it) }
+                        usage.ttfbMs?.let { put("ttfbMs", it) }
+                        put("durationMs", usage.latencyMs)
+                    })
                 }.toString(),
             )
             // 用量随消息一起下发：App 端的气泡统计（输入/输出/生成速度/耗时）与本地会话同口径，
             // 都按这一轮所有步骤求和，缺了这段云端就只能显示正文。
-            val usage = result.usage
             events.append(
                 sessionId = session.id,
                 turnId = turn.id,

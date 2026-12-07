@@ -44,6 +44,7 @@ import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.respond
 import io.ktor.server.response.header
 import io.ktor.server.response.respondOutputStream
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
@@ -463,7 +464,15 @@ fun Application.apiModule(
                         call.receiveChannel().toInputStream(),
                         overwrite,
                     )
-                    call.respond(UploadFileResponse(path = path, sizeBytes = size))
+                    // 上传响应固定是 JSON 正文：这里显式写内容类型，避免旧客户端用
+                    // `Accept: application/octet-stream` 时被内容协商判成 406。
+                    call.respondText(
+                        Json.encodeToString(
+                            UploadFileResponse.serializer(),
+                            UploadFileResponse(path = path, sizeBytes = size),
+                        ),
+                        ContentType.Application.Json,
+                    )
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)
                 }
