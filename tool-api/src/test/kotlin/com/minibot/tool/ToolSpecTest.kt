@@ -42,3 +42,16 @@ class ToolSpecTest {
         assertTrue(json.contains("\"items\":{\"type\":\"object\"}"))
     }
 }
+
+class MemoryToolSpecTest {
+    @Test
+    fun `memory spec exposes local actions and scopes`() {
+        val spec = MemoryToolSpec.spec
+        assertEquals("memory", spec.name)
+        val action = spec.parameters.first { it.name == "action" }
+        assertEquals(listOf("read", "save", "edit", "delete", "list"), action.enum)
+        val scope = spec.parameters.first { it.name == "scope" }
+        assertEquals(listOf("project", "global"), scope.enum)
+        assertTrue(spec.toJsonSchema().toString().contains("\"items\""))
+    }
+}

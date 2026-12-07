@@ -1,6 +1,7 @@
 package com.minibot.control.tool
 
 import com.minibot.control.model.ModelToolDefinition
+import com.minibot.tool.MemoryToolSpec
 import com.minibot.tool.ParameterType
 import com.minibot.tool.ToolParameter
 import com.minibot.tool.ToolSpec
@@ -172,7 +173,7 @@ object ToolCatalog {
         additionalProperties = false,
     )
 
-    fun specs(): List<ToolSpec> = listOf(readFile, list, search, writeFile, editFile, bash, webFetch)
+    fun specs(): List<ToolSpec> = listOf(readFile, list, search, writeFile, editFile, bash, webFetch, MemoryToolSpec.spec)
 
     fun definitions(): List<ModelToolDefinition> = specs().map { spec ->
         ModelToolDefinition(

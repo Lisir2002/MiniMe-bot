@@ -98,6 +98,7 @@ fun main(args: Array<String>) {
         vault = SecretVault(masterKey),
         containers = containerManager,
     )
+    val memoryService = com.minibot.control.tool.CloudMemoryService(database.dataSource)
     val modelGateway = ModelGateway(modelService)
     val sessionStore = JdbcSessionStore(database.dataSource)
     val eventHub = EventHub()
@@ -113,6 +114,7 @@ fun main(args: Array<String>) {
         approvals = approvalService,
         containerFiles = containerFileService,
         dataDir = config.dataDir,
+        memories = memoryService,
     )
     val turnScheduler = TurnScheduler(
         store = sessionStore,
@@ -126,6 +128,7 @@ fun main(args: Array<String>) {
             tools = toolExecutor,
             containerFiles = containerFileService,
             maxModelSteps = config.maxModelSteps,
+            memories = memoryService,
         ),
     )
     val sessionService = SessionService(

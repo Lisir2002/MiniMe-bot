@@ -57,6 +57,24 @@ class ToolCallParserTest {
         }
     }
 
+
+    @Test
+    fun `memory parses shared local parameters`() {
+        val request = ToolCallParser.parse(
+            call(
+                "memory",
+                """{"action":"edit","name":"conventions","scope":"global","edits":[{"old_string":"旧","new_string":"新"}]}""",
+            ),
+            turn,
+            session,
+        )
+        assertEquals("memory", request.tool)
+        assertEquals("memory edit", request.command)
+        assertEquals("global", request.memory?.scope)
+        assertEquals("conventions", request.memory?.name)
+        assertEquals("新", request.memory?.edits?.single()?.newString)
+    }
+
     @Test
     fun `search tolerates no matches and escapes quotes`() {
         val request = ToolCallParser.parse(
@@ -90,7 +108,7 @@ class ToolCallParserTest {
     @Test
     fun `definitions use local container names`() {
         assertEquals(
-            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch"),
+            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "memory"),
             ToolCatalog.definitions().map { it.name },
         )
     }

@@ -40,6 +40,7 @@ class DockerToolExecutor(
     private val approvalTimeoutMs: Long = 1_800_000L,
     private val maxExecPerContainer: Int = 4,
     private val webFetchService: WebFetchService = WebFetchService(),
+    private val memories: CloudMemoryService? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -67,12 +68,18 @@ class DockerToolExecutor(
         // 只有 shell 命令需要按内容判风险；文件读写走内核里的固定分类，
         // 读操作永远不会因为文件名里带 sudo 之类的词就被要求审批。
         val canonical = CloudToolNames.canonical(request.tool) ?: request.tool
-        val risk = when (ToolPolicy.classOf(canonical)) {
-            // 与本地 BUILD 模式一致：读操作直接放行，写文件和命令默认询问；
-            // 命令里的灾难性删除仍升级为 DANGER，交给审批层一次性确认。
-            ToolClass.READ -> ToolRisk.SAFE
-            ToolClass.WRITE -> ToolRisk.CONFIRM
-            ToolClass.EXEC -> ShellRiskClassifier.classify(request.command)
+        val risk = if (canonical == ToolPolicy.MEMORY &&
+            request.memory?.action in setOf("read", "list")
+        ) {
+            ToolRisk.SAFE
+        } else {
+            when (ToolPolicy.classOf(canonical)) {
+                // 与本地 BUILD 模式一致：读操作直接放行，写文件和命令默认询问；
+                // 命令里的灾难性删除仍升级为 DANGER，交给审批层一次性确认。
+                ToolClass.READ -> ToolRisk.SAFE
+                ToolClass.WRITE -> ToolRisk.CONFIRM
+                ToolClass.EXEC -> ShellRiskClassifier.classify(request.command)
+            }
         }
         val timeoutMs = request.timeoutMs.coerceIn(1_000L, 1_800_000L)
         try {
@@ -159,6 +166,10 @@ class DockerToolExecutor(
                 approvalPending = pending,
                 approvalId = approvalId ?: createdApproval?.id,
             )
+        }
+
+        if (request.memory != null) {
+            return executeMemory(turn, session, request, startedAt)
         }
 
         if (request.webFetch != null) {
@@ -249,6 +260,46 @@ class DockerToolExecutor(
         } finally {
             output?.close()
             semaphore.release()
+        }
+    }
+
+    private fun executeMemory(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val memory = request.memory ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = memories ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val text = service.execute(session, memory)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = text,
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+            )
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.completed",
+                payloadJson = resultPayload(request, result),
+            )
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, result),
+            )
+            result
         }
     }
 
@@ -461,6 +512,7 @@ class DockerToolExecutor(
             ToolPolicy.FS_WRITE,
             ToolPolicy.FS_EDIT,
             ToolPolicy.WEB_FETCH,
+            ToolPolicy.MEMORY,
         )
     }
 }

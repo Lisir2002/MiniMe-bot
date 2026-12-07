@@ -48,6 +48,7 @@ class RealTurnExecutor(
     private val tools: ToolExecutor? = null,
     private val containerFiles: ContainerFileService? = null,
     private val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
+    private val memories: com.minibot.control.tool.CloudMemoryService? = null,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
     private val logger = LoggerFactory.getLogger(RealTurnExecutor::class.java)
@@ -518,7 +519,11 @@ class RealTurnExecutor(
             selected += message
             used += size
         }
-        return selected.asReversed()
+        val history = selected.asReversed()
+        val memoryBlock = memories?.systemBlock(session).orEmpty()
+        return if (memoryBlock.isBlank()) history else {
+            listOf(ModelGatewayMessage(role = "system", content = memoryBlock)) + history
+        }
     }
 
     private fun MessageRecord.toGatewayMessage(session: SessionRecord): ModelGatewayMessage {

@@ -4,7 +4,9 @@ import com.minibot.control.model.ModelToolCall
 import com.minibot.control.session.SessionRecord
 import com.minibot.control.session.TurnRecord
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -43,6 +45,7 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.FS_WRITE -> parseWrite(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.FS_EDIT -> parseEdit(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.WEB_FETCH -> parseWebFetch(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.MEMORY -> parseMemory(call, canonical, turn, session, arguments)
             else -> throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
         }
     }
@@ -200,6 +203,59 @@ object ToolCallParser {
             cwd = root,
             timeoutMs = 60_000L,
             fileEdit = FileEditRequest(relative, edits),
+        )
+    }
+
+    private fun parseMemory(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val action = arguments.string("action")?.trim()?.lowercase()
+            ?: throw ToolException("invalid_arguments", "action is required")
+        if (action !in setOf("read", "save", "edit", "delete", "list")) {
+            throw ToolException("invalid_arguments", "unsupported memory action: $action")
+        }
+        val scope = arguments.string("scope")?.trim()?.lowercase() ?: "project"
+        if (scope !in setOf("project", "global")) {
+            throw ToolException("invalid_arguments", "scope 必须是 project 或 global")
+        }
+        val edits = arguments["edits"]?.let { element ->
+            val array = element as? JsonArray ?: throw ToolException("invalid_arguments", "edits 必须是数组")
+            array.map { raw ->
+                val item = raw as? JsonObject ?: throw ToolException("invalid_arguments", "edits 元素必须是对象")
+                val old = item["old_string"]?.jsonPrimitive?.contentOrNull
+                    ?: throw ToolException("invalid_arguments", "edits.old_string is required")
+                val new = item["new_string"]?.jsonPrimitive?.contentOrNull
+                    ?: throw ToolException("invalid_arguments", "edits.new_string is required")
+                TextEdit(
+                    oldString = old,
+                    newString = new,
+                    replaceAll = item["replace_all"]?.jsonPrimitive?.booleanOrNull == true,
+                )
+            }
+        }.orEmpty()
+        if (action == "edit" && edits.isEmpty()) {
+            throw ToolException("invalid_arguments", "edit 至少需要一条 edits")
+        }
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "memory $action",
+            cwd = workspaceRoot(session),
+            timeoutMs = 30_000L,
+            memory = CloudMemoryRequest(
+                action = action,
+                name = arguments.string("name").orEmpty(),
+                description = arguments.string("description").orEmpty(),
+                content = arguments.string("content").orEmpty(),
+                edits = edits,
+                scope = scope,
+            ),
         )
     }
 
@@ -395,6 +451,7 @@ object ToolCallParser {
         elevate: Boolean = false,
         fileEdit: FileEditRequest? = null,
         webFetch: WebFetchRequest? = null,
+        memory: CloudMemoryRequest? = null,
     ): ToolRequest = ToolRequest(
         callId = call.id,
         turnId = turn.id,
@@ -406,6 +463,7 @@ object ToolCallParser {
         elevate = elevate,
         fileEdit = fileEdit,
         webFetch = webFetch,
+        memory = memory,
     )
 
     /**

@@ -33,6 +33,8 @@ data class ToolRequest(
     val fileEdit: FileEditRequest? = null,
     /** 非空时由控制面直接抓取网页，不依赖容器内的 curl。 */
     val webFetch: WebFetchRequest? = null,
+    /** 非空时由控制面直接读写云端长期记忆。 */
+    val memory: CloudMemoryRequest? = null,
 )
 
 data class ToolResult(

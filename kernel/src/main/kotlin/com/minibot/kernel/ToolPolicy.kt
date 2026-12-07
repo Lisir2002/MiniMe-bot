@@ -23,10 +23,11 @@ object ToolPolicy {
     const val FS_EDIT = "fs.edit"
     const val SHELL_EXEC = "shell.exec"
     const val WEB_FETCH = "web.fetch"
+    const val MEMORY = "memory"
 
     fun classOf(tool: String): ToolClass = when (tool) {
         FS_READ, FS_LIST, FS_SEARCH, WEB_FETCH -> ToolClass.READ
-        FS_WRITE, FS_EDIT -> ToolClass.WRITE
+        FS_WRITE, FS_EDIT, MEMORY -> ToolClass.WRITE
         else -> ToolClass.EXEC
     }
 
