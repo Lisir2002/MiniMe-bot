@@ -60,9 +60,13 @@ class CloudMemoryService(
     }
 
     fun execute(session: SessionRecord, request: CloudMemoryRequest): String {
+        if (request.action == "list") {
+            return list(session.profileId, session.workspaceId)
+                .joinToString("\n") { it.toLine() }
+                .ifBlank { "（暂无记忆）" }
+        }
         val name = sanitizeName(request.name)
         return when (request.action) {
-            "list" -> list(session.profileId, session.workspaceId).joinToString("\n") { it.toLine() }.ifBlank { "（暂无记忆）" }
             "read" -> read(session.profileId, session.workspaceId, name)
             "save" -> save(session, name, request.scope, request.description, request.content)
             "edit" -> edit(session, name, request.scope, request.edits)

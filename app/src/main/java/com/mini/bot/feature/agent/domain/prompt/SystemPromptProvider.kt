@@ -208,13 +208,9 @@ class SystemPromptProvider @Inject constructor(
     private data class ProjectRules(val global: String?, val project: String?)
 
     private inner class MemoryListSource {
-        // 会话级缓存：同一 (sessionId, projectRoot) 内只读一次盘，保持 system prompt 稳定以命中 KV 缓存；
-        // 新开会话 / 切换工作区 / 重启 App 时缓存自然失效重建。空组用 null 字段表示。
-        private val cachedByKey = ConcurrentHashMap<SourceCacheKey, MemoryLists>()
-
+        // 每轮重新扫描：记忆目录很小，未变化时渲染结果完全一致，KV Cache 仍可命中；
+        // 保存 / 编辑 / 删除后下一轮立即反映，避免同一会话里清单与磁盘不一致。
         fun build(ctx: AgentContext): MemoryLists {
-            val key = SourceCacheKey(ctx.sessionId, ctx.projectRoot, environment = cacheEnvironment())
-            cachedByKey[key]?.let { return it }
             val memories = try { memoryRepository.listMemories(ctx.projectRoot) } catch (e: Exception) {
                 return MemoryLists(null, null)
             }
@@ -224,14 +220,7 @@ class SystemPromptProvider @Inject constructor(
             val project = memories.filter { it.scope == MemoryScope.PROJECT }
                 .takeIf { it.isNotEmpty() }
                 ?.joinToString("\n") { "- ${it.name}: ${it.description.ifBlank { "无" } }" }
-            val result = MemoryLists(global, project)
-            cachedByKey[key] = result
-            trimIfNeeded()
-            return result
-        }
-
-        private fun trimIfNeeded() {
-            if (cachedByKey.size > SOURCE_CACHE_LIMIT) cachedByKey.clear()
+            return MemoryLists(global, project)
         }
     }
 
