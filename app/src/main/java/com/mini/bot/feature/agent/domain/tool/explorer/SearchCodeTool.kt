@@ -50,32 +50,32 @@ class SearchCodeTool @Inject constructor(
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
         return try {
             val rawArgs = args["args"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            if (rawArgs.isEmpty()) return ToolResult.Error("缺少必需参数：args", "MISSING_ARGS")
+            if (rawArgs.isEmpty()) return com.minibot.tool.ToolResult.Error("缺少必需参数：args", "MISSING_ARGS")
 
             val tokens = parseShellWords(rawArgs)
-                ?: return ToolResult.Error("args 中存在未闭合的引号", "INVALID_ARGS")
-            if (tokens.isEmpty()) return ToolResult.Error("缺少必需参数：args", "MISSING_ARGS")
+                ?: return com.minibot.tool.ToolResult.Error("args 中存在未闭合的引号", "INVALID_ARGS")
+            if (tokens.isEmpty()) return com.minibot.tool.ToolResult.Error("缺少必需参数：args", "MISSING_ARGS")
 
             val command = buildSearchCommand(tokens, pathHomeResolver.home())
-                ?: return ToolResult.Error("search 仅支持 | head [-n N] 截断输出，不支持其它管道命令", "INVALID_PIPE")
+                ?: return com.minibot.tool.ToolResult.Error("search 仅支持 | head [-n N] 截断输出，不支持其它管道命令", "INVALID_PIPE")
 
             val startedAt = System.currentTimeMillis()
             val result = commandEngine.runCommandSyncIfReady(
                 command = command,
                 projectPath = workspaceRepository.currentPath(),
                 timeoutMs = SEARCH_TIMEOUT_MS
-            ) ?: return ToolResult.Error("容器未就绪，无法执行 rg", "CONTAINER_NOT_READY")
+            ) ?: return com.minibot.tool.ToolResult.Error("容器未就绪，无法执行 rg", "CONTAINER_NOT_READY")
 
             // 127 = shell 找不到命令；合并 stderr 后通常也能看到 command not found，双保险
             if (isRgMissing(result.output) || result.exitCode == 127) {
-                return ToolResult.Error("容器内未安装 rg", "RG_MISSING")
+                return com.minibot.tool.ToolResult.Error("容器内未安装 rg", "RG_MISSING")
             }
             if (result.exitCode != null && result.exitCode > 1) {
-                return ToolResult.Error(result.output.ifBlank { "rg 执行失败" }, "RG_ERROR")
+                return com.minibot.tool.ToolResult.Error(result.output.ifBlank { "rg 执行失败" }, "RG_ERROR")
             }
 
             val lines = result.output.lineSequence().filter { it.isNotBlank() }.toList()
-            ToolResult.Success(JsonObject(mapOf(
+            com.minibot.tool.ToolResult.Success(JsonObject(mapOf(
                 "content" to JsonPrimitive(result.output),
                 "matches" to JsonPrimitive(lines.size),
                 "truncated" to JsonPrimitive(false),
@@ -86,7 +86,7 @@ class SearchCodeTool @Inject constructor(
             throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "search 异常", e)
-            ToolResult.Error(e.message ?: "搜索失败", "SEARCH_ERROR")
+            com.minibot.tool.ToolResult.Error(e.message ?: "搜索失败", "SEARCH_ERROR")
         }
     }
 

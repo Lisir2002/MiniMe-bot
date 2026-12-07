@@ -202,7 +202,7 @@ class StatefulAgentWorkflowTest {
                 com.mini.bot.feature.agent.domain.permission.ToolPermissionPolicyEngine.Verdict.ALLOW, emptyList()
             )
         coEvery { hooks.executeDelegatedTool(any(), any(), any(), any(), any(), any()) } returns
-            com.mini.bot.feature.agent.domain.tool.ToolResult.Error("remote failed", "REMOTE_FAILED")
+            com.minibot.tool.ToolResult.Error("remote failed", "REMOTE_FAILED")
         every { outputStore.process(any(), any(), any()) } answers { thirdArg() }
         every { provider.completeStream(any(), any(), any(), any()) } returnsMany listOf(
             flowOf(AIStreamChunk.Final(AIResponse("", toolCalls = listOf(ToolCall("call", "writeFile", emptyMap()))))),
@@ -602,12 +602,12 @@ class StatefulAgentWorkflowTest {
         val planTool = mockk<com.mini.bot.feature.agent.domain.tool.AgentTool>(relaxed = true)
         every { planTool.name } returns "planMode"
         coEvery { planTool.executeWithContext(any(), any()) } returns
-            com.mini.bot.feature.agent.domain.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("exited"))
+            com.minibot.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("exited"))
 
         val bashTool = mockk<com.mini.bot.feature.agent.domain.tool.AgentTool>(relaxed = true)
         every { bashTool.name } returns "Bash"
         coEvery { bashTool.executeWithContext(any(), any()) } returns
-            com.mini.bot.feature.agent.domain.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("ok"))
+            com.minibot.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("ok"))
 
         every { tools.getTool("planMode") } returns planTool
         every { tools.getTool("Bash") } returns bashTool
@@ -675,7 +675,7 @@ class StatefulAgentWorkflowTest {
         val bashTool = mockk<com.mini.bot.feature.agent.domain.tool.AgentTool>(relaxed = true)
         every { bashTool.name } returns "Bash"
         coEvery { bashTool.executeWithContext(any(), any()) } returns
-            com.mini.bot.feature.agent.domain.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("ok"))
+            com.minibot.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("ok"))
         every { tools.getTool("Bash") } returns bashTool
 
         val pendingModeChange = com.mini.bot.feature.agent.domain.notification.PendingNotification(
@@ -732,12 +732,12 @@ class StatefulAgentWorkflowTest {
         val planTool = mockk<com.mini.bot.feature.agent.domain.tool.AgentTool>(relaxed = true)
         every { planTool.name } returns "planMode"
         coEvery { planTool.executeWithContext(any(), any()) } returns
-            com.mini.bot.feature.agent.domain.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("ok"))
+            com.minibot.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("ok"))
 
         val bashTool = mockk<com.mini.bot.feature.agent.domain.tool.AgentTool>(relaxed = true)
         every { bashTool.name } returns "Bash"
         coEvery { bashTool.executeWithContext(any(), any()) } returns
-            com.mini.bot.feature.agent.domain.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("ok"))
+            com.minibot.tool.ToolResult.Success(kotlinx.serialization.json.JsonPrimitive("ok"))
 
         every { tools.getTool("planMode") } returns planTool
         every { tools.getTool("Bash") } returns bashTool

@@ -76,8 +76,8 @@ class EditFileToolStaleWriteTest {
             context(session)
         )
 
-        assertTrue("过期写必须被拒绝，实际=$result", result is ToolResult.Error)
-        assertEquals(STALE_FILE_CODE, (result as ToolResult.Error).code)
+        assertTrue("过期写必须被拒绝，实际=$result", result is com.minibot.tool.ToolResult.Error)
+        assertEquals(STALE_FILE_CODE, (result as com.minibot.tool.ToolResult.Error).code)
         assertTrue(
             "错误信息要给出自愈路径（提示重新读取）",
             result.message.contains("重新读取")
@@ -100,7 +100,7 @@ class EditFileToolStaleWriteTest {
             context(session)
         )
 
-        assertTrue("版本未变时应正常写入，实际=$result", result is ToolResult.Success)
+        assertTrue("版本未变时应正常写入，实际=$result", result is com.minibot.tool.ToolResult.Success)
         assertEquals("val a = 2\n", file.readText())
     }
 
@@ -114,7 +114,7 @@ class EditFileToolStaleWriteTest {
             context("s-fresh")
         )
 
-        assertTrue("未读过的文件应放行，实际=$result", result is ToolResult.Success)
+        assertTrue("未读过的文件应放行，实际=$result", result is com.minibot.tool.ToolResult.Success)
         assertEquals("val a = 2\n", file.readText())
     }
 
@@ -127,7 +127,7 @@ class EditFileToolStaleWriteTest {
         recordCurrentVersion("s1", file)
 
         val result = tool().executeWithContext(editArgs(file.path, "v2", "v3"), context("s1"))
-        assertTrue("同一会话连续编辑不应被自己判为冲突，实际=$result", result is ToolResult.Success)
+        assertTrue("同一会话连续编辑不应被自己判为冲突，实际=$result", result is com.minibot.tool.ToolResult.Success)
         assertEquals("v3\n", file.readText())
     }
 
@@ -142,7 +142,7 @@ class EditFileToolStaleWriteTest {
             context("s1")
         )
 
-        assertTrue(result is ToolResult.Error)
+        assertTrue(result is com.minibot.tool.ToolResult.Error)
         assertEquals("changed-by-someone-else\n", file.readText())
     }
 
@@ -164,7 +164,7 @@ class EditFileToolStaleWriteTest {
             context("s1")
         )
 
-        assertTrue("算不出指纹时必须放行，实际=$result", result is ToolResult.Success)
+        assertTrue("算不出指纹时必须放行，实际=$result", result is com.minibot.tool.ToolResult.Success)
         assertEquals("val a = 2\n", file.readText())
     }
 }

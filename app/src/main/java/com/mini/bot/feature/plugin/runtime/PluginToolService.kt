@@ -354,17 +354,17 @@ class PluginToolService @Inject constructor(
     }
 
     private fun resultJson(result: ToolResult): JsonElement = when (result) {
-        is ToolResult.Success -> buildJsonObject {
+        is com.minibot.tool.ToolResult.Success -> buildJsonObject {
             put("status", "success")
             putData(result.data)
             if (result.images.isNotEmpty()) putImages(result.images)
         }
-        is ToolResult.Error -> buildJsonObject {
+        is com.minibot.tool.ToolResult.Error -> buildJsonObject {
             put("status", "error")
             put("message", result.message)
             put("code", result.code)
         }
-        is ToolResult.Partial -> buildJsonObject {
+        is com.minibot.tool.ToolResult.Partial -> buildJsonObject {
             put("status", "partial")
             putData(result.data)
             put("message", result.message)

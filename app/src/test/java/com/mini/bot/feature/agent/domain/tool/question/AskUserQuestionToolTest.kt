@@ -72,8 +72,8 @@ class AskUserQuestionToolTest {
         )
 
         val result = deferredResult.await()
-        assertTrue(result is ToolResult.Success)
-        val text = (result as ToolResult.Success).data.jsonPrimitive.content
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
+        val text = (result as com.minibot.tool.ToolResult.Success).data.jsonPrimitive.content
         assertEquals("「请选择需要包含的依赖？」= Ktor、Coroutines、其他：Serialization", text)
     }
 
@@ -120,8 +120,8 @@ class AskUserQuestionToolTest {
         )
 
         val result = deferredResult.await()
-        assertTrue(result is ToolResult.Success)
-        val text = (result as ToolResult.Success).data.jsonPrimitive.content
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
+        val text = (result as com.minibot.tool.ToolResult.Success).data.jsonPrimitive.content
         assertEquals("「选择方案？」= 方案A", text)
     }
 
@@ -168,8 +168,8 @@ class AskUserQuestionToolTest {
         )
 
         val result = deferredResult.await()
-        assertTrue(result is ToolResult.Success)
-        val text = (result as ToolResult.Success).data.jsonPrimitive.content
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
+        val text = (result as com.minibot.tool.ToolResult.Success).data.jsonPrimitive.content
         assertEquals("「选择方案？」= 其他：自定义方案C", text)
     }
 
@@ -205,8 +205,8 @@ class AskUserQuestionToolTest {
         manager.resolve(pending.id, UserQuestionAnswer(emptyList()))
 
         val result = deferredResult.await()
-        assertTrue(result is ToolResult.Success)
-        val text = (result as ToolResult.Success).data.jsonPrimitive.content
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
+        val text = (result as com.minibot.tool.ToolResult.Success).data.jsonPrimitive.content
         assertEquals("用户未选择预设选项，将补充说明。请根据用户后续补充的内容继续。", text)
     }
 }

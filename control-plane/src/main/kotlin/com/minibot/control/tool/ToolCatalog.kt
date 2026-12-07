@@ -1,180 +1,184 @@
 package com.minibot.control.tool
 
 import com.minibot.control.model.ModelToolDefinition
+import com.minibot.tool.ParameterType
+import com.minibot.tool.ToolParameter
+import com.minibot.tool.ToolSpec
 
 /**
- * 云端容器对模型暴露的工具。名字、参数和说明与本地容器保持一致，
+ * 云端容器对模型暴露的工具。名字、参数和说明与本地容器共用 ToolSpec，
  * 模型在一端学会的调用方式可以直接迁移到另一端。
  */
 object ToolCatalog {
-    private val readFileParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "path": {
-              "type": "string",
-              "description": "文件路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。"
-            },
-            "start_line": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "开始行号（从 1 计）。"
-            },
-            "end_line": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "结束行号；与 start_line 的跨度最多 2000 行，超出按 2000 行截断。"
-            }
-          },
-          "required": ["path"],
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    private val listParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "args": {
-              "type": "string",
-              "description": "ls 风格参数，如 -la /workspace/app。不填等同 /workspace。支持 -a -A -l -R -d -1 -h -r -t -S -v -f --。支持末尾追加 `| head [-n N]` 截断输出；其它管道命令不支持。"
-            }
-          },
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    private val searchParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "args": {
-              "type": "string",
-              "description": "ripgrep 参数，如 -n \"fun main\" /workspace/app。不填无效。常用：-i -F -e -g --hidden --。支持末尾追加 `| head [-n N]` 截断输出；其它管道命令不支持。"
-            }
-          },
-          "required": ["args"],
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    private val writeFileParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "path": {
-              "type": "string",
-              "description": "目标文件：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。父目录会自动创建。"
-            },
-            "content": {
-              "type": "string",
-              "description": "文件完整内容，单次最多 32KB。"
-            },
-            "overwrite": {
-              "type": "boolean",
-              "description": "目标已存在时是否覆盖。默认 true；设为 false 时若文件已存在则报错。"
-            }
-          },
-          "required": ["path", "content"],
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    private val editFileParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "path": {
-              "type": "string",
-              "description": "文件路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。"
-            },
-            "edits": {
-              "type": "array",
-              "description": "要应用的编辑列表，按顺序依次生效，每个编辑在前一个的结果上匹配。",
-              "minItems": 1,
-              "maxItems": 32,
-              "items": {
-                "type": "object",
-                "properties": {
-                  "old_string": {
-                    "type": "string",
-                    "description": "要被替换的原文，除 LF/CRLF 换行差异外需与文件当前内容精确匹配（含缩进）。"
-                  },
-                  "new_string": {
-                    "type": "string",
-                    "description": "替换后的新内容，换行沿用匹配区域或文件的换行格式。传空字符串表示删除。"
-                  },
-                  "replace_all": {
-                    "type": "boolean",
-                    "description": "是否替换该 old_string 的全部匹配项。默认 false（要求唯一匹配）。"
-                  }
-                },
-                "required": ["old_string", "new_string"],
-                "additionalProperties": false
-              }
-            }
-          },
-          "required": ["path", "edits"],
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    private val bashParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "command": {
-              "type": "string",
-              "description": "要执行的 shell 命令。"
-            },
-            "timeout": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1800,
-              "description": "命令最长执行时间（秒），默认 120 秒，上限 1800 秒。"
-            },
-            "elevate": {
-              "type": "boolean",
-              "description": "命令被安全防护拒绝且确需执行时，设为 true 重试，通过弹窗申请用户单次授权。"
-            }
-          },
-          "required": ["command"],
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    fun definitions(): List<ModelToolDefinition> {
-        return listOf(
-            ModelToolDefinition(
-                name = CloudToolNames.READ_FILE,
-                description = "读取文件内容。单次读取有行数与字节上限，超出可用 start_line 分段续读。",
-                parametersJson = readFileParameters,
+    private val readFile = ToolSpec(
+        name = CloudToolNames.READ_FILE,
+        description = "读取文件内容。单次读取有行数与字节上限，超出可用 start_line 分段续读。",
+        parameters = listOf(
+            ToolParameter(
+                name = "path",
+                type = ParameterType.STRING,
+                description = "文件路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。",
             ),
-            ModelToolDefinition(
-                name = CloudToolNames.LIST,
-                description = "按 ls 风格列出文件和目录。",
-                parametersJson = listParameters,
+            ToolParameter(
+                name = "start_line",
+                type = ParameterType.INTEGER,
+                description = "开始行号（从 1 计）。",
+                required = false,
+                schemaExtras = mapOf("minimum" to 1),
             ),
-            ModelToolDefinition(
-                name = CloudToolNames.SEARCH,
-                description = "使用 ripgrep（rg）搜索文本内容。",
-                parametersJson = searchParameters,
+            ToolParameter(
+                name = "end_line",
+                type = ParameterType.INTEGER,
+                description = "结束行号；与 start_line 的跨度最多 2000 行，超出按 2000 行截断。",
+                required = false,
+                schemaExtras = mapOf("minimum" to 1),
             ),
-            ModelToolDefinition(
-                name = CloudToolNames.WRITE_FILE,
-                description = "写入完整文件内容，文件不存在时自动创建（含父目录）。局部修改请用 editFile。",
-                parametersJson = writeFileParameters,
+        ),
+        additionalProperties = false,
+    )
+
+    private val list = ToolSpec(
+        name = CloudToolNames.LIST,
+        description = "按 ls 风格列出文件和目录。",
+        parameters = listOf(
+            ToolParameter(
+                name = "args",
+                type = ParameterType.STRING,
+                description = "ls 风格参数，如 -la /workspace/app。不填等同 /workspace。支持 -a -A -l -R -d -1 -h -r -t -S -v -f --。支持末尾追加 `| head [-n N]` 截断输出；其它管道命令不支持。",
+                required = false,
             ),
-            ModelToolDefinition(
-                name = CloudToolNames.EDIT_FILE,
-                description = "按精确字符串匹配局部修改已有文件，是修改文件的首选。edits 可一次提交多处修改，整批原子生效（任一处失败则全部回滚）。整文件重写用 writeFile。",
-                parametersJson = editFileParameters,
+        ),
+        additionalProperties = false,
+    )
+
+    private val search = ToolSpec(
+        name = CloudToolNames.SEARCH,
+        description = "使用 ripgrep（rg）搜索文本内容。",
+        parameters = listOf(
+            ToolParameter(
+                name = "args",
+                type = ParameterType.STRING,
+                description = "ripgrep 参数，如 -n \"fun main\" /workspace/app。不填无效。常用：-i -F -e -g --hidden --。支持末尾追加 `| head [-n N]` 截断输出；其它管道命令不支持。",
             ),
-            ModelToolDefinition(
-                name = CloudToolNames.BASH,
-                description = "在云端容器中执行短时、一次性的 Shell 命令，等待命令结束后返回输出。",
-                parametersJson = bashParameters,
+        ),
+        additionalProperties = false,
+    )
+
+    private val writeFile = ToolSpec(
+        name = CloudToolNames.WRITE_FILE,
+        description = "写入完整文件内容，文件不存在时自动创建（含父目录）。局部修改请用 editFile。",
+        parameters = listOf(
+            ToolParameter(
+                name = "path",
+                type = ParameterType.STRING,
+                description = "目标文件：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。父目录会自动创建。",
             ),
+            ToolParameter(
+                name = "content",
+                type = ParameterType.STRING,
+                description = "文件完整内容，单次最多 32KB。",
+            ),
+            ToolParameter(
+                name = "overwrite",
+                type = ParameterType.BOOLEAN,
+                description = "目标已存在时是否覆盖。默认 true；设为 false 时若文件已存在则报错。",
+                required = false,
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val editFile = ToolSpec(
+        name = CloudToolNames.EDIT_FILE,
+        description = "按精确字符串匹配局部修改已有文件，是修改文件的首选。edits 可一次提交多处修改，整批原子生效（任一处失败则全部回滚）。整文件重写用 writeFile。",
+        parameters = listOf(
+            ToolParameter(
+                name = "path",
+                type = ParameterType.STRING,
+                description = "文件路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。",
+            ),
+            ToolParameter(
+                name = "edits",
+                type = ParameterType.ARRAY,
+                description = "要应用的编辑列表，按顺序依次生效，每个编辑在前一个的结果上匹配。",
+                schemaExtras = mapOf("minItems" to 1, "maxItems" to 32),
+                itemsSchema = mapOf(
+                    "type" to "object",
+                    "properties" to mapOf(
+                        "old_string" to mapOf(
+                            "type" to "string",
+                            "description" to "要被替换的原文，除 LF/CRLF 换行差异外需与文件当前内容精确匹配（含缩进）。",
+                        ),
+                        "new_string" to mapOf(
+                            "type" to "string",
+                            "description" to "替换后的新内容，换行沿用匹配区域或文件的换行格式。传空字符串表示删除。",
+                        ),
+                        "replace_all" to mapOf(
+                            "type" to "boolean",
+                            "description" to "是否替换该 old_string 的全部匹配项。默认 false（要求唯一匹配）。",
+                        ),
+                    ),
+                    "required" to listOf("old_string", "new_string"),
+                    "additionalProperties" to false,
+                ),
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val bash = ToolSpec(
+        name = CloudToolNames.BASH,
+        description = "在云端容器中执行短时、一次性的 Shell 命令，等待命令结束后返回输出。",
+        parameters = listOf(
+            ToolParameter(
+                name = "command",
+                type = ParameterType.STRING,
+                description = "要执行的 shell 命令。",
+            ),
+            ToolParameter(
+                name = "timeout",
+                type = ParameterType.INTEGER,
+                description = "命令最长执行时间（秒），默认 120 秒，上限 1800 秒。",
+                required = false,
+                schemaExtras = mapOf("minimum" to 1, "maximum" to 1800),
+            ),
+            ToolParameter(
+                name = "elevate",
+                type = ParameterType.BOOLEAN,
+                description = "命令被安全防护拒绝且确需执行时，设为 true 重试，通过弹窗申请用户单次授权。",
+                required = false,
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val webFetch = ToolSpec(
+        name = CloudToolNames.WEB_FETCH,
+        description = "抓取指定 HTTP/HTTPS 网页内容，由控制面直接请求并在云端提取正文或返回原始 HTML。",
+        parameters = listOf(
+            ToolParameter(
+                name = "url",
+                type = ParameterType.STRING,
+                description = "需要抓取的网页完整 URL（必须以 http:// 或 https:// 开头）。",
+            ),
+            ToolParameter(
+                name = "format",
+                type = ParameterType.STRING,
+                description = "返回格式：text（默认，去除广告/脚本/样式，仅保留正文）或 html（原始 HTML 源码）。",
+                required = false,
+                enum = listOf("text", "html"),
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    fun specs(): List<ToolSpec> = listOf(readFile, list, search, writeFile, editFile, bash, webFetch)
+
+    fun definitions(): List<ModelToolDefinition> = specs().map { spec ->
+        ModelToolDefinition(
+            name = spec.name,
+            description = spec.description,
+            parametersJson = spec.toJsonString(),
         )
     }
 }

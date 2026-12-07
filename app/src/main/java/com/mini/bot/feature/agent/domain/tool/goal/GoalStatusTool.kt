@@ -55,25 +55,25 @@ class GoalStatusTool @Inject constructor(
         context: AgentContext
     ): ToolResult {
         val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
-            ?: return ToolResult.Error("缺少必需参数：action", "MISSING_ACTION")
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：action", "MISSING_ACTION")
         val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
 
         val targetStatus = when (action) {
             "complete" -> GoalStatus.COMPLETED
             "blocked" -> GoalStatus.BLOCKED
-            else -> return ToolResult.Error("无效的 action：$action，只能是 'complete' 或 'blocked'", "INVALID_ACTION")
+            else -> return com.minibot.tool.ToolResult.Error("无效的 action：$action，只能是 'complete' 或 'blocked'", "INVALID_ACTION")
         }
 
         val sessionId = context.sessionId
-            ?: return ToolResult.Error("未关联会话 ID，无法更新目标状态", "NO_SESSION")
+            ?: return com.minibot.tool.ToolResult.Error("未关联会话 ID，无法更新目标状态", "NO_SESSION")
         val sessionEntity = chatSessionDao.getById(sessionId)
-            ?: return ToolResult.Error("找不到会话记录", "SESSION_NOT_FOUND")
+            ?: return com.minibot.tool.ToolResult.Error("找不到会话记录", "SESSION_NOT_FOUND")
 
         if (sessionEntity.goal.isNullOrBlank()) {
-            return ToolResult.Error("当前会话未设定目标，无需更新状态", "NO_GOAL")
+            return com.minibot.tool.ToolResult.Error("当前会话未设定目标，无需更新状态", "NO_GOAL")
         }
         if (sessionEntity.goalStatus != GoalStatus.ACTIVE.name) {
-            return ToolResult.Error("当前目标不是激活状态，无需更新", "GOAL_NOT_ACTIVE")
+            return com.minibot.tool.ToolResult.Error("当前目标不是激活状态，无需更新", "GOAL_NOT_ACTIVE")
         }
 
         chatSessionDao.updateGoalStatus(sessionId, targetStatus.name)
@@ -84,6 +84,6 @@ class GoalStatusTool @Inject constructor(
             else -> "已将目标标记为「受阻」，自主循环暂停，等待用户介入。" +
                 (if (reason.isNotEmpty()) "受阻原因：$reason" else "")
         }
-        return ToolResult.Success(JsonPrimitive(message))
+        return com.minibot.tool.ToolResult.Success(JsonPrimitive(message))
     }
 }

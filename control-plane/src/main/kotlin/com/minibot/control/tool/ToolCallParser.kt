@@ -42,6 +42,7 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.FS_SEARCH -> parseSearch(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.FS_WRITE -> parseWrite(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.FS_EDIT -> parseEdit(call, canonical, arguments, turn, session)
+            com.minibot.kernel.ToolPolicy.WEB_FETCH -> parseWebFetch(call, canonical, turn, session, arguments)
             else -> throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
         }
     }
@@ -199,6 +200,31 @@ object ToolCallParser {
             cwd = root,
             timeoutMs = 60_000L,
             fileEdit = FileEditRequest(relative, edits),
+        )
+    }
+
+    private fun parseWebFetch(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val url = arguments.string("url")?.trim()
+            ?: throw ToolException("invalid_url", "url is required")
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            throw ToolException("invalid_url", "url 必须以 http:// 或 https:// 开头")
+        }
+        val format = arguments.string("format")?.lowercase()?.takeIf { it == "html" } ?: "text"
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "webfetch $url",
+            cwd = workspaceRoot(session),
+            timeoutMs = 30_000L,
+            webFetch = WebFetchRequest(url, format),
         )
     }
 
@@ -368,6 +394,7 @@ object ToolCallParser {
         timeoutMs: Long,
         elevate: Boolean = false,
         fileEdit: FileEditRequest? = null,
+        webFetch: WebFetchRequest? = null,
     ): ToolRequest = ToolRequest(
         callId = call.id,
         turnId = turn.id,
@@ -378,6 +405,7 @@ object ToolCallParser {
         timeoutMs = timeoutMs,
         elevate = elevate,
         fileEdit = fileEdit,
+        webFetch = webFetch,
     )
 
     /**

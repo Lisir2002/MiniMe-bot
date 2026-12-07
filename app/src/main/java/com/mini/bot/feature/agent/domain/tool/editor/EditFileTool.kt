@@ -131,7 +131,7 @@ class EditFileTool @Inject constructor(
         context: AgentContext
     ): ToolResult {
         val path = args["path"]?.jsonPrimitive?.contentOrNull
-            ?: return ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
         return withEditGuards(path, context.sessionId) { performEdit(path, args) }
     }
 
@@ -144,7 +144,7 @@ class EditFileTool @Inject constructor(
      */
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
         val path = args["path"]?.jsonPrimitive?.contentOrNull
-            ?: return ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
         return performEdit(path, args)
     }
 
@@ -169,7 +169,7 @@ class EditFileTool @Inject constructor(
             // 写成功后把新版本登记下来，使同一会话的连续编辑不被自己判为冲突。
             // 用 runCatching 包住：写已经落盘，登记失败不能反过来把成功报成失败
             // （最坏后果只是该文件退化成"未登记"的放行语义）。
-            if (result is ToolResult.Success) {
+            if (result is com.minibot.tool.ToolResult.Success) {
                 runCatching { fileAccess.fingerprint(path) }
                     .onFailure { FileLogger.w(TAG, "edit_file 写后登记版本失败: $key", it) }
                     .getOrNull()
@@ -197,29 +197,29 @@ class EditFileTool @Inject constructor(
         } ?: return null
         if (recorded == current) return null
         FileLogger.w(TAG, "edit_file 拒绝过期写: $key（记录版本与当前不一致）")
-        return ToolResult.Error(staleFileMessage(key), STALE_FILE_CODE)
+        return com.minibot.tool.ToolResult.Error(staleFileMessage(key), STALE_FILE_CODE)
     }
 
     /** 真正的编辑逻辑：不涉及锁与版本，纯粹按 [args] 完成一次「读-改-写」。 */
     private suspend fun performEdit(path: String, args: Map<String, JsonElement>): ToolResult {
         return try {
             val edits = parseEdits(args)
-                ?: return ToolResult.Error("缺少必需参数：edits", "MISSING_EDITS")
+                ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：edits", "MISSING_EDITS")
 
             // 逐个校验编辑本身的合法性（空 old_string / 无变化），避免无意义改动。
             edits.forEachIndexed { i, e ->
                 if (e.oldString.isEmpty()) {
-                    return ToolResult.Error("第 ${i + 1} 个编辑的 old_string 不能为空，创建文件请用 writeFile", "EMPTY_OLD_STRING")
+                    return com.minibot.tool.ToolResult.Error("第 ${i + 1} 个编辑的 old_string 不能为空，创建文件请用 writeFile", "EMPTY_OLD_STRING")
                 }
                 if (e.oldString == e.newString) {
-                    return ToolResult.Error("第 ${i + 1} 个编辑的 old_string 与 new_string 相同，无需修改", "NO_OP")
+                    return com.minibot.tool.ToolResult.Error("第 ${i + 1} 个编辑的 old_string 与 new_string 相同，无需修改", "NO_OP")
                 }
             }
 
             FileLogger.d(TAG, "edit_file path=$path (edits=${edits.size})")
             if (!fileAccess.exists(path)) {
                 FileLogger.w(TAG, "edit_file 文件不存在: $path")
-                return ToolResult.Error("文件不存在：$path", "FILE_NOT_FOUND")
+                return com.minibot.tool.ToolResult.Error("文件不存在：$path", "FILE_NOT_FOUND")
             }
 
             // 先在内存里顺序应用所有编辑；任一失败立刻返回、绝不写盘（全有或全无）。
@@ -233,14 +233,14 @@ class EditFileTool @Inject constructor(
                 val occurrences = matches.size
                 if (occurrences == 0) {
                     FileLogger.w(TAG, "edit_file 第 ${i + 1} 个编辑未匹配: $path")
-                    return ToolResult.Error(
+                    return com.minibot.tool.ToolResult.Error(
                         "第 ${i + 1} 个编辑未在文件中找到 old_string，请确认内容（含缩进，LF/CRLF 换行差异除外）与当前文件完全一致",
                         "NO_MATCH"
                     )
                 }
                 if (occurrences > 1 && !e.replaceAll) {
                     FileLogger.w(TAG, "edit_file 第 ${i + 1} 个编辑匹配 $occurrences 处且非 replace_all: $path")
-                    return ToolResult.Error(
+                    return com.minibot.tool.ToolResult.Error(
                         "第 ${i + 1} 个编辑的 old_string 在文件中匹配到 $occurrences 处，请提供更长的唯一上下文，或对该编辑设置 replace_all=true",
                         "MULTIPLE_MATCHES"
                     )
@@ -285,7 +285,7 @@ class EditFileTool @Inject constructor(
             })
 
             FileLogger.v(TAG, "edit_file 成功 path=$path edits=${edits.size} replacements=$totalReplacements")
-            ToolResult.Success(
+            com.minibot.tool.ToolResult.Success(
                 JsonObject(mapOf(
                     "status" to JsonPrimitive("edited"),
                     "path" to JsonPrimitive(fileAccess.toDisplayPath(path)),
@@ -299,7 +299,7 @@ class EditFileTool @Inject constructor(
             )
         } catch (e: Exception) {
             FileLogger.e(TAG, "edit_file 异常", e)
-            ToolResult.Error(e.message ?: "编辑文件失败", "EDIT_ERROR")
+            com.minibot.tool.ToolResult.Error(e.message ?: "编辑文件失败", "EDIT_ERROR")
         }
     }
 

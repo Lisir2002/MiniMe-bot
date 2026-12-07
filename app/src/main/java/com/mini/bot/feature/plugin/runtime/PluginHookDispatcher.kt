@@ -461,11 +461,11 @@ class PluginHookDispatcher @Inject constructor(
                         "completed" -> {
                             val data = response["data"] ?: JsonNull
                             completed = true
-                            return@withTimeoutOrNull ToolResult.Success(data)
+                            return@withTimeoutOrNull com.minibot.tool.ToolResult.Success(data)
                         }
                         "error" -> {
                             completed = true
-                            return@withTimeoutOrNull ToolResult.Error(
+                            return@withTimeoutOrNull com.minibot.tool.ToolResult.Error(
                                 (response["message"] as? JsonPrimitive)?.contentOrNull ?: "Delegate failed",
                                 "PLUGIN_DELEGATE_FAILED"
                             )
@@ -477,11 +477,11 @@ class PluginHookDispatcher @Inject constructor(
                 }
                 @Suppress("UNREACHABLE_CODE")
                 error("unreachable")
-            } ?: ToolResult.Error("Tool delegate timed out", "PLUGIN_DELEGATE_TIMEOUT")
+            } ?: com.minibot.tool.ToolResult.Error("Tool delegate timed out", "PLUGIN_DELEGATE_TIMEOUT")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            return ToolResult.Error(
+            return com.minibot.tool.ToolResult.Error(
                 e.message ?: "Tool delegate failed", (e as? PluginProcessException)?.code ?: "PLUGIN_DELEGATE_FAILED"
             )
         } finally {

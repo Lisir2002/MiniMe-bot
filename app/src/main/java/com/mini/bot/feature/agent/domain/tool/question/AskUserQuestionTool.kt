@@ -103,11 +103,11 @@ class AskUserQuestionTool @Inject constructor(
     private suspend fun run(args: Map<String, JsonElement>, sessionId: String?): ToolResult {
         val questionsJson = args["questions"]?.jsonArray
         if (questionsJson == null || questionsJson.isEmpty()) {
-            return ToolResult.Error("缺少必需参数：questions（至少包含一个问题）", "MISSING_QUESTIONS")
+            return com.minibot.tool.ToolResult.Error("缺少必需参数：questions（至少包含一个问题）", "MISSING_QUESTIONS")
         }
 
         if (questionsJson.size > MAX_QUESTIONS) {
-            return ToolResult.Error(
+            return com.minibot.tool.ToolResult.Error(
                 "一次最多提问 $MAX_QUESTIONS 个问题，当前为 ${questionsJson.size} 个",
                 "TOO_MANY_QUESTIONS"
             )
@@ -120,20 +120,20 @@ class AskUserQuestionTool @Inject constructor(
 
             val questionText = qObj["question"]?.jsonPrimitive?.contentOrNull?.trim()
             if (questionText.isNullOrEmpty()) {
-                return ToolResult.Error("第 ${idx + 1} 个问题缺少 question 字段", "INVALID_QUESTION")
+                return com.minibot.tool.ToolResult.Error("第 ${idx + 1} 个问题缺少 question 字段", "INVALID_QUESTION")
             }
 
             val header = qObj["header"]?.jsonPrimitive?.contentOrNull?.trim() ?: ""
 
             val optionsJson = qObj["options"]?.jsonArray
             if (optionsJson == null || optionsJson.size < MIN_OPTIONS) {
-                return ToolResult.Error(
+                return com.minibot.tool.ToolResult.Error(
                     "第 ${idx + 1} 个问题至少需要 $MIN_OPTIONS 个选项",
                     "TOO_FEW_OPTIONS"
                 )
             }
             if (optionsJson.size > MAX_OPTIONS) {
-                return ToolResult.Error(
+                return com.minibot.tool.ToolResult.Error(
                     "第 ${idx + 1} 个问题最多 $MAX_OPTIONS 个选项，当前 ${optionsJson.size} 个",
                     "TOO_MANY_OPTIONS"
                 )
@@ -148,7 +148,7 @@ class AskUserQuestionTool @Inject constructor(
             }.filter { it.label.isNotEmpty() }
 
             if (options.size < MIN_OPTIONS) {
-                return ToolResult.Error(
+                return com.minibot.tool.ToolResult.Error(
                     "第 ${idx + 1} 个问题有效选项不足 $MIN_OPTIONS 个",
                     "INVALID_OPTIONS"
                 )
@@ -202,6 +202,6 @@ class AskUserQuestionTool @Inject constructor(
             }
         }.trim()
 
-        return ToolResult.Success(JsonPrimitive(resultText))
+        return com.minibot.tool.ToolResult.Success(JsonPrimitive(resultText))
     }
 }

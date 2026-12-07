@@ -42,7 +42,7 @@ class PluginIntrospectionServiceTest {
         override fun toJsonSchema(): Map<String, Any> = schema ?: super.toJsonSchema()
 
         override suspend fun execute(args: Map<String, JsonElement>): ToolResult =
-            ToolResult.Success(JsonPrimitive("ok"))
+            com.minibot.tool.ToolResult.Success(JsonPrimitive("ok"))
     }
 
     private fun service(

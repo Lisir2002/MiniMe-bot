@@ -69,24 +69,24 @@ class ListFilesToolTest {
     }
 
     private fun contentOf(result: ToolResult): String {
-        val success = result as ToolResult.Success
+        val success = result as com.minibot.tool.ToolResult.Success
         return (success.data as JsonObject)["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
     }
 
     private fun entriesOf(result: ToolResult): Int {
-        val success = result as ToolResult.Success
+        val success = result as com.minibot.tool.ToolResult.Success
         return (success.data as JsonObject)["entries"]?.jsonPrimitive?.contentOrNull?.toInt() ?: -1
     }
 
     private fun truncatedOf(result: ToolResult): Boolean {
-        val success = result as ToolResult.Success
+        val success = result as com.minibot.tool.ToolResult.Success
         return (success.data as JsonObject)["truncated"]?.jsonPrimitive?.contentOrNull == "true"
     }
 
     @Test
     fun list_noPipe_listsAllEntries() = runTest {
         val result = runList("-la $dir")
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals(6, entriesOf(result)) // . .. a.txt b.txt c.txt .hidden
         assertFalse(truncatedOf(result))
         assertTrue(contentOf(result).contains("a.txt"))
@@ -96,7 +96,7 @@ class ListFilesToolTest {
     @Test
     fun list_headLimit_truncatesOutput() = runTest {
         val result = runList("-la $dir | head -2")
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals(2, entriesOf(result))
         assertTrue(truncatedOf(result))
         val content = contentOf(result)
@@ -109,7 +109,7 @@ class ListFilesToolTest {
     @Test
     fun list_bareHead_defaultsTo10Lines() = runTest {
         val result = runList("-la $dir | head")
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals(6, entriesOf(result))
         assertFalse(truncatedOf(result))
     }
@@ -117,7 +117,7 @@ class ListFilesToolTest {
     @Test
     fun list_headZero_outputsNothing() = runTest {
         val result = runList("-la $dir | head -0")
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals(0, entriesOf(result))
         assertTrue(truncatedOf(result))
     }
@@ -125,7 +125,7 @@ class ListFilesToolTest {
     @Test
     fun list_multipleHeadSegments_takeMinimum() = runTest {
         val result = runList("-la $dir | head -2 | head -1")
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals(1, entriesOf(result))
         assertTrue(truncatedOf(result))
     }
@@ -133,14 +133,14 @@ class ListFilesToolTest {
     @Test
     fun list_arbitraryPipeCommand_isRejected() = runTest {
         val result = runList("-la $dir | rm -rf /")
-        val error = result as ToolResult.Error
+        val error = result as com.minibot.tool.ToolResult.Error
         assertEquals("INVALID_PIPE", error.code)
     }
 
     @Test
     fun list_pipeWithoutLeadingArgs_isRejected() = runTest {
         val result = runList("| head -2")
-        val error = result as ToolResult.Error
+        val error = result as com.minibot.tool.ToolResult.Error
         assertEquals("INVALID_PIPE", error.code)
     }
 }

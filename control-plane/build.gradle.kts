@@ -23,6 +23,8 @@ application {
 }
 
 dependencies {
+    implementation(project(":tool-api"))
+
     implementation("io.ktor:ktor-server-core-jvm:2.3.12")
     implementation("io.ktor:ktor-server-netty-jvm:2.3.12")
     implementation("io.ktor:ktor-server-content-negotiation-jvm:2.3.12")

@@ -39,6 +39,7 @@ class DockerToolExecutor(
     private val dataDir: Path,
     private val approvalTimeoutMs: Long = 1_800_000L,
     private val maxExecPerContainer: Int = 4,
+    private val webFetchService: WebFetchService = WebFetchService(),
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -160,6 +161,10 @@ class DockerToolExecutor(
             )
         }
 
+        if (request.webFetch != null) {
+            return executeWebFetch(turn, session, request, startedAt)
+        }
+
         if (request.fileEdit != null) {
             return executeFileEdit(turn, session, request, startedAt)
         }
@@ -247,6 +252,56 @@ class DockerToolExecutor(
         }
     }
 
+    private fun executeWebFetch(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val fetch = request.webFetch ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val started = startedAt
+        return try {
+            val text = webFetchService.fetch(fetch)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - started,
+                stdoutPreview = text,
+                stderrPreview = "",
+                truncated = text.endsWith("[网页内容超长，已截断]"),
+                outputRef = null,
+            )
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.completed",
+                payloadJson = resultPayload(request, result),
+            )
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, started, error.code)
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, result),
+            )
+            result
+        } catch (error: Exception) {
+            val result = failedResult(request.callId, started, "fetch_failed")
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, result),
+            )
+            result
+        }
+    }
+
     private fun executeFileEdit(
         turn: TurnRecord,
         session: SessionRecord,
@@ -329,7 +384,8 @@ class DockerToolExecutor(
     }
 
     private fun validate(request: ToolRequest, session: SessionRecord) {
-        if (request.tool !in SUPPORTED_TOOLS) {
+        val canonical = CloudToolNames.canonical(request.tool) ?: request.tool
+        if (canonical !in SUPPORTED_TOOLS) {
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")
         }
         if (request.fileEdit == null && (request.command.isBlank() || request.command.length > 32_768)) {
@@ -404,6 +460,7 @@ class DockerToolExecutor(
             ToolPolicy.FS_SEARCH,
             ToolPolicy.FS_WRITE,
             ToolPolicy.FS_EDIT,
+            ToolPolicy.WEB_FETCH,
         )
     }
 }

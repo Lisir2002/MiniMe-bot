@@ -54,9 +54,9 @@ class ToolOutputStore @Inject constructor(
 
     fun process(toolName: String, callId: String, result: ToolResult): ToolResult {
         return when (result) {
-            is ToolResult.Success -> ToolResult.Success(processElement(toolName, callId, result.data))
-            is ToolResult.Partial -> ToolResult.Partial(processElement(toolName, callId, result.data), result.message)
-            is ToolResult.Error -> result
+            is com.minibot.tool.ToolResult.Success -> com.minibot.tool.ToolResult.Success(processElement(toolName, callId, result.data))
+            is com.minibot.tool.ToolResult.Partial -> com.minibot.tool.ToolResult.Partial(processElement(toolName, callId, result.data), result.message)
+            is com.minibot.tool.ToolResult.Error -> result
         }
     }
 

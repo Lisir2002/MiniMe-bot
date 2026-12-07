@@ -15,3 +15,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "minibot-control"
+
+include(":tool-api")
+project(":tool-api").projectDir = file("../tool-api")

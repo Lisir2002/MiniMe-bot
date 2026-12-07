@@ -61,14 +61,14 @@ class BrowserToolTest {
     fun execute_staleBindingRejectsWithoutAccessingATab() = runTest {
         coEvery { browserManager.withAutomation<ToolResult>(token, any()) } throws StaleBrowserWorkspaceException()
 
-        assertEquals(ToolResult.Error("Workspace changed", "BROWSER_WORKSPACE_CHANGED"), tool.executeWithContext(args, agentContext))
+        assertEquals(com.minibot.tool.ToolResult.Error("Workspace changed", "BROWSER_WORKSPACE_CHANGED"), tool.executeWithContext(args, agentContext))
         coVerify(exactly = 0) { browserManager.evaluateJavaScript(any(), any()) }
     }
 
     @Test
     fun execute_missingBindingDoesNotBindAtToolExecution() = runTest {
         assertEquals(
-            ToolResult.Error("Workspace changed", "BROWSER_WORKSPACE_CHANGED"),
+            com.minibot.tool.ToolResult.Error("Workspace changed", "BROWSER_WORKSPACE_CHANGED"),
             tool.executeWithContext(args, agentContext.copy(browserWorkspaceToken = null))
         )
         coVerify(exactly = 0) { browserManager.withAutomation<ToolResult>(any(), any()) }
@@ -82,7 +82,7 @@ class BrowserToolTest {
 
         val result = tool.executeWithContext(args, agentContext)
 
-        assertEquals(ToolResult.Error("操作超时：evaluate", "TIMEOUT"), result)
+        assertEquals(com.minibot.tool.ToolResult.Error("操作超时：evaluate", "TIMEOUT"), result)
     }
 
     @Test
@@ -105,7 +105,7 @@ class BrowserToolTest {
 
         val result = tool.executeWithContext(args, agentContext)
 
-        assertEquals(ToolResult.Error("Browser not initialized", "BROWSER_NOT_READY"), result)
+        assertEquals(com.minibot.tool.ToolResult.Error("Browser not initialized", "BROWSER_NOT_READY"), result)
     }
 
     @Test
@@ -115,7 +115,7 @@ class BrowserToolTest {
 
         val result = tool.executeWithContext(args, agentContext)
 
-        assertEquals(ToolResult.Error("Invalid script", "INVALID_ARGUMENT"), result)
+        assertEquals(com.minibot.tool.ToolResult.Error("Invalid script", "INVALID_ARGUMENT"), result)
     }
 
     @Test
@@ -125,6 +125,6 @@ class BrowserToolTest {
 
         val result = tool.executeWithContext(args, agentContext)
 
-        assertEquals(ToolResult.Error("操作失败：Script failed", "BROWSER_ERROR"), result)
+        assertEquals(com.minibot.tool.ToolResult.Error("操作失败：Script failed", "BROWSER_ERROR"), result)
     }
 }

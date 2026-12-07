@@ -53,15 +53,15 @@ class ListFilesTool @Inject constructor(
         return try {
             val rawArgs = args["args"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val tokens = parseShellWords(rawArgs)
-                ?: return ToolResult.Error("args 中存在未闭合的引号", "INVALID_ARGS")
+                ?: return com.minibot.tool.ToolResult.Error("args 中存在未闭合的引号", "INVALID_ARGS")
             val (lsTokens, pipeSegments) = splitPipes(tokens)
-                ?: return ToolResult.Error("管道符前缺少 ls 参数", "INVALID_PIPE")
+                ?: return com.minibot.tool.ToolResult.Error("管道符前缺少 ls 参数", "INVALID_PIPE")
             val headLimits = pipeSegments.map { seg ->
                 headLinesOf(seg)
-                    ?: return ToolResult.Error("list 仅支持 | head [-n N] 截断输出，不支持其它管道命令", "INVALID_PIPE")
+                    ?: return com.minibot.tool.ToolResult.Error("list 仅支持 | head [-n N] 截断输出，不支持其它管道命令", "INVALID_PIPE")
             }
             val options = parseLsOptions(lsTokens)
-                ?: return ToolResult.Error("不支持的 ls 参数，支持：-a, -A, -l, -R, -d, -1, -h, -r, -t, -f, --", "UNSUPPORTED_OPTION")
+                ?: return com.minibot.tool.ToolResult.Error("不支持的 ls 参数，支持：-a, -A, -l, -R, -d, -1, -h, -r, -t, -f, --", "UNSUPPORTED_OPTION")
             options.maxLines = headLimits.minOrNull()
 
             FileLogger.d(TAG, "list args=$rawArgs paths=${options.paths}")
@@ -132,14 +132,14 @@ class ListFilesTool @Inject constructor(
             }
 
             FileLogger.v(TAG, "list 完成 entries=$entryCount truncated=$truncated")
-            ToolResult.Success(JsonObject(mapOf(
+            com.minibot.tool.ToolResult.Success(JsonObject(mapOf(
                 "content" to JsonPrimitive(output.toString()),
                 "entries" to JsonPrimitive(entryCount),
                 "truncated" to JsonPrimitive(truncated)
             )))
         } catch (e: Exception) {
             FileLogger.e(TAG, "list 异常", e)
-            ToolResult.Error(e.message ?: "列出目录失败", "LIST_ERROR")
+            com.minibot.tool.ToolResult.Error(e.message ?: "列出目录失败", "LIST_ERROR")
         }
     }
 

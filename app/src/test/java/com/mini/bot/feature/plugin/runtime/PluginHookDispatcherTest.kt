@@ -477,7 +477,7 @@ class PluginHookDispatcherTest {
         val progress = mutableListOf<String>()
         val result = dispatcher.executeDelegatedTool(delegation, "run", "call", "readFile", args) { progress += it }
         assertEquals(listOf("reading"), progress)
-        assertTrue(result is com.mini.bot.feature.agent.domain.tool.ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         coVerify(exactly = 2) { runtime.invoke(any(), any(), any(), "remote", any(), "tool.invoke", any()) }
     }
 
@@ -518,7 +518,7 @@ class PluginHookDispatcherTest {
         coEvery { runtime.invoke(any(), any(), any(), "remote", any(), "tool.invoke", any()) } throws
             PluginProcessException("PLUGIN_TIMEOUT", "timeout")
         val result = dispatcher.executeDelegatedTool(delegation, "run", "call", "readFile", JsonObject(emptyMap())) { }
-        assertTrue(result is com.mini.bot.feature.agent.domain.tool.ToolResult.Error)
+        assertTrue(result is com.minibot.tool.ToolResult.Error)
         coVerify(exactly = 1) { runtime.invoke(any(), any(), any(), "remote", match { it["operation"] == JsonPrimitive("cancel") }, "tool.invoke", 2_000L) }
     }
 

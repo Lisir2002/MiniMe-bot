@@ -389,7 +389,7 @@ class PluginModelServiceTest {
             override val description = toolDescription
             override val parameters: Map<String, ToolParameter> = emptyMap()
             override suspend fun execute(args: Map<String, JsonElement>): ToolResult =
-                ToolResult.Success(JsonPrimitive("ok"))
+                com.minibot.tool.ToolResult.Success(JsonPrimitive("ok"))
         }
 
     private fun stubFile(fileAccess: FileAccessProvider, path: String, bytes: ByteArray) {

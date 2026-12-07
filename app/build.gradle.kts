@@ -301,6 +301,8 @@ gradle.projectsEvaluated {
 }
 
 dependencies {
+    implementation(project(":tool-api"))
+
     // Compose BOM
     val composeBom = platform("androidx.compose:compose-bom:2026.01.01")
     implementation(composeBom)

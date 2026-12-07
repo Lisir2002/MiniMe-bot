@@ -46,12 +46,6 @@ sealed class AgentMessage {
     ) : AgentMessage()
 }
 
-@Serializable
-data class AgentImage(
-    val mimeType: String,
-    val base64Data: String,
-    val path: String = ""
-)
 
 const val CONTEXT_COMPACTION_MARKER = "What did we do so far?"
 const val CONTEXT_SUMMARY_LEGACY_PREFIX = "【系统提示：早期的对话已被压缩，以下是之前的核心状态摘要】"

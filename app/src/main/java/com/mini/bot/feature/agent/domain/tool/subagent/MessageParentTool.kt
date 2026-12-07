@@ -47,15 +47,15 @@ class MessageParentTool @Inject constructor(
     )
 
     override suspend fun executeWithContext(args: Map<String, JsonElement>, context: AgentContext): ToolResult {
-        val sessionId = context.sessionId ?: return ToolResult.Error("缺少会话上下文", "NO_SESSION")
+        val sessionId = context.sessionId ?: return com.minibot.tool.ToolResult.Error("缺少会话上下文", "NO_SESSION")
         val parentSessionId = sessionUseCase.getSessionById(sessionId)?.parentId
-            ?: return ToolResult.Error("当前会话不是子代理，无法向主会话发送消息", "NO_PARENT")
+            ?: return com.minibot.tool.ToolResult.Error("当前会话不是子代理，无法向主会话发送消息", "NO_PARENT")
         val message = (args["message"] as? JsonPrimitive)?.contentOrNull?.trim()
         if (message.isNullOrBlank()) {
-            return ToolResult.Error("参数无效：message 不能为空", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("参数无效：message 不能为空", "INVALID_ARGS")
         }
         if (message.length > MESSAGE_MAX) {
-            return ToolResult.Error("消息过长（上限 $MESSAGE_MAX 字）", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("消息过长（上限 $MESSAGE_MAX 字）", "INVALID_ARGS")
         }
 
         eventBus.emit(
@@ -67,7 +67,7 @@ class MessageParentTool @Inject constructor(
             )
         )
         FileLogger.i(TAG, "子代理向主会话发消息: session=$sessionId parent=$parentSessionId")
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             buildJsonObject {
                 put("state", "sent")
                 put("message", "消息已发送给主会话，可继续手头工作，主会话的回复会稍后送达。")

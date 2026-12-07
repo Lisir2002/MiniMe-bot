@@ -114,13 +114,13 @@ class ViewImageTool @Inject constructor(
             ?.takeIf { it in SUPPORTED_DETAILS } ?: "high"
 
         if (images.isNotEmpty() && id.isNotEmpty()) {
-            return ToolResult.Error("images 与 id 只能二选一：传 images 开启新的识图会话，传 id 继续已有会话。", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("images 与 id 只能二选一：传 images 开启新的识图会话，传 id 继续已有会话。", "INVALID_ARGS")
         }
         if (images.isEmpty() && id.isEmpty()) {
-            return ToolResult.Error("缺少参数：开启识图会话需传 images（1~5 张图片路径），继续追问需传 id 与 prompt。", "MISSING_ARGS")
+            return com.minibot.tool.ToolResult.Error("缺少参数：开启识图会话需传 images（1~5 张图片路径），继续追问需传 id 与 prompt。", "MISSING_ARGS")
         }
         if (images.size > MAX_IMAGES) {
-            return ToolResult.Error("一次最多传 $MAX_IMAGES 张图片，当前 ${images.size} 张。", "TOO_MANY_IMAGES")
+            return com.minibot.tool.ToolResult.Error("一次最多传 $MAX_IMAGES 张图片，当前 ${images.size} 张。", "TOO_MANY_IMAGES")
         }
         val supportsVision = isCurrentChatModelSupportsVision(context.sessionId)
         return if (supportsVision && images.isNotEmpty()) {
@@ -141,7 +141,7 @@ class ViewImageTool @Inject constructor(
         for (path in images) {
             when (val r = encodeImage(path, detail)) {
                 is EncodeOutcome.Ok -> encoded.add(r.image)
-                is EncodeOutcome.Fail -> return ToolResult.Error(r.message, r.code)
+                is EncodeOutcome.Fail -> return com.minibot.tool.ToolResult.Error(r.message, r.code)
             }
         }
         val content = buildString {
@@ -151,7 +151,7 @@ class ViewImageTool @Inject constructor(
                 append(appContext.getString(R.string.tool_vision_focus, prompt))
             }
         }
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             data = JsonObject(
                 mapOf(
                     "status" to JsonPrimitive("loaded_to_context"),
@@ -169,7 +169,7 @@ class ViewImageTool @Inject constructor(
         for (path in images) {
             when (val r = encodeImage(path, detail)) {
                 is EncodeOutcome.Ok -> encoded.add(r.image)
-                is EncodeOutcome.Fail -> return ToolResult.Error(r.message, r.code)
+                is EncodeOutcome.Fail -> return com.minibot.tool.ToolResult.Error(r.message, r.code)
             }
         }
         val id = UUID.randomUUID().toString().replace("-", "").take(8)
@@ -189,16 +189,16 @@ class ViewImageTool @Inject constructor(
         } catch (e: Exception) {
             visionSessionStore.delete(id)
             FileLogger.e(TAG, "识图失败", e)
-            ToolResult.Error(e.message ?: "识图调用失败", "VISION_CALL_FAILED")
+            com.minibot.tool.ToolResult.Error(e.message ?: "识图调用失败", "VISION_CALL_FAILED")
         }
     }
 
     private suspend fun continueSession(id: String, prompt: String, sessionId: String?): ToolResult {
         if (prompt.isBlank()) {
-            return ToolResult.Error("继续识图会话需提供 prompt。", "MISSING_PROMPT")
+            return com.minibot.tool.ToolResult.Error("继续识图会话需提供 prompt。", "MISSING_PROMPT")
         }
         val history = visionSessionStore.load(id)
-            ?: return ToolResult.Error("识图会话不存在或已过期：$id", "SESSION_NOT_FOUND")
+            ?: return com.minibot.tool.ToolResult.Error("识图会话不存在或已过期：$id", "SESSION_NOT_FOUND")
         val messages = history + AgentMessage.UserMessage(content = prompt)
         return try {
             val provider = resolveVisionProvider(sessionId)
@@ -210,7 +210,7 @@ class ViewImageTool @Inject constructor(
             throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "识图失败", e)
-            ToolResult.Error(e.message ?: "识图调用失败", "VISION_CALL_FAILED")
+            com.minibot.tool.ToolResult.Error(e.message ?: "识图调用失败", "VISION_CALL_FAILED")
         }
     }
 
@@ -260,7 +260,7 @@ class ViewImageTool @Inject constructor(
         }
     }
 
-    private fun successResult(id: String, content: String): ToolResult = ToolResult.Success(
+    private fun successResult(id: String, content: String): ToolResult = com.minibot.tool.ToolResult.Success(
         JsonObject(
             mapOf(
                 "vision_id" to JsonPrimitive(id),

@@ -89,16 +89,16 @@ class McpTool(
             FileLogger.d(TAG, "调用 MCP 工具 $name (remote=$remoteName) args=${args.keys}")
             val call = client.callTool(remoteName, JsonObject(args))
             if (call.isError) {
-                ToolResult.Error(call.text)
+                com.minibot.tool.ToolResult.Error(call.text)
             } else {
-                ToolResult.Success(JsonPrimitive(call.text))
+                com.minibot.tool.ToolResult.Success(JsonPrimitive(call.text))
             }
         } catch (e: McpException) {
             FileLogger.e(TAG, "MCP 工具调用失败: $name", e)
-            ToolResult.Error("MCP 工具执行失败：${e.message}")
+            com.minibot.tool.ToolResult.Error("MCP 工具执行失败：${e.message}")
         } catch (e: Exception) {
             FileLogger.e(TAG, "MCP 工具调用异常: $name", e)
-            ToolResult.Error("MCP 工具执行异常：${e.message}")
+            com.minibot.tool.ToolResult.Error("MCP 工具执行异常：${e.message}")
         }
     }
 

@@ -18,6 +18,7 @@ dependencyResolutionManagement {
 }
 rootProject.name = "app"
 
+include(":tool-api")
 include(":app")
 include(":terminal-emulator")
 include(":terminal-view")

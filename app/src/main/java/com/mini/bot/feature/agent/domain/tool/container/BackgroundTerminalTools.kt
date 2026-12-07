@@ -276,7 +276,7 @@ class TerminalSessionTool @Inject constructor(
             "key" -> sendKey(args)
             "read" -> read(args)
             "close" -> close(args)
-            else -> ToolResult.Error("缺少或非法的 action 参数（应为 start/send/key/read/close）")
+            else -> com.minibot.tool.ToolResult.Error("缺少或非法的 action 参数（应为 start/send/key/read/close）")
         }
 
     /**
@@ -300,7 +300,7 @@ class TerminalSessionTool @Inject constructor(
     ) {
         val command = args["command"]?.asPlainString()
         if (command == null) {
-            emit(ToolStreamEvent.Completed(ToolResult.Error("start 操作缺少必需参数：command")))
+            emit(ToolStreamEvent.Completed(com.minibot.tool.ToolResult.Error("start 操作缺少必需参数：command")))
             return
         }
         val title = args["title"]?.asPlainString()
@@ -311,7 +311,7 @@ class TerminalSessionTool @Inject constructor(
             throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "启动后台命令失败: $command", e)
-            emit(ToolStreamEvent.Completed(ToolResult.Error("启动后台命令失败：${e.message}")))
+            emit(ToolStreamEvent.Completed(com.minibot.tool.ToolResult.Error("启动后台命令失败：${e.message}")))
             return
         }
 
@@ -324,12 +324,12 @@ class TerminalSessionTool @Inject constructor(
     private suspend fun kotlinx.coroutines.flow.FlowCollector<ToolStreamEvent>.streamSend(args: Map<String, JsonElement>) {
         val tabId = args["tab_id"]?.asPlainString()
         if (tabId.isNullOrBlank()) {
-            emit(ToolStreamEvent.Completed(ToolResult.Error("send 操作缺少必需参数：tab_id")))
+            emit(ToolStreamEvent.Completed(com.minibot.tool.ToolResult.Error("send 操作缺少必需参数：tab_id")))
             return
         }
         val input = args["input"]?.asPlainString()
         if (input == null) {
-            emit(ToolStreamEvent.Completed(ToolResult.Error("send 操作缺少必需参数：input")))
+            emit(ToolStreamEvent.Completed(com.minibot.tool.ToolResult.Error("send 操作缺少必需参数：input")))
             return
         }
         val submit = args["submit"]?.asPlainString()?.toBooleanStrictOrNull() ?: true
@@ -338,13 +338,13 @@ class TerminalSessionTool @Inject constructor(
             if (sessionManager.listTabs().none { it.id == tabId }) null else sessionManager.getTabOutput(tabId)
         }
         if (before == null) {
-            emit(ToolStreamEvent.Completed(ToolResult.Error("未找到终端标签：$tabId")))
+            emit(ToolStreamEvent.Completed(com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId")))
             return
         }
 
         val ok = withContext(Dispatchers.Main) { sessionManager.sendInput(tabId, input, appendNewline = submit) }
         if (!ok) {
-            emit(ToolStreamEvent.Completed(ToolResult.Error("未找到终端标签：$tabId")))
+            emit(ToolStreamEvent.Completed(com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId")))
             return
         }
         FileLogger.i(TAG, "向 $tabId 发送输入(流式捕获): $input")
@@ -386,7 +386,7 @@ class TerminalSessionTool @Inject constructor(
      */
     private suspend fun start(args: Map<String, JsonElement>, sourceSessionId: String?): ToolResult = withContext(Dispatchers.Main) {
         val command = args["command"]?.asPlainString()
-            ?: return@withContext ToolResult.Error("start 操作缺少必需参数：command")
+            ?: return@withContext com.minibot.tool.ToolResult.Error("start 操作缺少必需参数：command")
         val title = args["title"]?.asPlainString()
         val notify = args["notify"]?.asPlainString()?.toBooleanStrictOrNull() ?: false
         try {
@@ -406,7 +406,7 @@ class TerminalSessionTool @Inject constructor(
             val output = sessionManager.getTabOutput(tabId) ?: ""
             outputCursor.mark(tabId, output)
             FileLogger.v(TAG, "start 捕获 tab=$tabId running=$running 输出 ${output.length} 字符")
-            ToolResult.Success(
+            com.minibot.tool.ToolResult.Success(
                 JsonObject(
                     mapOf(
                         "tab_id" to JsonPrimitive(tabId),
@@ -417,7 +417,7 @@ class TerminalSessionTool @Inject constructor(
             )
         } catch (e: Exception) {
             FileLogger.e(TAG, "启动后台命令失败: $command", e)
-            ToolResult.Error("启动后台命令失败：${e.message}")
+            com.minibot.tool.ToolResult.Error("启动后台命令失败：${e.message}")
         }
     }
 
@@ -430,12 +430,12 @@ class TerminalSessionTool @Inject constructor(
      */
     private suspend fun send(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
         val tabId = args["tab_id"]?.asPlainString()
-            ?: return@withContext ToolResult.Error("send 操作缺少必需参数：tab_id")
+            ?: return@withContext com.minibot.tool.ToolResult.Error("send 操作缺少必需参数：tab_id")
         val input = args["input"]?.asPlainString()
-            ?: return@withContext ToolResult.Error("send 操作缺少必需参数：input")
+            ?: return@withContext com.minibot.tool.ToolResult.Error("send 操作缺少必需参数：input")
         val submit = args["submit"]?.asPlainString()?.toBooleanStrictOrNull() ?: true
         if (sessionManager.listTabs().none { it.id == tabId }) {
-            return@withContext ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
+            return@withContext com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
         }
         val ok = sessionManager.sendInput(tabId, input, appendNewline = submit)
         if (ok) {
@@ -449,9 +449,9 @@ class TerminalSessionTool @Inject constructor(
         } else {
             val exists = sessionManager.listTabs().any { it.id == tabId }
             if (exists) {
-                ToolResult.Error("终端 $tabId 已结束，无法发送命令，如需执行新命令请用 start 新建终端", "TERMINAL_NOT_ACTIVE")
+                com.minibot.tool.ToolResult.Error("终端 $tabId 已结束，无法发送命令，如需执行新命令请用 start 新建终端", "TERMINAL_NOT_ACTIVE")
             } else {
-                ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
+                com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
             }
         }
     }
@@ -459,11 +459,11 @@ class TerminalSessionTool @Inject constructor(
     /** 向指定终端发送预定义快捷键/控制字符。TerminalSessionManager 需主线程。 */
     private suspend fun sendKey(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
         val tabId = args["tab_id"]?.asPlainString()
-            ?: return@withContext ToolResult.Error("key 操作缺少必需参数：tab_id")
+            ?: return@withContext com.minibot.tool.ToolResult.Error("key 操作缺少必需参数：tab_id")
         val key = args["key"]?.asPlainString()
-            ?: return@withContext ToolResult.Error("key 操作缺少必需参数：key")
+            ?: return@withContext com.minibot.tool.ToolResult.Error("key 操作缺少必需参数：key")
         if (sessionManager.listTabs().none { it.id == tabId }) {
-            return@withContext ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
+            return@withContext com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
         }
         val normalized = normalizeKey(key)
         val ok = when (normalized) {
@@ -480,17 +480,17 @@ class TerminalSessionTool @Inject constructor(
             "down" -> sessionManager.writeToTab(tabId, "\u001B[B")
             "right" -> sessionManager.writeToTab(tabId, "\u001B[C")
             "left" -> sessionManager.writeToTab(tabId, "\u001B[D")
-            else -> return@withContext ToolResult.Error("不支持的快捷键：$key，支持：${SUPPORTED_KEYS.joinToString(", ")}")
+            else -> return@withContext com.minibot.tool.ToolResult.Error("不支持的快捷键：$key，支持：${SUPPORTED_KEYS.joinToString(", ")}")
         }
         if (ok) {
             FileLogger.i(TAG, "向 $tabId 发送快捷键: $normalized")
-            ToolResult.Success(JsonPrimitive("已向终端标签 $tabId 发送快捷键 $normalized，可用 terminal(action=\"read\", tab_id=\"$tabId\") 查看结果。"))
+            com.minibot.tool.ToolResult.Success(JsonPrimitive("已向终端标签 $tabId 发送快捷键 $normalized，可用 terminal(action=\"read\", tab_id=\"$tabId\") 查看结果。"))
         } else {
             val exists = sessionManager.listTabs().any { it.id == tabId }
             if (exists) {
-                ToolResult.Error("终端 $tabId 已结束，无法发送快捷键", "TERMINAL_NOT_ACTIVE")
+                com.minibot.tool.ToolResult.Error("终端 $tabId 已结束，无法发送快捷键", "TERMINAL_NOT_ACTIVE")
             } else {
-                ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
+                com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
             }
         }
     }
@@ -501,13 +501,13 @@ class TerminalSessionTool @Inject constructor(
         if (tabId.isNullOrBlank()) {
             val list = sessionManager.listTabs()
             outputCursor.retainOnly(list.map { it.id }.toSet())
-            if (list.isEmpty()) return@withContext ToolResult.Success(JsonPrimitive("当前没有终端标签。"))
+            if (list.isEmpty()) return@withContext com.minibot.tool.ToolResult.Success(JsonPrimitive("当前没有终端标签。"))
             val text = list.joinToString("\n") {
                 val state = if (it.running) "运行中" else "已结束"
                 val kind = if (it.isBackground) "后台" else "交互"
                 "${it.id}  [$kind/$state]  ${it.title}" + (it.command?.let { c -> "  ($c)" } ?: "")
             }
-            return@withContext ToolResult.Success(JsonPrimitive(text))
+            return@withContext com.minibot.tool.ToolResult.Success(JsonPrimitive(text))
         }
         val full = args["full"]?.asPlainString()?.toBooleanStrictOrNull() ?: false
         val filter = args["filter"]?.asPlainString()?.trim()?.takeIf { it.isNotEmpty() }
@@ -517,7 +517,7 @@ class TerminalSessionTool @Inject constructor(
             try {
                 Regex(filter)
             } catch (e: Exception) {
-                return@withContext ToolResult.Error(
+                return@withContext com.minibot.tool.ToolResult.Error(
                     "filter 不是合法的正则表达式：${e.message ?: filter}",
                     "INVALID_REGEX"
                 )
@@ -525,11 +525,11 @@ class TerminalSessionTool @Inject constructor(
         }
         if (sessionManager.listTabs().none { it.id == tabId }) {
             outputCursor.clear(tabId)
-            return@withContext ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
+            return@withContext com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId", "TERMINAL_NOT_FOUND")
         }
         val output = sessionManager.getTabOutput(tabId) ?: run {
             outputCursor.clear(tabId)
-            return@withContext ToolResult.Error("未找到终端标签：$tabId")
+            return@withContext com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId")
         }
         val text = if (full) {
             outputCursor.mark(tabId, output)
@@ -547,10 +547,10 @@ class TerminalSessionTool @Inject constructor(
             } else {
                 "自上次读取后 $tabId 没有新的输出（当前共 ${output.lineSequence().count()} 行）；需要完整历史用 full=true。"
             }
-            return@withContext ToolResult.Success(JsonPrimitive(hint))
+            return@withContext com.minibot.tool.ToolResult.Success(JsonPrimitive(hint))
         }
         if (regex == null) {
-            return@withContext ToolResult.Success(JsonPrimitive(text))
+            return@withContext com.minibot.tool.ToolResult.Success(JsonPrimitive(text))
         }
         val matched = filterOutputLines(text, regex)
         val resultText = if (matched.isEmpty()) {
@@ -558,7 +558,7 @@ class TerminalSessionTool @Inject constructor(
         } else {
             matched.joinToString("\n")
         }
-        ToolResult.Success(JsonPrimitive(resultText))
+        com.minibot.tool.ToolResult.Success(JsonPrimitive(resultText))
     }
 
     /**
@@ -568,7 +568,7 @@ class TerminalSessionTool @Inject constructor(
     private suspend fun close(args: Map<String, JsonElement>): ToolResult = withContext(Dispatchers.Main) {
         val ids = (parseTabIds(args["tab_ids"]) + parseTabIds(args["tab_id"])).distinct()
         if (ids.isEmpty()) {
-            return@withContext ToolResult.Error("close 操作缺少必需参数：tab_ids 或 tab_id", "MISSING_TAB_ID")
+            return@withContext com.minibot.tool.ToolResult.Error("close 操作缺少必需参数：tab_ids 或 tab_id", "MISSING_TAB_ID")
         }
         val closed = mutableListOf<String>()
         val missing = mutableListOf<String>()
@@ -587,18 +587,18 @@ class TerminalSessionTool @Inject constructor(
             }
         }
         when {
-            closed.isEmpty() -> ToolResult.Error(
+            closed.isEmpty() -> com.minibot.tool.ToolResult.Error(
                 "未找到终端标签：${missing.joinToString("、")}",
                 "TERMINAL_NOT_FOUND"
             )
             closed.size == 1 && missing.isEmpty() ->
-                ToolResult.Success(JsonPrimitive("已关闭终端标签 ${closed.first()}。"))
+                com.minibot.tool.ToolResult.Success(JsonPrimitive("已关闭终端标签 ${closed.first()}。"))
             else -> {
                 val text = buildString {
                     append("已关闭终端标签：${closed.joinToString("、")}。")
                     if (missing.isNotEmpty()) append("未找到：${missing.joinToString("、")}。")
                 }
-                ToolResult.Success(JsonPrimitive(text))
+                com.minibot.tool.ToolResult.Success(JsonPrimitive(text))
             }
         }
     }
@@ -609,14 +609,14 @@ class TerminalSessionTool @Inject constructor(
     /** start 的结果：新标签的整段输出就是本次产生的，全量返回并推进游标。 */
     private fun capturedFullResult(tabId: String, actionLabel: String): ToolResult {
         val tab = sessionManager.listTabs().firstOrNull { it.id == tabId }
-            ?: return ToolResult.Error("未找到终端标签：$tabId")
+            ?: return com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId")
         val rawOutput = sessionManager.getTabOutput(tabId) ?: ""
         outputCursor.mark(tabId, rawOutput)
         FileLogger.v(
             TAG,
             "$actionLabel 捕获 tab=$tabId running=${tab.running} 输出 ${rawOutput.length} 字符"
         )
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             JsonObject(
                 mapOf(
                     "tab_id" to JsonPrimitive(tabId),
@@ -630,14 +630,14 @@ class TerminalSessionTool @Inject constructor(
     /** send 的结果：只返回这次发送后新增的输出，避免把整段 transcript 重复回放给模型。 */
     private fun capturedDeltaResult(tabId: String, actionLabel: String): ToolResult {
         val tab = sessionManager.listTabs().firstOrNull { it.id == tabId }
-            ?: return ToolResult.Error("未找到终端标签：$tabId")
+            ?: return com.minibot.tool.ToolResult.Error("未找到终端标签：$tabId")
         val rawOutput = sessionManager.getTabOutput(tabId) ?: ""
         val delta = outputCursor.advance(tabId, rawOutput)
         FileLogger.v(
             TAG,
             "$actionLabel 捕获 tab=$tabId running=${tab.running} 输出 ${rawOutput.length} 字符，新增 ${delta.length} 字符"
         )
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             JsonObject(
                 mapOf(
                     "tab_id" to JsonPrimitive(tabId),

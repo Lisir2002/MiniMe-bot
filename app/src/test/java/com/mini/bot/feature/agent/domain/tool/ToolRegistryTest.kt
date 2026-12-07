@@ -19,7 +19,7 @@ class ToolRegistryTest {
         override val parameters: Map<String, ToolParameter> = emptyMap()
     ) : AgentTool() {
         override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
-            return ToolResult.Success(JsonPrimitive("Fake tool executed"))
+            return com.minibot.tool.ToolResult.Success(JsonPrimitive("Fake tool executed"))
         }
     }
 

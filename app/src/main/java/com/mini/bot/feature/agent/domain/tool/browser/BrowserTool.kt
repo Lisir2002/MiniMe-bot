@@ -108,7 +108,7 @@ class BrowserTool @Inject constructor(
     override suspend fun executeWithContext(args: Map<String, JsonElement>, context: AgentContext): ToolResult {
         val token = context.browserWorkspaceToken ?: return staleWorkspace()
         val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim()
-            ?: return ToolResult.Error("缺少必需参数：action", "MISSING_ACTION")
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：action", "MISSING_ACTION")
         val tabId = args["tabId"]?.jsonPrimitive?.contentOrNull?.trim()
 
         return try {
@@ -118,21 +118,21 @@ class BrowserTool @Inject constructor(
         } catch (_: StaleBrowserWorkspaceException) {
             staleWorkspace()
         } catch (e: TimeoutCancellationException) {
-            ToolResult.Error("操作超时：$action", "TIMEOUT")
+            com.minibot.tool.ToolResult.Error("操作超时：$action", "TIMEOUT")
         } catch (e: CancellationException) {
             throw e
         } catch (e: IllegalStateException) {
             FileLogger.e(TAG, "浏览器操作失败: $action", e)
-            ToolResult.Error(e.message ?: "浏览器未初始化", "BROWSER_NOT_READY")
+            com.minibot.tool.ToolResult.Error(e.message ?: "浏览器未初始化", "BROWSER_NOT_READY")
         } catch (e: IllegalArgumentException) {
-            ToolResult.Error(e.message ?: "参数错误", "INVALID_ARGUMENT")
+            com.minibot.tool.ToolResult.Error(e.message ?: "参数错误", "INVALID_ARGUMENT")
         } catch (e: Exception) {
             FileLogger.e(TAG, "浏览器操作异常: $action", e)
-            ToolResult.Error("操作失败：${e.message}", "BROWSER_ERROR")
+            com.minibot.tool.ToolResult.Error("操作失败：${e.message}", "BROWSER_ERROR")
         }
     }
 
-    private fun staleWorkspace() = ToolResult.Error(
+    private fun staleWorkspace() = com.minibot.tool.ToolResult.Error(
         appContext.getString(R.string.tool_browser_workspace_changed),
         "BROWSER_WORKSPACE_CHANGED"
     )
@@ -170,7 +170,7 @@ class BrowserTool @Inject constructor(
 
             "selectTab" -> {
                 val targetTabId = tabId
-                    ?: return ToolResult.Error("selectTab 缺少必需参数：tabId", "MISSING_TAB_ID")
+                    ?: return com.minibot.tool.ToolResult.Error("selectTab 缺少必需参数：tabId", "MISSING_TAB_ID")
                 FileLogger.i(TAG, "selectTab: targetTabId=$targetTabId")
                 val selected = browserManager.selectTab(targetTabId)
                 buildOk(action, mapOf(
@@ -201,7 +201,7 @@ class BrowserTool @Inject constructor(
 
             "navigate" -> {
                 val url = args["url"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("navigate 缺少必需参数：url", "MISSING_URL")
+                    ?: return com.minibot.tool.ToolResult.Error("navigate 缺少必需参数：url", "MISSING_URL")
                 FileLogger.i(TAG, "navigate: $url (tabId=$tabId)")
                 val finalUrl = browserManager.navigate(url, tabId)
                 val targetTabId = tabId ?: browserManager.getActiveTabId()
@@ -214,7 +214,7 @@ class BrowserTool @Inject constructor(
 
             "evaluate" -> {
                 val script = args["script"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("evaluate 缺少必需参数：script", "MISSING_SCRIPT")
+                    ?: return com.minibot.tool.ToolResult.Error("evaluate 缺少必需参数：script", "MISSING_SCRIPT")
                 FileLogger.i(TAG, "evaluate: ${script.take(100)} (tabId=$tabId)")
                 val result = browserManager.evaluateJavaScript(script, tabId)
                 val value = browserManager.parseEvalResult(result)
@@ -223,7 +223,7 @@ class BrowserTool @Inject constructor(
 
             "click" -> {
                 val selector = args["selector"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("click 缺少必需参数：selector", "MISSING_SELECTOR")
+                    ?: return com.minibot.tool.ToolResult.Error("click 缺少必需参数：selector", "MISSING_SELECTOR")
                 FileLogger.i(TAG, "click: $selector (tabId=$tabId)")
                 val json = browserManager.clickElement(selector, tabId)
                 buildFromJson(action, json, tabId)
@@ -231,9 +231,9 @@ class BrowserTool @Inject constructor(
 
             "fill" -> {
                 val selector = args["selector"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("fill 缺少必需参数：selector", "MISSING_SELECTOR")
+                    ?: return com.minibot.tool.ToolResult.Error("fill 缺少必需参数：selector", "MISSING_SELECTOR")
                 val value = args["value"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("fill 缺少必需参数：value", "MISSING_VALUE")
+                    ?: return com.minibot.tool.ToolResult.Error("fill 缺少必需参数：value", "MISSING_VALUE")
                 FileLogger.i(TAG, "fill: $selector (tabId=$tabId)")
                 val json = browserManager.fillElement(selector, value, tabId)
                 buildFromJson(action, json, tabId)
@@ -241,7 +241,7 @@ class BrowserTool @Inject constructor(
 
             "hover" -> {
                 val selector = args["selector"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("hover 缺少必需参数：selector", "MISSING_SELECTOR")
+                    ?: return com.minibot.tool.ToolResult.Error("hover 缺少必需参数：selector", "MISSING_SELECTOR")
                 FileLogger.i(TAG, "hover: $selector (tabId=$tabId)")
                 val json = browserManager.hoverElement(selector, tabId)
                 buildFromJson(action, json, tabId)
@@ -249,7 +249,7 @@ class BrowserTool @Inject constructor(
 
             "press" -> {
                 val key = args["key"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("press 缺少必需参数：key", "MISSING_KEY")
+                    ?: return com.minibot.tool.ToolResult.Error("press 缺少必需参数：key", "MISSING_KEY")
                 FileLogger.i(TAG, "press: $key (tabId=$tabId)")
                 browserManager.pressKey(key, tabId)
                 buildOk(action, mapOf("key" to JsonPrimitive(key)), tabId = tabId)
@@ -313,7 +313,7 @@ class BrowserTool @Inject constructor(
                         "filePath" to JsonPrimitive(savePath),
                         "viewport" to (browserManager.parseEvalResult(viewport))
                     ), tabId = tabId)
-                    ToolResult.Success(data, images = listOf(image.copy(path = savePath)))
+                    com.minibot.tool.ToolResult.Success(data, images = listOf(image.copy(path = savePath)))
                 } else {
                     buildError(action, appContext.getString(R.string.tool_browser_screenshot_failed), "SCREENSHOT_FAILED", tabId = tabId)
                 }
@@ -321,7 +321,7 @@ class BrowserTool @Inject constructor(
 
             "wait" -> {
                 val condition = args["condition"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("wait 缺少必需参数：condition", "MISSING_CONDITION")
+                    ?: return com.minibot.tool.ToolResult.Error("wait 缺少必需参数：condition", "MISSING_CONDITION")
                 val timeout = args["timeout"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: DEFAULT_WAIT_TIMEOUT_MS
                 FileLogger.i(TAG, "wait: $condition, timeout=$timeout (tabId=$tabId)")
                 val met = try {
@@ -336,9 +336,9 @@ class BrowserTool @Inject constructor(
 
             "select" -> {
                 val selector = args["selector"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("select 缺少必需参数：selector", "MISSING_SELECTOR")
+                    ?: return com.minibot.tool.ToolResult.Error("select 缺少必需参数：selector", "MISSING_SELECTOR")
                 val value = args["value"]?.jsonPrimitive?.contentOrNull
-                    ?: return ToolResult.Error("select 缺少必需参数：value", "MISSING_VALUE")
+                    ?: return com.minibot.tool.ToolResult.Error("select 缺少必需参数：value", "MISSING_VALUE")
                 FileLogger.i(TAG, "select: $selector -> $value (tabId=$tabId)")
                 val json = browserManager.selectOption(selector, value, tabId)
                 buildFromJson(action, json, tabId)
@@ -394,7 +394,7 @@ class BrowserTool @Inject constructor(
                 ), tabId = targetTabId)
             }
 
-            else -> ToolResult.Error("未知的 action：$action", "UNKNOWN_ACTION")
+            else -> com.minibot.tool.ToolResult.Error("未知的 action：$action", "UNKNOWN_ACTION")
         }
     }
 
@@ -419,7 +419,7 @@ class BrowserTool @Inject constructor(
     }
 
     private suspend fun buildResult(ok: Boolean, action: String, detail: Map<String, JsonElement>, tabId: String? = null): ToolResult {
-        return ToolResult.Success(envelope(ok, action, JsonObject(detail), tabId))
+        return com.minibot.tool.ToolResult.Success(envelope(ok, action, JsonObject(detail), tabId))
     }
 
     private suspend fun buildData(action: String, detail: Map<String, JsonElement>, tabId: String? = null): JsonObject {
@@ -427,18 +427,18 @@ class BrowserTool @Inject constructor(
     }
 
     private suspend fun buildOk(action: String, detail: Map<String, JsonElement>, tabId: String? = null): ToolResult {
-        return ToolResult.Success(buildData(action, detail, tabId))
+        return com.minibot.tool.ToolResult.Success(buildData(action, detail, tabId))
     }
 
     private suspend fun buildFromJson(action: String, jsonStr: String, tabId: String? = null): ToolResult {
         val detail = browserManager.parseEvalResult(jsonStr)
         val ok = (detail as? JsonObject)?.get("matched")?.jsonPrimitive?.contentOrNull != "false"
-        return ToolResult.Success(envelope(ok, action, detail, tabId))
+        return com.minibot.tool.ToolResult.Success(envelope(ok, action, detail, tabId))
     }
 
     private suspend fun buildError(action: String, message: String, code: String, tabId: String? = null): ToolResult {
         val resolvedTabId = tabId ?: browserManager.getActiveTabId()
-        return ToolResult.Success(JsonObject(mapOf(
+        return com.minibot.tool.ToolResult.Success(JsonObject(mapOf(
             "ok" to JsonPrimitive(false),
             "action" to JsonPrimitive(action),
             "tabId" to JsonPrimitive(resolvedTabId),

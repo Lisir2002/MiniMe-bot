@@ -399,7 +399,7 @@ class StatefulAgentWorkflow @Inject constructor(
                         effects.add(AgentSideEffect.ExecuteToolBatch(approved))
                     }
                 } else {
-                    val rawResult = ToolResult.Error(action.denyReason, action.errorCode).toTransportString()
+                    val rawResult = com.minibot.tool.ToolResult.Error(action.denyReason, action.errorCode).toTransportString()
                     if (action.errorCode == USER_REJECTED_CODE) {
                         // 模型一次可能返回多个 tool_calls。用户拒绝批次中任意一个 → 整批取消：
                         // 按 batchToolCalls 原始顺序为所有调用补上 tool 响应（不重复不遗漏），
@@ -409,7 +409,7 @@ class StatefulAgentWorkflow @Inject constructor(
                             AgentMessage.ToolResultMessage(
                                 id = call.id,
                                 toolName = call.name,
-                                result = ToolResult.Error(
+                                result = com.minibot.tool.ToolResult.Error(
                                     "用户拒绝了本轮工具调用，该调用未执行。",
                                     USER_REJECTED_CODE
                                 ).toTransportString()
@@ -667,7 +667,7 @@ class StatefulAgentWorkflow @Inject constructor(
                             hookDecision?.delegation?.let { delegations[toolCall.id] = it }
                         }
                         if (!checkResult.approved) {
-                            val rawResult = ToolResult.Error(checkResult.denyReason, checkResult.errorCode).toTransportString()
+                            val rawResult = com.minibot.tool.ToolResult.Error(checkResult.denyReason, checkResult.errorCode).toTransportString()
                             send(AgentEvent.ToolCallFinished(toolCall.id, toolCall.name, rawResult, true, argsPreview))
                         } else {
                             send(AgentEvent.ToolCallStarted(toolCall.id, toolCall.name, argsPreview))
@@ -683,7 +683,7 @@ class StatefulAgentWorkflow @Inject constructor(
                                 AgentEvent.ToolCallFinished(
                                     id = toolCall.id,
                                     toolName = toolCall.name,
-                                    result = ToolResult.Error(
+                                    result = com.minibot.tool.ToolResult.Error(
                                         "用户拒绝了本轮工具调用，该调用未执行。",
                                         USER_REJECTED_CODE
                                     ).toTransportString(),
@@ -1161,7 +1161,7 @@ class StatefulAgentWorkflow @Inject constructor(
         toolCalls.forEachIndexed { index, toolCall ->
             delegations.remove(toolCall.id)
             val runResult = runResults.getOrNull(index)
-                ?: ToolRunResult(ToolResult.Error("工具未执行", "TOOL_NOT_EXECUTED").toTransportString(), true)
+                ?: ToolRunResult(com.minibot.tool.ToolResult.Error("工具未执行", "TOOL_NOT_EXECUTED").toTransportString(), true)
             var rawResult = runResult.raw
             var isError = runResult.isError
             val (newContext, updated) = checkAndUpdateMode(toolCall, isError, currentContext)
@@ -1178,7 +1178,7 @@ class StatefulAgentWorkflow @Inject constructor(
                         rawResult = appendPlanModeNotice(rawResult, buildModeSwitchNotice(newContext.mode))
                     } else {
                         currentContext = currentContext.withMode(AgentMode.PLAN)
-                        rawResult = ToolResult.Error(
+                        rawResult = com.minibot.tool.ToolResult.Error(
                             appContext.getString(R.string.plan_mode_refinement_requested),
                             "MODE_SWITCH_REJECTED"
                         ).toTransportString()
@@ -1439,7 +1439,7 @@ class StatefulAgentWorkflow @Inject constructor(
     private suspend fun runToolSync(tool: AgentTool?, toolCall: ToolCall, context: AgentContext): ToolRunResult {
         val name = toolCall.name
         if (tool == null) {
-            return ToolRunResult(ToolResult.Error("工具 $name 不存在", "TOOL_NOT_FOUND").toTransportString(), true)
+            return ToolRunResult(com.minibot.tool.ToolResult.Error("工具 $name 不存在", "TOOL_NOT_FOUND").toTransportString(), true)
         }
         return try {
             // 工具实现在此被调用；工作流本身在主线程收集，故统一切到 IO——避免远程模式下工具里的
@@ -1447,15 +1447,15 @@ class StatefulAgentWorkflow @Inject constructor(
             withContext(Dispatchers.IO) {
                 val result = tool.executeWithContext(toolCall.arguments, context)
                 val attachments = if (name == "sendFile" || name == "generateImage") extractAttachments(result) else emptyList()
-                val images = if (result is ToolResult.Success) result.images else emptyList()
+                val images = if (result is com.minibot.tool.ToolResult.Success) result.images else emptyList()
                 val transportResult = if (attachments.isNotEmpty()) stripAttachments(result) else result
                 val processed = toolOutputStore.process(name, toolCall.id, transportResult)
-                ToolRunResult(processed.toTransportString(), processed is ToolResult.Error, attachments, images)
+                ToolRunResult(processed.toTransportString(), processed is com.minibot.tool.ToolResult.Error, attachments, images)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ToolRunResult(ToolResult.Error("工具执行失败: ${e.message}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
+            ToolRunResult(com.minibot.tool.ToolResult.Error("工具执行失败: ${e.message}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
         }
     }
 
@@ -1479,7 +1479,7 @@ class StatefulAgentWorkflow @Inject constructor(
             }
         }
         val processed = toolOutputStore.process(toolCall.name, toolCall.id, result)
-        ToolRunResult(processed.toTransportString(), processed is ToolResult.Error)
+        ToolRunResult(processed.toTransportString(), processed is com.minibot.tool.ToolResult.Error)
     }
 
     private suspend fun activeModelSupportsVision(context: AgentContext): Boolean {
@@ -1652,15 +1652,15 @@ class StatefulAgentWorkflow @Inject constructor(
                         is ToolStreamEvent.Completed -> finalResult = ev.result
                     }
                 }
-                val result = finalResult ?: ToolResult.Error("流式工具未返回结果", "MISSING_STREAM_RESULT")
+                val result = finalResult ?: com.minibot.tool.ToolResult.Error("流式工具未返回结果", "MISSING_STREAM_RESULT")
                 val processed = toolOutputStore.process(toolCall.name, toolCall.id, result)
-                val images = if (result is ToolResult.Success) result.images else emptyList()
-                ToolRunResult(processed.toTransportString(), processed is ToolResult.Error, images = images)
+                val images = if (result is com.minibot.tool.ToolResult.Success) result.images else emptyList()
+                ToolRunResult(processed.toTransportString(), processed is com.minibot.tool.ToolResult.Error, images = images)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            ToolRunResult(ToolResult.Error("工具执行失败: ${e.message}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
+            ToolRunResult(com.minibot.tool.ToolResult.Error("工具执行失败: ${e.message}", "TOOL_EXECUTION_FAILED").toTransportString(), true)
         }
     }
 
@@ -1790,7 +1790,7 @@ class StatefulAgentWorkflow @Inject constructor(
      * 任一文件缺关键字段则整体返回空（与 sendFile 的原子语义一致）。
      */
     private fun extractAttachments(result: ToolResult): List<AgentAttachment> {
-        val data = (result as? ToolResult.Success)?.data as? JsonObject ?: return emptyList()
+        val data = (result as? com.minibot.tool.ToolResult.Success)?.data as? JsonObject ?: return emptyList()
         val files = data["files"] as? JsonArray ?: return emptyList()
         val attachments = files.mapNotNull { elem ->
             val obj = elem as? JsonObject ?: return@mapNotNull null
@@ -1823,7 +1823,7 @@ class StatefulAgentWorkflow @Inject constructor(
     }
 
     private fun stripAttachments(result: ToolResult): ToolResult {
-        val success = result as? ToolResult.Success ?: return result
+        val success = result as? com.minibot.tool.ToolResult.Success ?: return result
         val data = success.data as? JsonObject ?: return result
         val strippedFiles = (data["files"] as? JsonArray)?.map { elem ->
             val obj = elem as? JsonObject ?: return@map elem
@@ -1833,7 +1833,7 @@ class StatefulAgentWorkflow @Inject constructor(
             this["files"] = JsonArray(strippedFiles)
             this["files_attached"] = JsonPrimitive(true)
         }
-        return ToolResult.Success(JsonObject(strippedData))
+        return com.minibot.tool.ToolResult.Success(JsonObject(strippedData))
     }
 
     private suspend fun requestPermissionIfNeeded(

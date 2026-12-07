@@ -111,7 +111,7 @@ class ManageMcpTool @Inject constructor(
     }
 
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
-        val action = args["action"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("缺少必需参数：action")
+        val action = args["action"]?.jsonPrimitive?.contentOrNull ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：action")
         val scope = resolveScope(args)
         val scopeLabel = appContext.getString(if (scope == McpScope.PROJECT) R.string.mcp_scope_project else R.string.mcp_scope_global)
 
@@ -126,23 +126,23 @@ class ManageMcpTool @Inject constructor(
             when (action) {
                 "list" -> {
                     val servers = readServers()
-                    ToolResult.Success(JsonPrimitive(mcpConfigRepository.serialize(servers)))
+                    com.minibot.tool.ToolResult.Success(JsonPrimitive(mcpConfigRepository.serialize(servers)))
                 }
                 "remove" -> {
-                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("remove 缺少必需参数：server_name")
+                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return com.minibot.tool.ToolResult.Error("remove 缺少必需参数：server_name")
                     val servers = readServers().toMutableList()
                     val removed = servers.removeIf { it.name == name }
                     if (removed) {
                         writeServers(servers)
-                        ToolResult.Success(JsonPrimitive("已移除 $scopeLabel MCP server：$name"))
+                        com.minibot.tool.ToolResult.Success(JsonPrimitive("已移除 $scopeLabel MCP server：$name"))
                     } else {
-                        ToolResult.Error("未找到 $scopeLabel MCP server：$name")
+                        com.minibot.tool.ToolResult.Error("未找到 $scopeLabel MCP server：$name")
                     }
                 }
                 "add_stdio" -> {
-                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_stdio 缺少必需参数：server_name")
-                    if (!McpServerConfig.isValidName(name)) return ToolResult.Error(invalidNameMessage(name))
-                    val command = args["command"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_stdio 缺少必需参数：command")
+                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return com.minibot.tool.ToolResult.Error("add_stdio 缺少必需参数：server_name")
+                    if (!McpServerConfig.isValidName(name)) return com.minibot.tool.ToolResult.Error(invalidNameMessage(name))
+                    val command = args["command"]?.jsonPrimitive?.contentOrNull ?: return com.minibot.tool.ToolResult.Error("add_stdio 缺少必需参数：command")
                     val commandArgs = args["args"]?.jsonArray?.mapNotNull { it.jsonPrimitive.contentOrNull } ?: emptyList()
                     
                     val newServer = McpServerConfig(
@@ -158,12 +158,12 @@ class ManageMcpTool @Inject constructor(
                     servers.add(newServer)
                     writeServers(servers)
                     
-                    ToolResult.Success(JsonPrimitive(appContext.getString(R.string.tool_mcp_stdio_added, scopeLabel, name)))
+                    com.minibot.tool.ToolResult.Success(JsonPrimitive(appContext.getString(R.string.tool_mcp_stdio_added, scopeLabel, name)))
                 }
                 "add_http" -> {
-                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_http 缺少必需参数：server_name")
-                    if (!McpServerConfig.isValidName(name)) return ToolResult.Error(invalidNameMessage(name))
-                    val url = args["url"]?.jsonPrimitive?.contentOrNull ?: return ToolResult.Error("add_http 缺少必需参数：url")
+                    val name = args["server_name"]?.jsonPrimitive?.contentOrNull ?: return com.minibot.tool.ToolResult.Error("add_http 缺少必需参数：server_name")
+                    if (!McpServerConfig.isValidName(name)) return com.minibot.tool.ToolResult.Error(invalidNameMessage(name))
+                    val url = args["url"]?.jsonPrimitive?.contentOrNull ?: return com.minibot.tool.ToolResult.Error("add_http 缺少必需参数：url")
                     
                     val newServer = McpServerConfig(
                         name = name,
@@ -177,13 +177,13 @@ class ManageMcpTool @Inject constructor(
                     servers.add(newServer)
                     writeServers(servers)
                     
-                    ToolResult.Success(JsonPrimitive("已添加 $scopeLabel HTTP MCP server：$name，配置将在下一次会话生效。"))
+                    com.minibot.tool.ToolResult.Success(JsonPrimitive("已添加 $scopeLabel HTTP MCP server：$name，配置将在下一次会话生效。"))
                 }
-                else -> ToolResult.Error("未知的 action：$action")
+                else -> com.minibot.tool.ToolResult.Error("未知的 action：$action")
             }
         } catch (e: Exception) {
             FileLogger.e(TAG, "manage_mcp 执行失败: ${e.message}", e)
-            ToolResult.Error("管理 MCP 失败：${e.message}")
+            com.minibot.tool.ToolResult.Error("管理 MCP 失败：${e.message}")
         }
     }
 

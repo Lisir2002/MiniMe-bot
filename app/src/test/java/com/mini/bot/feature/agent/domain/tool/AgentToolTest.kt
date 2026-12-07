@@ -17,7 +17,7 @@ class AgentToolTest {
         override val parameters: Map<String, ToolParameter>
     ) : AgentTool() {
         override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
-            return ToolResult.Success(kotlinx.serialization.json.JsonNull)
+            return com.minibot.tool.ToolResult.Success(kotlinx.serialization.json.JsonNull)
         }
     }
 

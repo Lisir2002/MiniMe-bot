@@ -13,6 +13,7 @@ object CloudToolNames {
     const val WRITE_FILE = "writeFile"
     const val EDIT_FILE = "editFile"
     const val BASH = "Bash"
+    const val WEB_FETCH = "webfetch"
 
     private val aliases = mapOf(
         READ_FILE to ToolPolicy.FS_READ,
@@ -27,6 +28,8 @@ object CloudToolNames {
         "fs.edit" to ToolPolicy.FS_EDIT,
         BASH to ToolPolicy.SHELL_EXEC,
         "shell.exec" to ToolPolicy.SHELL_EXEC,
+        WEB_FETCH to ToolPolicy.WEB_FETCH,
+        "web.fetch" to ToolPolicy.WEB_FETCH,
     )
 
     private val displayNames = mapOf(
@@ -36,6 +39,7 @@ object CloudToolNames {
         ToolPolicy.FS_WRITE to WRITE_FILE,
         ToolPolicy.FS_EDIT to EDIT_FILE,
         ToolPolicy.SHELL_EXEC to BASH,
+        ToolPolicy.WEB_FETCH to WEB_FETCH,
     )
 
     /** 模型名或旧别名 -> 共享内核里的规范 id；未知工具返回 null。 */

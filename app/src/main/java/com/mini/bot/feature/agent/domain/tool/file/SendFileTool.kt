@@ -81,16 +81,16 @@ class SendFileTool @Inject constructor(
                 ?.filter { it.isNotBlank() }
                 .orEmpty()
             if (paths.isEmpty()) {
-                return ToolResult.Error("缺少必需参数：paths", "MISSING_PATHS")
+                return com.minibot.tool.ToolResult.Error("缺少必需参数：paths", "MISSING_PATHS")
             }
             if (paths.size > MAX_FILES) {
-                return ToolResult.Error("一次最多发送 $MAX_FILES 个文件，当前 ${paths.size} 个", "TOO_MANY_FILES")
+                return com.minibot.tool.ToolResult.Error("一次最多发送 $MAX_FILES 个文件，当前 ${paths.size} 个", "TOO_MANY_FILES")
             }
             val names = (args["names"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }
                 ?.map { it.trim() }
                 .orEmpty()
             if (names.isNotEmpty() && names.size != paths.size) {
-                return ToolResult.Error("names 数量（${names.size}）与 paths 数量（${paths.size}）不一致", "ARGS_MISMATCH")
+                return com.minibot.tool.ToolResult.Error("names 数量（${names.size}）与 paths 数量（${paths.size}）不一致", "ARGS_MISMATCH")
             }
 
             // 原子校验：全部通过才成功，任一失败整体失败并列出所有失败项。
@@ -109,7 +109,7 @@ class SendFileTool @Inject constructor(
             }
             if (failures.isNotEmpty()) {
                 FileLogger.w(TAG, "sendFile 原子校验失败: ${failures.joinToString("；")}")
-                return ToolResult.Error(failures.joinToString("；"), "INVALID_FILE")
+                return com.minibot.tool.ToolResult.Error(failures.joinToString("；"), "INVALID_FILE")
             }
 
             val files = paths.mapIndexed { index, path ->
@@ -129,7 +129,7 @@ class SendFileTool @Inject constructor(
             }
 
             FileLogger.i(TAG, "sendFile 成功: ${paths.size} 个文件 ${paths.joinToString(", ") { fileAccess.toDisplayPath(it) }}")
-            ToolResult.Success(
+            com.minibot.tool.ToolResult.Success(
                 JsonObject(
                     mapOf(
                         "content" to JsonPrimitive(
@@ -151,7 +151,7 @@ class SendFileTool @Inject constructor(
             )
         } catch (e: Exception) {
             FileLogger.e(TAG, "sendFile 异常", e)
-            ToolResult.Error(e.message ?: "发送文件失败", "SEND_FILE_ERROR")
+            com.minibot.tool.ToolResult.Error(e.message ?: "发送文件失败", "SEND_FILE_ERROR")
         }
     }
 

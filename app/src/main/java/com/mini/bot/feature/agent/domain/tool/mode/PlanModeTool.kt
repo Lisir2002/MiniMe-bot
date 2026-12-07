@@ -54,33 +54,33 @@ class PlanModeTool @Inject constructor(
         context: AgentContext
     ): ToolResult {
         val action = args["action"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
-            ?: return ToolResult.Error(appContext.getString(R.string.common_tool_missing_argument, "action"), "MISSING_ACTION")
+            ?: return com.minibot.tool.ToolResult.Error(appContext.getString(R.string.common_tool_missing_argument, "action"), "MISSING_ACTION")
 
         val reason = args["reason"]?.jsonPrimitive?.contentOrNull?.trim()
-            ?: return ToolResult.Error(appContext.getString(R.string.common_tool_missing_argument, "reason"), "MISSING_REASON")
+            ?: return com.minibot.tool.ToolResult.Error(appContext.getString(R.string.common_tool_missing_argument, "reason"), "MISSING_REASON")
 
         val entering = when (action) {
             "enter" -> true
             "exit" -> false
-            else -> return ToolResult.Error(appContext.getString(R.string.plan_mode_invalid_action, action), "INVALID_ACTION")
+            else -> return com.minibot.tool.ToolResult.Error(appContext.getString(R.string.plan_mode_invalid_action, action), "INVALID_ACTION")
         }
 
         if (entering && context.mode == AgentMode.PLAN) {
-            return ToolResult.Success(JsonPrimitive(appContext.getString(R.string.plan_mode_already_active)))
+            return com.minibot.tool.ToolResult.Success(JsonPrimitive(appContext.getString(R.string.plan_mode_already_active)))
         }
         if (!entering && context.mode != AgentMode.PLAN) {
-            return ToolResult.Error(appContext.getString(R.string.plan_mode_not_active), "NOT_IN_PLAN")
+            return com.minibot.tool.ToolResult.Error(appContext.getString(R.string.plan_mode_not_active), "NOT_IN_PLAN")
         }
 
         val sessionId = context.sessionId
-            ?: return ToolResult.Error(appContext.getString(R.string.plan_mode_session_required), "NO_SESSION")
+            ?: return com.minibot.tool.ToolResult.Error(appContext.getString(R.string.plan_mode_session_required), "NO_SESSION")
 
         val sessionEntity = chatSessionDao.getById(sessionId)
-            ?: return ToolResult.Error(appContext.getString(R.string.plan_mode_session_missing), "SESSION_NOT_FOUND")
+            ?: return com.minibot.tool.ToolResult.Error(appContext.getString(R.string.plan_mode_session_missing), "SESSION_NOT_FOUND")
 
         // goal 自主循环进行中禁用 PLAN：该模式的退出需人工审查（[PlanApprovalManager]），与自主循环冲突。
         if (sessionEntity.goalStatus == GoalStatus.ACTIVE.name) {
-            return ToolResult.Error(
+            return com.minibot.tool.ToolResult.Error(
                 appContext.getString(R.string.plan_mode_goal_active),
                 "GOAL_ACTIVE"
             )
@@ -103,7 +103,7 @@ class PlanModeTool @Inject constructor(
         // 保存到数据库。UI 层通过 flow 监听，会自动更新外观与后续流程的上下文。
         chatSessionDao.upsert(sessionEntity.copy(mode = effectiveMode.name, modeBeforePlan = modeBeforePlan))
 
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             JsonPrimitive(
                 if (entering) appContext.getString(R.string.plan_mode_entered)
                 else appContext.getString(R.string.plan_mode_exited, effectiveMode.name)

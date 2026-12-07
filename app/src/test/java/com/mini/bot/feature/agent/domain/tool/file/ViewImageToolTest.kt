@@ -46,8 +46,8 @@ class ViewImageToolTest {
         bitmap.recycle()
 
         val result = viewImage(copy)
-        assertTrue(result.toString(), result is ToolResult.Success)
-        val image = (result as ToolResult.Success).images.single()
+        assertTrue(result.toString(), result is com.minibot.tool.ToolResult.Success)
+        val image = (result as com.minibot.tool.ToolResult.Success).images.single()
         assertEquals("image/png", image.mimeType)
         assertArrayEquals(copy.readBytes(), Base64.decode(image.base64Data, Base64.DEFAULT))
     }
@@ -57,8 +57,8 @@ class ViewImageToolTest {
         val copy = temporaryFolder.newFile("minibot_remote_image.copy").apply { writeText("not an image") }
 
         val result = viewImage(copy)
-        assertTrue(result.toString(), result is ToolResult.Error)
-        assertEquals("UNSUPPORTED_IMAGE", (result as ToolResult.Error).code)
+        assertTrue(result.toString(), result is com.minibot.tool.ToolResult.Error)
+        assertEquals("UNSUPPORTED_IMAGE", (result as com.minibot.tool.ToolResult.Error).code)
     }
 
     private suspend fun viewImage(copy: File): ToolResult {

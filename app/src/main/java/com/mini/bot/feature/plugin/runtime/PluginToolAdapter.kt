@@ -59,7 +59,7 @@ class PluginToolAdapter(
 
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
         if (!isStillAuthorized()) {
-            return ToolResult.Error(
+            return com.minibot.tool.ToolResult.Error(
                 context.getString(R.string.plugin_tool_not_authorized),
                 "PLUGIN_DISABLED"
             )
@@ -73,15 +73,15 @@ class PluginToolAdapter(
                 args = JsonObject(args),
                 method = "tool.invoke"
             )
-            ToolResult.Success(result)
+            com.minibot.tool.ToolResult.Success(result)
         } catch (e: CancellationException) {
             throw e
         } catch (e: PluginProcessException) {
             FileLogger.w(TAG, "插件工具执行失败: $pluginId/${tool.localId} (${e.code})")
-            ToolResult.Error(e.message, e.code)
+            com.minibot.tool.ToolResult.Error(e.message, e.code)
         } catch (e: Exception) {
             FileLogger.e(TAG, "插件工具执行异常: $pluginId/${tool.localId}", e)
-            ToolResult.Error(
+            com.minibot.tool.ToolResult.Error(
                 context.getString(R.string.plugin_runtime_failed),
                 "PLUGIN_RUNTIME_FAILED"
             )

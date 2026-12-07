@@ -82,19 +82,19 @@ class TodoTool @Inject constructor(
         context: AgentContext
     ): ToolResult {
         val sessionId = context.sessionId
-            ?: return ToolResult.Error("未关联会话", "NO_SESSION")
+            ?: return com.minibot.tool.ToolResult.Error("未关联会话", "NO_SESSION")
 
         return try {
             replaceTodos(args, sessionId)
         } catch (e: Exception) {
             FileLogger.e(TAG, "todo 工具执行失败: ${e.message}", e)
-            ToolResult.Error("待办操作失败：${e.message}")
+            com.minibot.tool.ToolResult.Error("待办操作失败：${e.message}")
         }
     }
 
     private suspend fun replaceTodos(args: Map<String, JsonElement>, sessionId: String): ToolResult {
         val itemElements = args["items"] as? JsonArray
-            ?: return ToolResult.Error("缺少必需参数：items", "MISSING_ITEMS")
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：items", "MISSING_ITEMS")
         val existingBySubject = todoItemDao.getBySessionOnce(sessionId)
             .groupBy { normalizeSubject(it.subject) }
             .mapValues { (_, items) -> items.toMutableList() }
@@ -102,7 +102,7 @@ class TodoTool @Inject constructor(
         val entities = mutableListOf<TodoItemEntity>()
 
         for ((idx, element) in itemElements.withIndex()) {
-            val draft = parseTodoDraft(element, idx) ?: return ToolResult.Error(
+            val draft = parseTodoDraft(element, idx) ?: return com.minibot.tool.ToolResult.Error(
                 "第 ${idx + 1} 项缺少字符串标题或 subject 字段",
                 "INVALID_ITEM"
             )
@@ -135,7 +135,7 @@ class TodoTool @Inject constructor(
         val total = items.size
         val completed = items.count { it.status == "COMPLETED" }
 
-        return ToolResult.Success(JsonObject(mapOf(
+        return com.minibot.tool.ToolResult.Success(JsonObject(mapOf(
             "total" to JsonPrimitive(total),
             "completed" to JsonPrimitive(completed),
             "items" to JsonArray(

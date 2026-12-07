@@ -37,7 +37,7 @@ object CloudToolMatrix {
         CloudToolParity(CloudToolNames.EDIT_FILE, CloudToolKind.FILE_WRITE, true),
         CloudToolParity(CloudToolNames.BASH, CloudToolKind.EXEC, true),
         CloudToolParity("websearch", CloudToolKind.NETWORK, false, "云端尚未接入搜索服务"),
-        CloudToolParity("webfetch", CloudToolKind.NETWORK, false, "云端尚未接入网页抓取"),
+        CloudToolParity(CloudToolNames.WEB_FETCH, CloudToolKind.NETWORK, true),
         CloudToolParity("loadSkill", CloudToolKind.CONFIG, false, "云端尚无技能目录与会话级技能清单"),
         CloudToolParity("memory", CloudToolKind.SESSION_STATE, false, "云端尚无记忆存储与注入链路"),
         CloudToolParity("todo", CloudToolKind.SESSION_STATE, false, "云端尚无会话待办存储与界面投影"),

@@ -55,8 +55,8 @@ class WriteFileToolStaleWriteTest {
 
         val result = tool().executeWithContext(writeArgs(file.path, "v3-overwrite\n"), context("s1"))
 
-        assertTrue("过期覆盖必须被拒绝，实际=$result", result is ToolResult.Error)
-        assertEquals(STALE_FILE_CODE, (result as ToolResult.Error).code)
+        assertTrue("过期覆盖必须被拒绝，实际=$result", result is com.minibot.tool.ToolResult.Error)
+        assertEquals(STALE_FILE_CODE, (result as com.minibot.tool.ToolResult.Error).code)
         assertEquals("被拒绝的写入绝不能落盘", "v2-changed-by-other\n", file.readText())
     }
 
@@ -67,7 +67,7 @@ class WriteFileToolStaleWriteTest {
 
         val result = tool().executeWithContext(writeArgs(file.path, "v2\n"), context("s1"))
 
-        assertTrue("版本一致时应正常写入，实际=$result", result is ToolResult.Success)
+        assertTrue("版本一致时应正常写入，实际=$result", result is com.minibot.tool.ToolResult.Success)
         assertEquals("v2\n", file.readText())
     }
 
@@ -79,7 +79,7 @@ class WriteFileToolStaleWriteTest {
 
         val result = tool().executeWithContext(writeArgs(target.path, "fresh\n"), context("s1"))
 
-        assertTrue("新建文件不应被版本校验拦截，实际=$result", result is ToolResult.Success)
+        assertTrue("新建文件不应被版本校验拦截，实际=$result", result is com.minibot.tool.ToolResult.Success)
         assertEquals("fresh\n", target.readText())
     }
 
@@ -89,7 +89,7 @@ class WriteFileToolStaleWriteTest {
 
         val result = tool().executeWithContext(writeArgs(file.path, "v2\n"), context("s-never-read"))
 
-        assertTrue("未读过的覆盖应放行（避免打断既有流程），实际=$result", result is ToolResult.Success)
+        assertTrue("未读过的覆盖应放行（避免打断既有流程），实际=$result", result is com.minibot.tool.ToolResult.Success)
         assertEquals("v2\n", file.readText())
     }
 
@@ -99,8 +99,8 @@ class WriteFileToolStaleWriteTest {
 
         val result = tool().executeWithContext(writeArgs(file.path, "v2\n", overwrite = false), context("s1"))
 
-        assertTrue(result is ToolResult.Error)
-        assertEquals("FILE_EXISTS", (result as ToolResult.Error).code)
+        assertTrue(result is com.minibot.tool.ToolResult.Error)
+        assertEquals("FILE_EXISTS", (result as com.minibot.tool.ToolResult.Error).code)
         assertEquals("v1\n", file.readText())
     }
 }

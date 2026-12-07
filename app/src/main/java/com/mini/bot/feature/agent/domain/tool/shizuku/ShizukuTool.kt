@@ -86,11 +86,11 @@ class ShizukuTool @Inject constructor(
 
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
         val command = args["command"]?.jsonPrimitive?.contentOrNull
-            ?: return ToolResult.Error("缺少必需参数：command")
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：command")
 
         val state = shizukuManager.state.value
         if (state != ShizukuState.READY) {
-            return ToolResult.Error("Shizuku 未就绪：${stateHint(state)}", code = "SHIZUKU_NOT_READY")
+            return com.minibot.tool.ToolResult.Error("Shizuku 未就绪：${stateHint(state)}", code = "SHIZUKU_NOT_READY")
         }
 
         return try {
@@ -99,12 +99,12 @@ class ShizukuTool @Inject constructor(
             val result = shizukuManager.runCommand(command, timeoutMs)
             val output = BoundedOutput().apply { append(result.output) }.build()
             FileLogger.v(TAG, "Shizuku exec 完成，输出 ${result.output.length} 字符，退出码 ${result.exitCode}")
-            ToolResult.Success(JsonPrimitive(output))
+            com.minibot.tool.ToolResult.Success(JsonPrimitive(output))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             FileLogger.e(TAG, "Shizuku exec 失败: $command", e)
-            ToolResult.Error("执行 Shizuku 命令失败：${e.message}")
+            com.minibot.tool.ToolResult.Error("执行 Shizuku 命令失败：${e.message}")
         }
     }
 

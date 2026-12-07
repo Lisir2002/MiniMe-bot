@@ -179,7 +179,7 @@ class TaskTool @Inject constructor(
             "stop" -> stopSubagent(args, context)
             "del" -> deleteSubagent(args, context)
             "list" -> listSubagents(context)
-            else -> ToolResult.Error("未知的 action：$action，支持：create / send / read / stop / del / list", "INVALID_ARGS")
+            else -> com.minibot.tool.ToolResult.Error("未知的 action：$action，支持：create / send / read / stop / del / list", "INVALID_ARGS")
         }
     }
 
@@ -202,9 +202,9 @@ class TaskTool @Inject constructor(
 
     /** 创建子代理并启动执行（支持单任务与批量任务）。 */
     private suspend fun createSubagent(args: Map<String, JsonElement>, context: AgentContext): ToolResult {
-        val parentSessionId = context.sessionId ?: return ToolResult.Error("缺少会话上下文", "NO_SESSION")
+        val parentSessionId = context.sessionId ?: return com.minibot.tool.ToolResult.Error("缺少会话上下文", "NO_SESSION")
         val parentSession = sessionUseCase.getSessionById(parentSessionId)
-            ?: return ToolResult.Error("当前会话不存在", "SESSION_NOT_FOUND")
+            ?: return com.minibot.tool.ToolResult.Error("当前会话不存在", "SESSION_NOT_FOUND")
 
         val tasksArray = args["tasks"] as? JsonArray
         val specs: List<SubagentTaskSpec> = if (tasksArray != null && tasksArray.isNotEmpty()) {
@@ -213,7 +213,7 @@ class TaskTool @Inject constructor(
                 val obj = element as? JsonObject ?: continue
                 val p = (obj["prompt"] as? JsonPrimitive)?.contentOrNull?.trim()
                 if (p.isNullOrBlank()) {
-                    return ToolResult.Error("参数无效：tasks 中的 prompt 不能为空", "INVALID_ARGS")
+                    return com.minibot.tool.ToolResult.Error("参数无效：tasks 中的 prompt 不能为空", "INVALID_ARGS")
                 }
                 val desc = (obj["description"] as? JsonPrimitive)?.contentOrNull?.trim()
                     ?.replace(Regex("\\s+"), " ")
@@ -236,7 +236,7 @@ class TaskTool @Inject constructor(
         } else {
             val prompt = (args["prompt"] as? JsonPrimitive)?.contentOrNull?.trim()
             if (prompt.isNullOrBlank()) {
-                return ToolResult.Error("参数无效：prompt 或 tasks 不能为空", "INVALID_ARGS")
+                return com.minibot.tool.ToolResult.Error("参数无效：prompt 或 tasks 不能为空", "INVALID_ARGS")
             }
             val description = (args["description"] as? JsonPrimitive)?.contentOrNull?.trim()
                 ?.replace(Regex("\\s+"), " ")
@@ -257,7 +257,7 @@ class TaskTool @Inject constructor(
         }
 
         if (specs.isEmpty()) {
-            return ToolResult.Error("参数无效：未提供任何有效的子代理任务", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("参数无效：未提供任何有效的子代理任务", "INVALID_ARGS")
         }
 
         // 预检查指定的 agent 是否都存在（一次扫描本地匹配，避免逐任务重复读盘）
@@ -274,7 +274,7 @@ class TaskTool @Inject constructor(
             if (def == null) {
                 val available = enabledDefinitions.map { it.definition.name }
                 val hint = if (available.isEmpty()) "当前未定义任何自定义子代理" else "可用：${available.joinToString(", ")}"
-                return ToolResult.Error("子代理定义不存在：${spec.agent}（$hint）", "AGENT_NOT_FOUND")
+                return com.minibot.tool.ToolResult.Error("子代理定义不存在：${spec.agent}（$hint）", "AGENT_NOT_FOUND")
             }
             definitions[spec] = def
         }
@@ -283,7 +283,7 @@ class TaskTool @Inject constructor(
         // 「先读计数再创建」的写法会让并行的 task(create) 双双通过检查后超额创建。
         if (!eventBus.tryReserveSlots(specs.size)) {
             val currentRunning = eventBus.activeCount
-            return ToolResult.Error(
+            return com.minibot.tool.ToolResult.Error(
                 "子代理已达上限（全局最多 ${SubAgentEventBus.MAX_RUNNING} 个同时运行，当前已有 $currentRunning 个在运行），无法再同时派发 ${specs.size} 个，请先等待部分完成或用 stop 停止后再创建",
                 "MAX_SUBAGENTS_REACHED"
             )
@@ -376,7 +376,7 @@ class TaskTool @Inject constructor(
         }
 
         val first = createdList.first()
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             buildJsonObject {
                 put("count", createdList.size)
                 put("subagents", buildJsonArray {
@@ -476,19 +476,19 @@ class TaskTool @Inject constructor(
      * 已完成的子代理则被重新唤醒并起新一轮。不在工具层直接投递，以复用同一套忙碌/空闲分发逻辑。
      */
     private suspend fun sendToSubagent(args: Map<String, JsonElement>, context: AgentContext): ToolResult {
-        val parentSessionId = context.sessionId ?: return ToolResult.Error("缺少会话上下文", "NO_SESSION")
+        val parentSessionId = context.sessionId ?: return com.minibot.tool.ToolResult.Error("缺少会话上下文", "NO_SESSION")
         val subSessionId = (args["id"] as? JsonPrimitive)?.contentOrNull?.trim()
         if (subSessionId.isNullOrBlank()) {
-            return ToolResult.Error("参数无效：id 不能为空", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("参数无效：id 不能为空", "INVALID_ARGS")
         }
         val message = (args["message"] as? JsonPrimitive)?.contentOrNull?.trim()
         if (message.isNullOrBlank()) {
-            return ToolResult.Error("参数无效：message 不能为空", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("参数无效：message 不能为空", "INVALID_ARGS")
         }
         val sub = sessionUseCase.getSessionById(subSessionId)
-            ?: return ToolResult.Error("子会话不存在：$subSessionId", "SESSION_NOT_FOUND")
+            ?: return com.minibot.tool.ToolResult.Error("子会话不存在：$subSessionId", "SESSION_NOT_FOUND")
         if (sub.parentId != parentSessionId) {
-            return ToolResult.Error("只能向当前会话派生的子代理发消息", "NOT_YOUR_SUBAGENT")
+            return com.minibot.tool.ToolResult.Error("只能向当前会话派生的子代理发消息", "NOT_YOUR_SUBAGENT")
         }
 
         eventBus.emit(
@@ -500,7 +500,7 @@ class TaskTool @Inject constructor(
             )
         )
         FileLogger.i(TAG, "向子代理发送消息: session=$subSessionId parent=$parentSessionId")
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             buildJsonObject {
                 put("id", subSessionId)
                 put("state", "delivered")
@@ -513,12 +513,12 @@ class TaskTool @Inject constructor(
     private suspend fun readSubagent(args: Map<String, JsonElement>, context: AgentContext): ToolResult {
         val subSessionId = (args["id"] as? JsonPrimitive)?.contentOrNull?.trim()
         if (subSessionId.isNullOrBlank()) {
-            return ToolResult.Error("参数无效：id 不能为空", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("参数无效：id 不能为空", "INVALID_ARGS")
         }
         val sub = sessionUseCase.getSessionById(subSessionId)
-            ?: return ToolResult.Error("子会话不存在：$subSessionId", "SESSION_NOT_FOUND")
+            ?: return com.minibot.tool.ToolResult.Error("子会话不存在：$subSessionId", "SESSION_NOT_FOUND")
         if (sub.parentId != context.sessionId) {
-            return ToolResult.Error("只能读取当前会话派生的子代理", "NOT_YOUR_SUBAGENT")
+            return com.minibot.tool.ToolResult.Error("只能读取当前会话派生的子代理", "NOT_YOUR_SUBAGENT")
         }
 
         val messages = agentMessageDao.getMessagesBySessionOnce(subSessionId)
@@ -533,7 +533,7 @@ class TaskTool @Inject constructor(
             else -> "（子代理会话为空）"
         }
         val last = runCatching { messages.lastOrNull()?.timestamp ?: 0L }.getOrDefault(0L)
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             buildJsonObject {
                 put("id", subSessionId)
                 put("title", sub.title)
@@ -547,12 +547,12 @@ class TaskTool @Inject constructor(
     private suspend fun stopSubagent(args: Map<String, JsonElement>, context: AgentContext): ToolResult {
         val subSessionId = (args["id"] as? JsonPrimitive)?.contentOrNull?.trim()
         if (subSessionId.isNullOrBlank()) {
-            return ToolResult.Error("参数无效：id 不能为空", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("参数无效：id 不能为空", "INVALID_ARGS")
         }
         val sub = sessionUseCase.getSessionById(subSessionId)
-            ?: return ToolResult.Error("子会话不存在：$subSessionId", "SESSION_NOT_FOUND")
+            ?: return com.minibot.tool.ToolResult.Error("子会话不存在：$subSessionId", "SESSION_NOT_FOUND")
         if (sub.parentId != context.sessionId) {
-            return ToolResult.Error("只能关闭当前会话派生的子代理", "NOT_YOUR_SUBAGENT")
+            return com.minibot.tool.ToolResult.Error("只能关闭当前会话派生的子代理", "NOT_YOUR_SUBAGENT")
         }
 
         eventBus.emit(
@@ -562,7 +562,7 @@ class TaskTool @Inject constructor(
                 type = SubAgentEventType.STOPPED
             )
         )
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             buildJsonObject {
                 put("id", subSessionId)
                 put("state", "stopping")
@@ -575,12 +575,12 @@ class TaskTool @Inject constructor(
     private suspend fun deleteSubagent(args: Map<String, JsonElement>, context: AgentContext): ToolResult {
         val subSessionId = (args["id"] as? JsonPrimitive)?.contentOrNull?.trim()
         if (subSessionId.isNullOrBlank()) {
-            return ToolResult.Error("参数无效：id 不能为空", "INVALID_ARGS")
+            return com.minibot.tool.ToolResult.Error("参数无效：id 不能为空", "INVALID_ARGS")
         }
         val sub = sessionUseCase.getSessionById(subSessionId)
-            ?: return ToolResult.Error("子会话不存在：$subSessionId", "SESSION_NOT_FOUND")
+            ?: return com.minibot.tool.ToolResult.Error("子会话不存在：$subSessionId", "SESSION_NOT_FOUND")
         if (sub.parentId != context.sessionId) {
-            return ToolResult.Error("只能删除当前会话派生的子代理", "NOT_YOUR_SUBAGENT")
+            return com.minibot.tool.ToolResult.Error("只能删除当前会话派生的子代理", "NOT_YOUR_SUBAGENT")
         }
         if (eventBus.activeSubSessionIds.value.contains(subSessionId)) {
             // 用 DELETED 而非 STOPPED：会话马上被删库，收集方须清运行时状态而不是走停止收尾，
@@ -595,7 +595,7 @@ class TaskTool @Inject constructor(
         }
         sessionUseCase.deleteSession(subSessionId)
         FileLogger.i(TAG, "子代理已删除: session=$subSessionId parent=${context.sessionId}")
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             buildJsonObject {
                 put("id", subSessionId)
                 put("state", "deleted")
@@ -606,7 +606,7 @@ class TaskTool @Inject constructor(
 
     /** 列出当前会话的全部子代理。 */
     private suspend fun listSubagents(context: AgentContext): ToolResult {
-        val parentSessionId = context.sessionId ?: return ToolResult.Error("缺少会话上下文", "NO_SESSION")
+        val parentSessionId = context.sessionId ?: return com.minibot.tool.ToolResult.Error("缺少会话上下文", "NO_SESSION")
         val subs = chatSessionDao.getSubSessionsByParentOnce(parentSessionId)
         val activeIds = eventBus.activeSubSessionIds.value
 
@@ -622,7 +622,7 @@ class TaskTool @Inject constructor(
             }
         }
 
-        return ToolResult.Success(
+        return com.minibot.tool.ToolResult.Success(
             buildJsonObject {
                 put("subagents", jsonArray)
                 put("count", subs.size)

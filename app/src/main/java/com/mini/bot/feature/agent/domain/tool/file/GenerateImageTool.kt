@@ -161,13 +161,13 @@ class GenerateImageTool @Inject constructor(
     ): ToolResult = withContext(Dispatchers.IO) {
         val prompt = args["prompt"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         if (prompt.isEmpty()) {
-            return@withContext ToolResult.Error("缺少必需参数：prompt", "MISSING_PROMPT")
+            return@withContext com.minibot.tool.ToolResult.Error("缺少必需参数：prompt", "MISSING_PROMPT")
         }
         val size = args["size"]?.jsonPrimitive?.contentOrNull?.trim()?.ifBlank { null }
             ?: DEFAULT_SIZE
         val n = args["n"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 1
         if (n !in 1..MAX_IMAGES) {
-            return@withContext ToolResult.Error("n 取值必须在 1 到 $MAX_IMAGES 之间，当前为 $n", "INVALID_PARAMS")
+            return@withContext com.minibot.tool.ToolResult.Error("n 取值必须在 1 到 $MAX_IMAGES 之间，当前为 $n", "INVALID_PARAMS")
         }
         val quality = args["quality"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.ifBlank { null }
         val background = args["background"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.ifBlank { null }
@@ -200,7 +200,7 @@ class GenerateImageTool @Inject constructor(
                 background, moderation, style, outputFormat
             )
 ?.let {
-                return@withContext ToolResult.Error(it, "INVALID_PARAMS")
+                return@withContext com.minibot.tool.ToolResult.Error(it, "INVALID_PARAMS")
             }
             FileLogger.i(TAG, "generateImage provider=${provider.id} model=$model prompt=$prompt n=$n size=$size")
 
@@ -246,7 +246,7 @@ class GenerateImageTool @Inject constructor(
             }
             FileLogger.e(TAG, "generateImage 失败", enriched)
             AILogger.logError(context.sessionId, lastProviderId, enriched, seq)
-            ToolResult.Error(enriched.message ?: "生图调用失败", "IMAGE_GEN_FAILED")
+            com.minibot.tool.ToolResult.Error(enriched.message ?: "生图调用失败", "IMAGE_GEN_FAILED")
         }
     }
 
@@ -270,7 +270,7 @@ class GenerateImageTool @Inject constructor(
         model: String
     ): ToolResult {
         if (response.data.isEmpty()) {
-            return ToolResult.Error("生图服务未返回图片数据", "EMPTY_RESULT")
+            return com.minibot.tool.ToolResult.Error("生图服务未返回图片数据", "EMPTY_RESULT")
         }
         val effectiveBasePath = outputPath ?: createDefaultBasePath()
         val overwrite = outputPath != null
@@ -307,7 +307,7 @@ class GenerateImageTool @Inject constructor(
         }
 
         if (agentImages.isEmpty()) {
-            return ToolResult.Error("未能获取生成的图片内容（图片无效、过大或下载失败）", "EMPTY_RESULT")
+            return com.minibot.tool.ToolResult.Error("未能获取生成的图片内容（图片无效、过大或下载失败）", "EMPTY_RESULT")
         }
         return buildImageResult(
             agentImages, savedDisplayPaths, filesList, model, requestedN,
@@ -379,7 +379,7 @@ class GenerateImageTool @Inject constructor(
                         ?: "Gemini 生图失败（status=$status）"
                     failedCount += n - index
                     return if (agentImages.isEmpty()) {
-                        ToolResult.Error(reason, "IMAGE_GEN_FAILED")
+                        com.minibot.tool.ToolResult.Error(reason, "IMAGE_GEN_FAILED")
                     } else {
                         buildGeminiResult(agentImages, savedDisplayPaths, filesList, model, n, outputPath, failedCount, reason)
                     }
@@ -410,7 +410,7 @@ class GenerateImageTool @Inject constructor(
                     failedCount.coerceAtLeast(n - agentImages.size), enriched.message
                 )
             }
-            return ToolResult.Error(enriched.message ?: "Gemini 生图调用失败", "IMAGE_GEN_FAILED")
+            return com.minibot.tool.ToolResult.Error(enriched.message ?: "Gemini 生图调用失败", "IMAGE_GEN_FAILED")
         }
 
         return buildGeminiResult(agentImages, savedDisplayPaths, filesList, model, n, outputPath, failedCount)
@@ -480,7 +480,7 @@ class GenerateImageTool @Inject constructor(
                     failedCount.coerceAtLeast(n - agentImages.size), enriched.message
                 )
             }
-            return ToolResult.Error(enriched.message ?: "Gemini 生图调用失败", "IMAGE_GEN_FAILED")
+            return com.minibot.tool.ToolResult.Error(enriched.message ?: "Gemini 生图调用失败", "IMAGE_GEN_FAILED")
         }
 
         return buildGeminiResult(agentImages, savedDisplayPaths, filesList, model, n, outputPath, failedCount)
@@ -567,7 +567,7 @@ class GenerateImageTool @Inject constructor(
         failureReason: String? = null
     ): ToolResult {
         if (agentImages.isEmpty()) {
-            return ToolResult.Error("Gemini 生图未返回图片数据（模型可能只回复了文本，或图片无效或过大）", "EMPTY_RESULT")
+            return com.minibot.tool.ToolResult.Error("Gemini 生图未返回图片数据（模型可能只回复了文本，或图片无效或过大）", "EMPTY_RESULT")
         }
         return buildImageResult(
             agentImages, savedDisplayPaths, filesList, model, n,
@@ -613,7 +613,7 @@ class GenerateImageTool @Inject constructor(
                 )
             )
         } ?: JsonNull
-        return ToolResult.Success(JsonObject(data), images = agentImages)
+        return com.minibot.tool.ToolResult.Success(JsonObject(data), images = agentImages)
     }
 
     private fun downloadImageBytes(url: String): ByteArray {

@@ -74,7 +74,7 @@ class PluginToolServiceTest {
 
     private class FakeTool(
         override val name: String,
-        private val result: ToolResult = ToolResult.Success(JsonPrimitive("ok")),
+        private val result: ToolResult = com.minibot.tool.ToolResult.Success(JsonPrimitive("ok")),
         override val permissionPolicy: ToolPermissionPolicy = ToolPermissionPolicy.AUTO_APPROVE,
         override val capabilities: Set<ToolCapability> = emptySet(),
         private val delayMs: Long = 0
@@ -207,7 +207,7 @@ class PluginToolServiceTest {
     fun execute_autoApproveRunsToolWithContext() = runTest {
         val tool = FakeTool(
             name = "readFile",
-            result = ToolResult.Success(buildJsonObject { put("content", "hi") })
+            result = com.minibot.tool.ToolResult.Success(buildJsonObject { put("content", "hi") })
         )
         val env = env(tools = listOf(tool))
 
@@ -320,7 +320,7 @@ class PluginToolServiceTest {
     fun execute_askStaysOutOfChatPopupAndResolvesOnce() = runTest {
         val tool = FakeTool(
             name = "writeFile",
-            result = ToolResult.Success(JsonPrimitive("done")),
+            result = com.minibot.tool.ToolResult.Success(JsonPrimitive("done")),
             permissionPolicy = ToolPermissionPolicy.ASK
         )
         val env = env(tools = listOf(tool), eval = ask())
@@ -793,7 +793,7 @@ class PluginToolServiceTest {
     fun execute_truncatesOversizedData() = runTest {
         val tool = FakeTool(
             name = "readFile",
-            result = ToolResult.Success(JsonPrimitive("x".repeat(300 * 1024)))
+            result = com.minibot.tool.ToolResult.Success(JsonPrimitive("x".repeat(300 * 1024)))
         )
         val env = env(tools = listOf(tool))
 
@@ -807,7 +807,7 @@ class PluginToolServiceTest {
     fun execute_omitsOversizedImages() = runTest {
         val tool = FakeTool(
             name = "screenshot",
-            result = ToolResult.Success(
+            result = com.minibot.tool.ToolResult.Success(
                 JsonPrimitive("ok"),
                 listOf(
                     AgentImage("image/png", "a".repeat(1024)),
@@ -828,7 +828,7 @@ class PluginToolServiceTest {
     @Test
     fun execute_mapsErrorAndPartialResults() = runTest {
         val errorEnv = env(
-            tools = listOf(FakeTool(name = "readFile", result = ToolResult.Error("boom", "E_READ")))
+            tools = listOf(FakeTool(name = "readFile", result = com.minibot.tool.ToolResult.Error("boom", "E_READ")))
         )
         val error = errorEnv.service.execute(pluginId, executeParams("readFile")).jsonObject
         assertEquals("error", error["status"]!!.jsonPrimitive.content)
@@ -839,7 +839,7 @@ class PluginToolServiceTest {
             tools = listOf(
                 FakeTool(
                     name = "readFile",
-                    result = ToolResult.Partial(JsonPrimitive("part"), "truncated")
+                    result = com.minibot.tool.ToolResult.Partial(JsonPrimitive("part"), "truncated")
                 )
             )
         )

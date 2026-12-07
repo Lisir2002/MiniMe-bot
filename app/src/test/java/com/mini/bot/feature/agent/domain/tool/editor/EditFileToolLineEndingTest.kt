@@ -51,7 +51,7 @@ class EditFileToolLineEndingTest {
         )
         val read = ReadFileTool(fileAccess, versions).executeWithContext(
             mapOf("path" to JsonPrimitive(file.path)), context
-        ) as ToolResult.Success
+        ) as com.minibot.tool.ToolResult.Success
         val content = (read.data as JsonObject).getValue("content").jsonPrimitive.content
         assertEquals("first\nsecond", content)
 
@@ -62,7 +62,7 @@ class EditFileToolLineEndingTest {
             ), context
         )
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("first\r\nupdated\r\n", file.readText())
     }
 
@@ -72,7 +72,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("first\r\nsecond", "first\r\nupdated"))
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("first\nupdated\n", file.readText())
     }
 
@@ -82,7 +82,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("second", "updated\nthird"))
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("first\r\nupdated\r\nthird\r\n", file.readText())
     }
 
@@ -92,7 +92,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("same\nold", "same\nupdated"))
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("prefix\nsame\r\nupdated\r\nsuffix\n", file.readText())
     }
 
@@ -103,7 +103,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("first\nsecond", "updated"))
 
-        assertEquals("MULTIPLE_MATCHES", (result as ToolResult.Error).code)
+        assertEquals("MULTIPLE_MATCHES", (result as com.minibot.tool.ToolResult.Error).code)
         assertEquals(original, file.readText())
     }
 
@@ -113,11 +113,11 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("first\nsecond", "first\nupdated", replaceAll = true))
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("first\nupdated\nfirst\r\nupdated\r\n", file.readText())
         assertEquals(
             "2",
-            ((result as ToolResult.Success).data as JsonObject).getValue("replacements").jsonPrimitive.content
+            ((result as com.minibot.tool.ToolResult.Success).data as JsonObject).getValue("replacements").jsonPrimitive.content
         )
     }
 
@@ -131,7 +131,7 @@ class EditFileToolLineEndingTest {
             edit("first\nupdated", "final\nvalue")
         )
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("final\r\nvalue\r\n", file.readText())
     }
 
@@ -146,7 +146,7 @@ class EditFileToolLineEndingTest {
             edit("missing", "value")
         )
 
-        assertEquals("NO_MATCH", (result as ToolResult.Error).code)
+        assertEquals("NO_MATCH", (result as com.minibot.tool.ToolResult.Error).code)
         assertEquals(original, file.readText())
     }
 
@@ -157,7 +157,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("first\nsecond", "updated"))
 
-        assertEquals("NO_MATCH", (result as ToolResult.Error).code)
+        assertEquals("NO_MATCH", (result as com.minibot.tool.ToolResult.Error).code)
         assertEquals(original, file.readText())
     }
 
@@ -167,7 +167,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("[first].*\n(second)?", "\$1\\path\nupdated"))
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("\$1\\path\r\nupdated\r\n", file.readText())
     }
 
@@ -177,7 +177,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("\n", "\ninserted\n"))
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("first\r\ninserted\r\nsecond", file.readText())
     }
 
@@ -188,7 +188,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit(old, "updated\nvalue"))
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("updated\r\nvalue\r\n", file.readText())
     }
 
@@ -200,7 +200,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("\n\n\nq", "x"))
 
-        assertEquals("NO_MATCH", (result as ToolResult.Error).code)
+        assertEquals("NO_MATCH", (result as com.minibot.tool.ToolResult.Error).code)
         assertEquals(original, file.readText())
     }
 
@@ -210,7 +210,7 @@ class EditFileToolLineEndingTest {
 
         val result = apply(file, edit("first\nsecond\n", ""))
 
-        assertTrue(result is ToolResult.Success)
+        assertTrue(result is com.minibot.tool.ToolResult.Success)
         assertEquals("third\r\n", file.readText())
     }
 }

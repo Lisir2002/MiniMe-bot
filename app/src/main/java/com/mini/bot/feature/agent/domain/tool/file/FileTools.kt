@@ -53,13 +53,13 @@ class ReadFileTool @Inject constructor(
         return try {
             val path = args["path"]?.jsonPrimitive?.contentOrNull ?: run {
                 FileLogger.w(TAG, "read_file 缺少 path 参数")
-                return ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
+                return com.minibot.tool.ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
             }
             FileLogger.d(TAG, "read_file path=$path")
 
             if (!fileAccess.exists(path)) {
                 FileLogger.w(TAG, "read_file 文件不存在: $path")
-                return ToolResult.Error("文件不存在：$path", "FILE_NOT_FOUND")
+                return com.minibot.tool.ToolResult.Error("文件不存在：$path", "FILE_NOT_FOUND")
             }
 
             val startLine = args["start_line"]?.jsonPrimitive?.intOrNull?.coerceAtLeast(1) ?: 1
@@ -121,10 +121,10 @@ class ReadFileTool @Inject constructor(
                 "truncated" to JsonPrimitive(truncated)
             )
             if (note != null) resultMap["note"] = JsonPrimitive(note)
-            ToolResult.Success(JsonObject(resultMap))
+            com.minibot.tool.ToolResult.Success(JsonObject(resultMap))
         } catch (e: Exception) {
             FileLogger.e(TAG, "read_file 异常", e)
-            ToolResult.Error(e.message ?: "读取文件失败", "READ_ERROR")
+            com.minibot.tool.ToolResult.Error(e.message ?: "读取文件失败", "READ_ERROR")
         }
     }
 
@@ -135,7 +135,7 @@ class ReadFileTool @Inject constructor(
         val result = execute(args)
         // 只有成功读取才登记版本；读失败（文件不存在/过大）时没有可信基线，登记反而会
         // 让后续写入被误判为过期。
-        if (result is ToolResult.Success) {
+        if (result is com.minibot.tool.ToolResult.Success) {
             args["path"]?.jsonPrimitive?.contentOrNull?.let { path -> recordVersion(path, context.sessionId) }
         }
         return result
@@ -212,7 +212,7 @@ class WriteFileTool @Inject constructor(
         context: AgentContext
     ): ToolResult {
         val path = args["path"]?.jsonPrimitive?.contentOrNull
-            ?: return ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
 
         val key = fileAccess.toDisplayPath(path)
         val existedBefore = fileAccess.exists(path)
@@ -222,7 +222,7 @@ class WriteFileTool @Inject constructor(
             checkVersion(path, key, context.sessionId, existedBefore)?.let { return@withLock it }
             val result = performWrite(path, args)
             // 写成功后登记新版本；登记失败不能把已成功的写入报成失败（见 EditFileTool 同处注释）。
-            if (result is ToolResult.Success) {
+            if (result is com.minibot.tool.ToolResult.Success) {
                 runCatching { fileAccess.fingerprint(path) }
                     .onFailure { FileLogger.w(TAG, "write_file 写后登记版本失败: $key", it) }
                     .getOrNull()
@@ -238,7 +238,7 @@ class WriteFileTool @Inject constructor(
      */
     override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
         val path = args["path"]?.jsonPrimitive?.contentOrNull
-            ?: return ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
         return performWrite(path, args)
     }
 
@@ -265,7 +265,7 @@ class WriteFileTool @Inject constructor(
         } ?: return null
         if (recorded == current) return null
         FileLogger.w(TAG, "write_file 拒绝过期写: $key（记录版本与当前不一致）")
-        return ToolResult.Error(staleFileMessage(key), STALE_FILE_CODE)
+        return com.minibot.tool.ToolResult.Error(staleFileMessage(key), STALE_FILE_CODE)
     }
 
     /** 真正的写入逻辑：不涉及锁与版本，纯粹按 [args] 完成一次整文件写。 */
@@ -278,7 +278,7 @@ class WriteFileTool @Inject constructor(
             val existed = fileAccess.exists(path)
             if (existed && !overwrite) {
                 FileLogger.w(TAG, "write_file 文件已存在且 overwrite=false: $path")
-                return ToolResult.Error("文件已存在：$path（overwrite=false）", "FILE_EXISTS")
+                return com.minibot.tool.ToolResult.Error("文件已存在：$path（overwrite=false）", "FILE_EXISTS")
             }
 
             // 写前留存旧内容，供生成「旧→新」差异（与 edit_file 同构，UI 据此渲染彩色 diff）。
@@ -302,7 +302,7 @@ class WriteFileTool @Inject constructor(
             ))
 
             FileLogger.v(TAG, "write_file 成功 path=$path created=${!existed} lines=${content.lines().size} (+$added -$removed)")
-            ToolResult.Success(
+            com.minibot.tool.ToolResult.Success(
                 JsonObject(mapOf(
                     "path" to JsonPrimitive(fileAccess.toDisplayPath(path)),
                     "created" to JsonPrimitive(!existed),
@@ -315,7 +315,7 @@ class WriteFileTool @Inject constructor(
             )
         } catch (e: Exception) {
             FileLogger.e(TAG, "write_file 异常", e)
-            ToolResult.Error(e.message ?: "写入文件失败", "WRITE_ERROR")
+            com.minibot.tool.ToolResult.Error(e.message ?: "写入文件失败", "WRITE_ERROR")
         }
     }
 

@@ -31,6 +31,8 @@ data class ToolRequest(
     val elevate: Boolean = false,
     /** 非空时由控制面直接读写工作区文件，不依赖容器命令。 */
     val fileEdit: FileEditRequest? = null,
+    /** 非空时由控制面直接抓取网页，不依赖容器内的 curl。 */
+    val webFetch: WebFetchRequest? = null,
 )
 
 data class ToolResult(
