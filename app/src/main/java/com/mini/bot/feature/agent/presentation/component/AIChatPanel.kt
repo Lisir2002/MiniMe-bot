@@ -905,33 +905,21 @@ fun AIChatPanel(
             ).show()
 
             else -> {
+                // 模型由 VM 按偏好设置里的默认提供商/默认模型解析，这里不提前拦截，
+                // 否则默认模型配好了、当前页没有模型时仍会被挡住。
                 val provider = activeProvider ?: providers.firstOrNull()
-                when {
-                    provider == null -> Toast.makeText(
-                        context,
-                        context.getString(R.string.cloud_workspace_no_provider),
-                        Toast.LENGTH_SHORT
-                    ).show()
-
-                    provider.effectiveModel.isBlank() -> Toast.makeText(
-                        context,
-                        context.getString(R.string.cloud_provider_no_model),
-                        Toast.LENGTH_SHORT
-                    ).show()
-
-                    else -> viewModel.createCloudSession(
-                        profileId = target.profileId,
-                        providerId = provider.id,
-                        model = provider.effectiveModel,
-                        onError = { message ->
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.cloud_new_session_failed, message),
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    )
-                }
+                viewModel.createCloudSession(
+                    profileId = target.profileId,
+                    providerId = provider?.id.orEmpty(),
+                    model = provider?.effectiveModel.orEmpty(),
+                    onError = { message ->
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.cloud_new_session_failed, message),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                )
             }
         }
     }

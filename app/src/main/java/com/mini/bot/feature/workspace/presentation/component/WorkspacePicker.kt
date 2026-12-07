@@ -288,7 +288,11 @@ fun CloudWorkspaceIconButton(
             onSelect(it)
             showSheet = false
         },
-        onCreate = onCreate,
+        onCreate = { name ->
+            onCreate(name)
+            // 创建流程会同步选中新工作区并打开空白会话，弹层不必停在旧列表上。
+            showSheet = false
+        },
         onRename = onRename,
         onDelete = onDelete,
     )

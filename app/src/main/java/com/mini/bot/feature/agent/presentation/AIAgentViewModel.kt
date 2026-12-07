@@ -2447,33 +2447,94 @@ class AIAgentViewModel @Inject constructor(
         val target = _cloudBrowseTarget.value ?: return
         if (target.workspaceId == workspace.id) return
         selectCloudWorkspace(workspace)
-        val active = activeCloudSession.value ?: return
-        if (active.workspaceId == workspace.id) return
-        val recent = _cloudSessions.value
+        val active = activeCloudSession.value
+        if (active?.workspaceId == workspace.id) return
+        // 切工作区就是切会话：本地列表有最近一条先开它；没有就让服务端补一个空会话，
+        // 这样侧边栏、聊天页和工作区永远是同一份状态。
+        val known = _cloudSessions.value
             .filter { it.profileId == workspace.profileId && it.workspaceId == workspace.id }
             .maxByOrNull { it.updatedAt }
-        if (recent != null) {
-            openCloudSession(recent)
-        } else {
-            cloudChat.close()
+        if (known != null) {
+            openCloudSession(known)
+            return
+        }
+        val bindingHint = cloudChat.state.value.modelBindingId
+            ?.takeIf { cloudChat.state.value.session?.profileId == workspace.profileId }
+        viewModelScope.launch {
+            val conversation = resolveCloudWorkspaceConversation(workspace.profileId, workspace.id, bindingHint)
+            if (conversation != null) openCloudSession(conversation) else cloudChat.close()
         }
     }
 
     fun createCloudWorkspace(name: String, onResult: (CloudWorkspace?) -> Unit = {}) {
         val target = _cloudBrowseTarget.value ?: return onResult(null)
+        val bindingHint = cloudChat.state.value.modelBindingId
+            ?.takeIf { cloudChat.state.value.session?.profileId == target.profileId }
         viewModelScope.launch {
-            runCatching { cloudApi().createWorkspace(target.profileId, name) }
-                .onSuccess { created ->
-                    refreshCloudWorkspaces(target.profileId, preferredWorkspaceId = created.id) {
-                        selectCloudWorkspace(created)
-                        onResult(created)
-                    }
-                }
-                .onFailure {
+            val created = runCatching { cloudApi().createWorkspace(target.profileId, name) }
+                .getOrElse {
                     FileLogger.w(TAG, "新建云端工作区失败", it)
                     onResult(null)
+                    return@launch
                 }
+            // 先把新工作区放进本地列表并选中，网络慢或刷新失败也不会出现“建完还是旧页面”。
+            _cloudWorkspaces.value = (_cloudWorkspaces.value + created).distinctBy { it.id }
+            selectCloudWorkspace(created)
+            refreshCloudWorkspaces(target.profileId, preferredWorkspaceId = created.id)
+            viewModelScope.launch {
+                // 新工作区默认带一条空白会话并直接打开，和本地新建工作区的体验一致。
+                val conversation = resolveCloudWorkspaceConversation(
+                    profileId = created.profileId,
+                    workspaceId = created.id,
+                    bindingHint = bindingHint,
+                )
+                if (conversation != null) {
+                    openCloudSession(conversation)
+                } else {
+                    cloudChat.close()
+                }
+                onResult(created)
+            }
         }
+    }
+
+    /**
+     * 切到一个工作区时确定要打开的会话：服务端已有会话就开最近一条，没有就建一条空会话。
+     * 已有会话时开最近一条；一条都没有才创建空会话，避免每切一次工作区就多一条“云端会话”。
+     */
+    private suspend fun resolveCloudWorkspaceConversation(
+        profileId: String,
+        workspaceId: String,
+        bindingHint: String?,
+    ): CloudSessionSummary? {
+        runCatching { cloudApi().listSessions() }
+            .onSuccess { _cloudSessions.value = it }
+            .onFailure { FileLogger.w(TAG, "刷新云端会话列表失败", it) }
+        val sessions = _cloudSessions.value.filter {
+            it.profileId == profileId && it.workspaceId == workspaceId
+        }
+        sessions.maxByOrNull { it.updatedAt }?.let { return it }
+        val bindingId = bindingHint ?: resolveDefaultCloudBinding(profileId)
+        val created = runCatching {
+            cloudApi().createSession(profileId, CLOUD_SESSION_TITLE, bindingId, workspaceId)
+        }.getOrElse {
+            FileLogger.w(TAG, "为新工作区创建空白会话失败", it)
+            return null
+        }
+        _cloudSessions.value = (_cloudSessions.value + created).distinctBy { it.id }
+        refreshCloudSessions(quiet = true)
+        return created
+    }
+
+    /** 新云端会话沿用偏好设置里的默认模型；没设默认时退回第一个启用的提供商。 */
+    private suspend fun resolveDefaultCloudBinding(profileId: String): String? {
+        val defaultId = defaultModelSettingsRepository.getDefaultProviderId().takeIf { it.isNotBlank() }
+        val provider = defaultId?.let { providerRepository.getProviderById(it) }
+            ?: providerRepository.getAllProviders().first().firstOrNull { it.isEnabled }
+            ?: return null
+        val defaultModel = defaultModelSettingsRepository.getDefaultModel().takeIf { it.isNotBlank() }
+        val prepared = if (defaultModel != null) provider.copy(selectedModel = defaultModel) else provider
+        return runCatching { cloudApi().syncModel(prepared, profileId).id }.getOrNull()
     }
 
     fun renameCloudWorkspace(workspace: CloudWorkspace, newName: String) {
@@ -2696,13 +2757,20 @@ class AIAgentViewModel @Inject constructor(
     ) {
         val api = cloudApi()
         viewModelScope.launch {
-            val provider = runCatching { providerRepository.getProviderById(providerId) }.getOrNull()
+            // 和本地新会话取同一份偏好：默认模型优先，没设默认才用当前会话的提供商。
+            val defaultProviderId = defaultModelSettingsRepository.getDefaultProviderId().takeIf { it.isNotBlank() }
+            val defaultModel = defaultModelSettingsRepository.getDefaultModel().takeIf { it.isNotBlank() }
+            val provider = runCatching {
+                defaultProviderId?.let { providerRepository.getProviderById(it) }
+                    ?: providerRepository.getProviderById(providerId)
+            }.getOrNull()
             if (provider == null) {
                 onError("找不到该提供商")
                 return@launch
             }
-            val prepared = if (model.isNotBlank() && model != provider.selectedModel) {
-                provider.copy(selectedModel = model)
+            val effectiveModel = defaultModel ?: model
+            val prepared = if (effectiveModel.isNotBlank() && effectiveModel != provider.selectedModel) {
+                provider.copy(selectedModel = effectiveModel)
             } else {
                 provider
             }

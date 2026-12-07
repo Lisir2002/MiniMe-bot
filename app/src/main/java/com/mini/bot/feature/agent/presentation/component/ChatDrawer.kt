@@ -2300,10 +2300,13 @@ private fun ContainerSwitcher(
             selected = selectedProfileId == null,
             onClick = { onSelect(null, "") }
         )
+        // 两个容器都可能叫“我的云端容器”：重名时补一小段 id，避免点错。
+        val nameCounts = containers.groupingBy { it.profile.name.ifBlank { it.profile.id } }.eachCount()
         containers.forEach { container ->
             val name = container.profile.name.ifBlank { container.profile.id }
+            val label = if ((nameCounts[name] ?: 0) > 1) "$name · ${container.profile.id.take(4)}" else name
             ContainerChip(
-                text = name,
+                text = label,
                 selected = selectedProfileId == container.profile.id,
                 onClick = { onSelect(container.profile.id, name) }
             )

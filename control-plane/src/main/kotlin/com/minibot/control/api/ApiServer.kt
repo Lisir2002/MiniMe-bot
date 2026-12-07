@@ -52,6 +52,8 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.slf4j.event.Level
@@ -457,13 +459,17 @@ fun Application.apiModule(
                 }
                 val overwrite = call.request.queryParameters["overwrite"]?.toBooleanStrictOrNull() ?: false
                 try {
-                    val size = files.writeStream(
-                        profileId,
-                        workspaceId,
-                        path,
-                        call.receiveChannel().toInputStream(),
-                        overwrite,
-                    )
+                    // Ktor 的 receiveChannel().toInputStream() 是阻塞读取，必须放到 IO 线程；
+                    // 直接在事件循环协程里 read 会在上传大文件时抛 Parking is prohibited。
+                    val size = withContext(Dispatchers.IO) {
+                        files.writeStream(
+                            profileId,
+                            workspaceId,
+                            path,
+                            call.receiveChannel().toInputStream(),
+                            overwrite,
+                        )
+                    }
                     // 上传响应固定是 JSON 正文：这里显式写内容类型，避免旧客户端用
                     // `Accept: application/octet-stream` 时被内容协商判成 406。
                     call.respondText(

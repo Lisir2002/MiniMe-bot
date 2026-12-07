@@ -24,6 +24,8 @@ data class CloudChatCache(
     val running: Boolean = false,
     /** 还在跑的轮次 id：只靠缓存恢复时也能按「停止」把它停下来。 */
     val runningTurnId: String? = null,
+    /** 会话的模型绑定，冷启动切工作区时可复用，避免新会话没有可用模型。 */
+    val modelBindingId: String? = null,
     val pendingApproval: CloudPendingApproval? = null,
     /** 缓存写入时刻，用于跨会话清理和排查。 */
     val updatedAt: Long = 0,

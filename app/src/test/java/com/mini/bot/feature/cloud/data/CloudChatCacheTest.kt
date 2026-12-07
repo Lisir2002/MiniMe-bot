@@ -53,6 +53,8 @@ class CloudChatCacheTest {
                 ),
             ),
             running = true,
+            runningTurnId = "t-1",
+            modelBindingId = "binding-1",
             pendingApproval = CloudPendingApproval(turnId = "t-1", approvalId = "ap-1", command = "rm -rf", risk = "DANGER"),
             updatedAt = 1000,
         )
@@ -68,6 +70,8 @@ class CloudChatCacheTest {
         assertEquals("log.png", decoded.items.first().attachments.first().name)
         assertEquals(34, decoded.items[1].outputTokens)
         assertEquals("ap-1", decoded.pendingApproval?.approvalId)
+        assertEquals("t-1", decoded.runningTurnId)
+        assertEquals("binding-1", decoded.modelBindingId)
         assertTrue(decoded.running)
     }
 }

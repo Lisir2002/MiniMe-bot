@@ -44,6 +44,8 @@ data class CloudChatState(
     val loading: Boolean = false,
     val connected: Boolean = false,
     val running: Boolean = false,
+    /** 服务端给这个会话绑定的模型；新建工作区时可直接复用，避免新会话没有可用模型。 */
+    val modelBindingId: String? = null,
     val pendingApproval: CloudPendingApproval? = null,
     val error: String? = null,
 )
@@ -221,12 +223,14 @@ class CloudChatController(
             _state.value = _state.value.copy(
                 session = snapshot.session,
                 running = true,
+                modelBindingId = snapshot.modelBindingId,
             )
         } else {
             runningTurnId = null
             _state.value = _state.value.copy(
                 session = snapshot.session,
                 running = false,
+                modelBindingId = snapshot.modelBindingId,
             )
         }
     }
@@ -247,6 +251,7 @@ class CloudChatController(
             loading = false,
             connected = false,
             running = cache.running,
+            modelBindingId = cache.modelBindingId,
             pendingApproval = cache.pendingApproval,
         )
     }
@@ -427,6 +432,7 @@ class CloudChatController(
             items = items,
             running = _state.value.running,
             runningTurnId = runningTurnId,
+            modelBindingId = _state.value.modelBindingId,
             pendingApproval = _state.value.pendingApproval,
             updatedAt = System.currentTimeMillis(),
         )
