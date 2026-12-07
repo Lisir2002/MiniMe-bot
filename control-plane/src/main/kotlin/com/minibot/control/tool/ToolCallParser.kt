@@ -3,9 +3,9 @@ package com.minibot.control.tool
 import com.minibot.control.model.ModelToolCall
 import com.minibot.control.session.SessionRecord
 import com.minibot.control.session.TurnRecord
-import com.minibot.kernel.ToolPolicy
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -14,34 +14,39 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * 把模型的工具调用翻译成容器里的命令。
  *
- * 文件类工具不新增容器侧接口：统一走 /bin/sh 的只读命令，路径与参数在这里做完校验和转义，
- * 命令本身只允许落在 /workspace 内。工具分类（只读/写/命令）来自共享内核，
- * 保证云端和本地对「哪些能并行、哪些要审批」的判断一致。
+ * 云端对模型暴露的名字和参数与本地容器保持一致；这里同时接受旧版的 fs.* / shell.exec，
+ * 避免历史客户端和旧会话在升级后立即失效。文件类工具不新增容器侧接口，统一走 /bin/sh，
+ * 路径与参数在这里做完校验和转义，且只能落在当前会话的工作区内。
  */
 object ToolCallParser {
     private val json = Json { ignoreUnknownKeys = true }
     private const val WORKSPACE = "/workspace"
+    private const val MAX_READ_LINES = 2000
     private const val MAX_WRITE_BYTES = 32_000
+    private const val MAX_LIST_LINES = 500
+    private const val MAX_SEARCH_LINES = 500
+    private const val DEFAULT_TIMEOUT_SECONDS = 120
+    private const val MAX_TIMEOUT_SECONDS = 1800
     private const val HEREDOC = "MINIBOT_EOF"
 
     fun parse(call: ModelToolCall, turn: TurnRecord, session: SessionRecord): ToolRequest {
-        if (call.name !in SUPPORTED) {
-            throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
-        }
+        val canonical = CloudToolNames.canonical(call.name)
+            ?: throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
         val arguments = runCatching { json.parseToJsonElement(call.arguments).jsonObject }.getOrNull()
             ?: throw ToolException("invalid_arguments", "Tool arguments must be a JSON object")
-        return when (call.name) {
-            ToolPolicy.SHELL_EXEC -> parseShell(call, arguments, turn, session)
-            ToolPolicy.FS_READ -> parseRead(call, arguments, turn, session)
-            ToolPolicy.FS_LIST -> parseList(call, arguments, turn, session)
-            ToolPolicy.FS_SEARCH -> parseSearch(call, arguments, turn, session)
-            ToolPolicy.FS_WRITE -> parseWrite(call, arguments, turn, session)
+        return when (canonical) {
+            com.minibot.kernel.ToolPolicy.SHELL_EXEC -> parseBash(call, canonical, arguments, turn, session)
+            com.minibot.kernel.ToolPolicy.FS_READ -> parseRead(call, canonical, arguments, turn, session)
+            com.minibot.kernel.ToolPolicy.FS_LIST -> parseList(call, canonical, arguments, turn, session)
+            com.minibot.kernel.ToolPolicy.FS_SEARCH -> parseSearch(call, canonical, arguments, turn, session)
+            com.minibot.kernel.ToolPolicy.FS_WRITE -> parseWrite(call, canonical, arguments, turn, session)
             else -> throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
         }
     }
 
-    private fun parseShell(
+    private fun parseBash(
         call: ModelToolCall,
+        canonical: String,
         arguments: Map<String, JsonElement>,
         turn: TurnRecord,
         session: SessionRecord,
@@ -49,55 +54,78 @@ object ToolCallParser {
         val command = arguments["command"]?.jsonPrimitive?.contentOrNull?.trim()
             ?: throw ToolException("invalid_command", "command is required")
         if (command.isBlank()) throw ToolException("invalid_command", "command is required")
+        val timeoutSeconds = arguments["timeout"]?.jsonPrimitive?.intOrNull?.toLong()
+            ?: arguments["timeoutMs"]?.jsonPrimitive?.intOrNull?.toLong()?.div(1000)
+            ?: DEFAULT_TIMEOUT_SECONDS.toLong()
+        val timeoutMs = timeoutSeconds.coerceIn(1, MAX_TIMEOUT_SECONDS.toLong()) * 1000L
         val cwd = arguments["cwd"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
             ?.let { resolvePath(it, session) }
-        val timeoutMs = arguments["timeoutMs"]?.jsonPrimitive?.intOrNull?.toLong() ?: 120_000L
-        return request(call, turn, session, command, cwd, timeoutMs)
+            ?: workspaceRoot(session)
+        val elevate = arguments["elevate"]?.jsonPrimitive?.booleanOrNull == true
+        return request(call, canonical, turn, session, command, cwd, timeoutMs, elevate)
     }
 
     private fun parseRead(
         call: ModelToolCall,
+        canonical: String,
         arguments: Map<String, JsonElement>,
         turn: TurnRecord,
         session: SessionRecord,
     ): ToolRequest {
         val path = resolvePath(arguments.string("path"), session)
-        val start = (arguments["startLine"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
-        val end = (arguments["endLine"]?.jsonPrimitive?.intOrNull ?: (start + 1999)).coerceAtLeast(start)
-        if (end - start > 5000) throw ToolException("invalid_range", "一次最多读取 5000 行")
+        val start = (arguments["start_line"]?.jsonPrimitive?.intOrNull
+            ?: arguments["startLine"]?.jsonPrimitive?.intOrNull
+            ?: 1).coerceAtLeast(1)
+        val requestedEnd = arguments["end_line"]?.jsonPrimitive?.intOrNull
+            ?: arguments["endLine"]?.jsonPrimitive?.intOrNull
+        val end = minOf(
+            requestedEnd?.coerceAtLeast(start) ?: (start + MAX_READ_LINES - 1),
+            start + MAX_READ_LINES - 1,
+        )
         val command = "sed -n ${quote("${start},${end}p")} -- ${quote(path)}"
-        return request(call, turn, session, command, workspaceRoot(session), 60_000L)
+        return request(call, canonical, turn, session, command, workspaceRoot(session), 60_000L)
     }
 
     private fun parseList(
         call: ModelToolCall,
+        canonical: String,
         arguments: Map<String, JsonElement>,
         turn: TurnRecord,
         session: SessionRecord,
     ): ToolRequest {
-        val path = resolvePath(arguments.string("path"), session)
-        val command = "ls -la -- ${quote(path)}"
-        return request(call, turn, session, command, workspaceRoot(session), 60_000L)
+        val raw = arguments.string("args")
+            ?: arguments.string("path")?.let { "-- $it" }
+            ?: ""
+        val command = buildListCommand(raw, session)
+        return request(call, canonical, turn, session, command, workspaceRoot(session), 60_000L)
     }
 
     private fun parseSearch(
         call: ModelToolCall,
+        canonical: String,
         arguments: Map<String, JsonElement>,
         turn: TurnRecord,
         session: SessionRecord,
     ): ToolRequest {
+        val raw = arguments.string("args")
+        if (raw != null) {
+            val command = buildSearchCommand(raw, session)
+            return request(call, canonical, turn, session, command, workspaceRoot(session), 120_000L)
+        }
+
+        // 兼容旧版 fs.search 的结构化参数；新调用统一走 args。
         val pattern = arguments.string("pattern")
             ?: throw ToolException("invalid_arguments", "pattern is required")
         if (pattern.isBlank()) throw ToolException("invalid_arguments", "pattern is required")
         val path = resolvePath(arguments.string("path"), session)
         val max = (arguments["maxResults"]?.jsonPrimitive?.intOrNull ?: 200).coerceIn(1, 1000)
-        // grep 没有命中时退出码是 1，这里补 true，避免把「没搜到」当成工具失败。
         val command = "grep -rIn -m $max -- ${quote(pattern)} ${quote(path)} || true"
-        return request(call, turn, session, command, workspaceRoot(session), 120_000L)
+        return request(call, canonical, turn, session, command, workspaceRoot(session), 120_000L)
     }
 
     private fun parseWrite(
         call: ModelToolCall,
+        canonical: String,
         arguments: Map<String, JsonElement>,
         turn: TurnRecord,
         session: SessionRecord,
@@ -106,32 +134,197 @@ object ToolCallParser {
         val content = arguments.string("content")
             ?: throw ToolException("invalid_arguments", "content is required")
         if (content.toByteArray(Charsets.UTF_8).size > MAX_WRITE_BYTES) {
-            throw ToolException("content_too_large", "单次写入不能超过 32KB，请拆成多次或改用 shell.exec")
+            throw ToolException("content_too_large", "单次写入不能超过 32KB，请拆成多次或改用 Bash")
         }
         if (content.lineSequence().any { it.trim() == HEREDOC }) {
             throw ToolException("invalid_content", "内容里不能出现 $HEREDOC 这一行")
         }
+        val overwrite = arguments["overwrite"]?.jsonPrimitive?.booleanOrNull ?: true
         val root = workspaceRoot(session)
         val parent = path.substringBeforeLast('/', root).ifBlank { root }
-        val command = "mkdir -p -- ${quote(parent)} && cat > ${quote(path)} <<'$HEREDOC'\n$content\n$HEREDOC"
-        return request(call, turn, session, command, root, 60_000L)
+        val existsGuard = if (overwrite) {
+            ""
+        } else {
+            "if [ -e ${quote(path)} ]; then echo ${quote("File already exists: $path")} >&2; exit 17; fi; "
+        }
+        val command = "${existsGuard}mkdir -p -- ${quote(parent)} && cat > ${quote(path)} <<'$HEREDOC'\n$content\n$HEREDOC"
+        return request(call, canonical, turn, session, command, root, 60_000L)
+    }
+
+    /** 把本地 list 的 args 语法翻译成一条受约束的 ls 命令。 */
+    private fun buildListCommand(rawArgs: String, session: SessionRecord): String {
+        val tokens = parseShellWords(rawArgs)
+            ?: throw ToolException("invalid_arguments", "args 中存在未闭合的引号")
+        val (lsTokens, pipeSegments) = splitPipes(tokens)
+            ?: throw ToolException("invalid_arguments", "管道符前缺少 ls 参数")
+        val headLimit = pipeSegments.map { segment ->
+            headLinesOf(segment)
+                ?: throw ToolException("invalid_pipe", "list 仅支持 | head [-n N] 截断输出，不支持其它管道命令")
+        }.minOrNull()
+        val maxLines = minOf(headLimit ?: MAX_LIST_LINES, MAX_LIST_LINES)
+
+        val options = mutableListOf<String>()
+        val paths = mutableListOf<String>()
+        var parseOptions = true
+        for (token in lsTokens) {
+            when {
+                parseOptions && token == "--" -> parseOptions = false
+                parseOptions && token.startsWith("--") -> {
+                    if (token !in LONG_LS_OPTIONS) throw ToolException("invalid_arguments", "不支持的 ls 参数: $token")
+                    options += token
+                }
+                parseOptions && token.startsWith("-") && token.length > 1 -> {
+                    if (token.drop(1).any { it !in SHORT_LS_FLAGS }) {
+                        throw ToolException("invalid_arguments", "不支持的 ls 参数: $token")
+                    }
+                    options += token
+                }
+                else -> paths += resolveArgPath(token, session)
+            }
+        }
+        if (paths.isEmpty()) paths += workspaceRoot(session)
+        val command = buildString {
+            append("ls --color=never")
+            options.forEach { append(' ').append(it) }
+            paths.forEach { append(' ').append(quote(it)) }
+            append(" | head -n ").append(maxLines)
+        }
+        return command
+    }
+
+    /** 把本地 search 的 args 语法翻译成一条受约束的 rg 命令。 */
+    private fun buildSearchCommand(rawArgs: String, session: SessionRecord): String {
+        val tokens = parseShellWords(rawArgs)
+            ?: throw ToolException("invalid_arguments", "args 中存在未闭合的引号")
+        if (tokens.isEmpty()) throw ToolException("invalid_arguments", "缺少必需参数：args")
+        val (rgTokens, pipeSegments) = splitPipes(tokens)
+            ?: throw ToolException("invalid_arguments", "管道符前缺少 rg 参数")
+        val headLimit = pipeSegments.map { segment ->
+            headLinesOf(segment)
+                ?: throw ToolException("invalid_pipe", "search 仅支持 | head [-n N] 截断输出，不支持其它管道命令")
+        }.minOrNull()
+        val maxLines = minOf(headLimit ?: MAX_SEARCH_LINES, MAX_SEARCH_LINES)
+
+        rgTokens.forEach { token ->
+            if (token.startsWith("--") && DANGEROUS_RG_OPTIONS.any { token == it || token.startsWith("$it=") }) {
+                throw ToolException("invalid_arguments", "不支持的 rg 参数: $token")
+            }
+        }
+        val mapped = rgTokens.map { token -> mapSearchToken(token, session) }
+        val rgCommand = buildString {
+            append("rg --line-number --no-heading --with-filename --color=never")
+            mapped.forEach { append(' ').append(quote(it)) }
+            append(" || true")
+        }
+        val grepCommand = buildGrepFallback(rgTokens, session)
+        val command = buildString {
+            append("if command -v rg >/dev/null 2>&1; then ")
+            append(rgCommand)
+            append("; else ")
+            append(grepCommand)
+            append("; fi | head -n ").append(maxLines)
+        }
+        return command
+    }
+
+    /**
+     * 云端基础镜像不一定带 ripgrep；用 BusyBox grep 兜底常见参数，
+     * 保证 search 在最小容器里也能工作。
+     */
+    private fun buildGrepFallback(tokens: List<String>, session: SessionRecord): String {
+        val patterns = mutableListOf<String>()
+        val paths = mutableListOf<String>()
+        var fixed = false
+        var ignoreCase = false
+        var parseOptions = true
+        var i = 0
+        while (i < tokens.size) {
+            val token = tokens[i]
+            when {
+                parseOptions && token == "--" -> parseOptions = false
+                parseOptions && token == "-F" -> fixed = true
+                parseOptions && token == "-i" -> ignoreCase = true
+                parseOptions && (token == "-e" || token == "--regexp") -> {
+                    if (i + 1 >= tokens.size) throw ToolException("invalid_arguments", "$token 缺少参数")
+                    patterns += tokens[++i]
+                }
+                parseOptions && (token == "-g" || token == "--glob") -> {
+                    if (i + 1 >= tokens.size) throw ToolException("invalid_arguments", "$token 缺少参数")
+                    i++
+                    // BusyBox grep 没有等价的 glob 过滤，兜底时忽略该条件。
+                }
+                parseOptions && (token == "-n" || token == "--line-number" ||
+                    token == "--no-heading" || token == "--with-filename" || token == "--hidden") -> Unit
+                parseOptions && token.startsWith("-") -> Unit
+                else -> {
+                    if (patterns.isEmpty()) patterns += token else paths += mapSearchToken(token, session)
+                }
+            }
+            i++
+        }
+        if (patterns.isEmpty()) throw ToolException("invalid_arguments", "缺少搜索内容")
+        if (paths.isEmpty()) paths += workspaceRoot(session)
+        return buildString {
+            append("grep -rIn")
+            if (ignoreCase) append(" -i")
+            if (fixed) append(" -F")
+            patterns.forEach { append(" -e ").append(quote(it)) }
+            append(" --")
+            paths.forEach { append(' ').append(quote(it)) }
+            append(" || true")
+        }
+    }
+
+    private fun mapSearchToken(token: String, session: SessionRecord): String = when {
+        token.startsWith("$WORKSPACE/") || token == WORKSPACE -> mapWorkspacePath(token, session)
+        token.startsWith("~/workspace") -> mapWorkspacePath(token.replaceFirst("~", WORKSPACE), session)
+        token.startsWith("/") || token.startsWith("~") ->
+            throw ToolException("invalid_path", "path must stay inside the workspace: $token")
+        token.split('/').any { it == ".." } ->
+            throw ToolException("invalid_path", "path must stay inside the workspace: $token")
+        else -> token
+    }
+
+    private fun resolveArgPath(raw: String, session: SessionRecord): String {
+        val value = raw.trim()
+        if (value.isEmpty()) throw ToolException("invalid_path", "path is empty")
+        if (value.length > 1024) throw ToolException("invalid_path", "path is too long")
+        val candidate = when {
+            value == "." -> workspaceRoot(session)
+            value == WORKSPACE || value == "~/workspace" -> workspaceRoot(session)
+            value.startsWith("$WORKSPACE/") -> mapWorkspacePath(value, session)
+            value.startsWith("~/workspace/") -> mapWorkspacePath(value.replaceFirst("~", WORKSPACE), session)
+            value.startsWith("/") || value.startsWith("~") ->
+                throw ToolException("invalid_path", "path must stay inside the workspace: $value")
+            else -> "$WORKSPACE/$value"
+        }
+        return resolvePath(candidate, session)
+    }
+
+    private fun mapWorkspacePath(path: String, session: SessionRecord): String {
+        val root = workspaceRoot(session)
+        val suffix = path.removePrefix(WORKSPACE).trimStart('/')
+        return if (suffix.isBlank()) root else "$root/$suffix"
     }
 
     private fun request(
         call: ModelToolCall,
+        canonical: String,
         turn: TurnRecord,
         session: SessionRecord,
         command: String,
         cwd: String?,
         timeoutMs: Long,
+        elevate: Boolean = false,
     ): ToolRequest = ToolRequest(
         callId = call.id,
         turnId = turn.id,
         sessionId = session.id,
-        tool = call.name,
+        tool = CloudToolNames.displayName(canonical),
         command = command,
         cwd = cwd,
         timeoutMs = timeoutMs,
+        elevate = elevate,
     )
 
     /**
@@ -147,6 +340,7 @@ object ToolCallParser {
         val candidate = when {
             value == "." || value == WORKSPACE -> root
             value.startsWith("$WORKSPACE/") -> root + value.removePrefix(WORKSPACE)
+            value.startsWith("~/workspace") -> root + value.removePrefix("~/workspace")
             value.startsWith("/") -> value
             else -> "$root/$value"
         }
@@ -167,11 +361,105 @@ object ToolCallParser {
     private fun Map<String, JsonElement>.string(key: String): String? =
         this[key]?.jsonPrimitive?.contentOrNull
 
-    private val SUPPORTED = setOf(
-        ToolPolicy.SHELL_EXEC,
-        ToolPolicy.FS_READ,
-        ToolPolicy.FS_LIST,
-        ToolPolicy.FS_SEARCH,
-        ToolPolicy.FS_WRITE,
+    /** 与本地 explorer 工具相同的 shell 词法：保留引号内空格，引号未闭合返回 null。 */
+    private fun parseShellWords(input: String): List<String>? {
+        val result = mutableListOf<String>()
+        val current = StringBuilder()
+        var quote: Char? = null
+        var tokenStarted = false
+        var i = 0
+        while (i < input.length) {
+            val c = input[i]
+            when {
+                quote == '\'' -> {
+                    if (c == '\'') quote = null else current.append(c)
+                    tokenStarted = true
+                }
+                quote == '"' -> {
+                    when (c) {
+                        '"' -> quote = null
+                        '\\' -> {
+                            if (i + 1 < input.length) {
+                                i++
+                                current.append(input[i])
+                            } else current.append(c)
+                        }
+                        else -> current.append(c)
+                    }
+                    tokenStarted = true
+                }
+                c.isWhitespace() -> {
+                    if (tokenStarted) {
+                        result.add(current.toString())
+                        current.clear()
+                        tokenStarted = false
+                    }
+                }
+                c == '\'' || c == '"' -> {
+                    quote = c
+                    tokenStarted = true
+                }
+                c == '\\' -> {
+                    if (i + 1 < input.length) {
+                        i++
+                        current.append(input[i])
+                    } else current.append(c)
+                    tokenStarted = true
+                }
+                else -> {
+                    current.append(c)
+                    tokenStarted = true
+                }
+            }
+            i++
+        }
+        if (quote != null) return null
+        if (tokenStarted) result.add(current.toString())
+        return result
+    }
+
+    private fun splitPipes(tokens: List<String>): Pair<List<String>, List<List<String>>>? {
+        val pipeIndex = tokens.indexOf("|")
+        if (pipeIndex < 0) return tokens to emptyList()
+        val headTokens = tokens.subList(0, pipeIndex)
+        if (headTokens.isEmpty()) return null
+        val segments = mutableListOf<List<String>>()
+        var i = pipeIndex
+        while (i < tokens.size) {
+            if (tokens[i] != "|") return null
+            i++
+            val segment = mutableListOf<String>()
+            while (i < tokens.size && tokens[i] != "|") {
+                segment += tokens[i]
+                i++
+            }
+            if (segment.isEmpty()) return null
+            segments += segment
+        }
+        return headTokens to segments
+    }
+
+    private fun headLinesOf(segment: List<String>): Int? = when {
+        segment.isEmpty() -> null
+        segment[0] != "head" -> null
+        segment.size == 1 -> 10
+        segment.size == 2 -> {
+            val n = segment[1]
+            if (n.length > 1 && n[0] == '-' && n.drop(1).all(Char::isDigit)) n.drop(1).toIntOrNull() else null
+        }
+        segment.size == 3 && segment[1] == "-n" -> {
+            val n = segment[2]
+            if (n.isNotEmpty() && n.all(Char::isDigit)) n.toIntOrNull() else null
+        }
+        else -> null
+    }
+
+    private val SHORT_LS_FLAGS = setOf('a', 'A', 'l', 'R', 'd', '1', 'h', 'r', 't', 'S', 'v', 'f')
+    private val LONG_LS_OPTIONS = setOf(
+        "--all", "--almost-all", "--long", "--recursive", "--directory",
+        "--human-readable", "--reverse", "--time", "--size",
+    )
+    private val DANGEROUS_RG_OPTIONS = setOf(
+        "--pre", "--pre-glob", "--search-zip", "--hostname-bin", "--hyperlink-format",
     )
 }

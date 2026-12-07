@@ -63,13 +63,14 @@ class DockerToolExecutor(
         val startedAt = System.currentTimeMillis()
         // 只有 shell 命令需要按内容判风险；文件读写走内核里的固定分类，
         // 读操作永远不会因为文件名里带 sudo 之类的词就被要求审批。
-        val risk = when (ToolPolicy.classOf(request.tool)) {
+        val canonical = CloudToolNames.canonical(request.tool) ?: request.tool
+        val risk = when (ToolPolicy.classOf(canonical)) {
             // fs.write 在解析阶段就被限制在 /workspace 内，写的是会话自己的沙箱；
             // 再让每个文件都弹一次审批只会把批量写文件卡成十几条空卡片。
             ToolClass.READ, ToolClass.WRITE -> ToolRisk.SAFE
             ToolClass.EXEC -> ShellRiskClassifier.classify(request.command)
         }
-        val timeoutMs = request.timeoutMs.coerceIn(1_000L, 600_000L)
+        val timeoutMs = request.timeoutMs.coerceIn(1_000L, 1_800_000L)
         try {
             validate(request, session)
         } catch (error: ToolException) {
@@ -109,7 +110,7 @@ class DockerToolExecutor(
                 throw ToolException("approval_turn_mismatch", "Approval belongs to another turn", 409)
             }
             approval.status
-        } else if (risk == ToolRisk.DANGER) {
+        } else if (risk == ToolRisk.DANGER || request.elevate) {
             createdApproval = approvals.request(
                 turnId = turn.id,
                 sessionId = session.id,

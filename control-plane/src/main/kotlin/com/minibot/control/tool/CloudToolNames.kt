@@ -1,0 +1,44 @@
+package com.minibot.control.tool
+
+import com.minibot.kernel.ToolPolicy
+
+/**
+ * 云端 agent 对模型暴露的工具名，直接沿用本地容器的名字，避免同一套提示词在两端
+ * 需要维护两份工具称呼。旧版的 fs.* / shell.exec 仍然接受，只用于兼容历史客户端。
+ */
+object CloudToolNames {
+    const val READ_FILE = "readFile"
+    const val LIST = "list"
+    const val SEARCH = "search"
+    const val WRITE_FILE = "writeFile"
+    const val BASH = "Bash"
+
+    private val aliases = mapOf(
+        READ_FILE to ToolPolicy.FS_READ,
+        "fs.read" to ToolPolicy.FS_READ,
+        LIST to ToolPolicy.FS_LIST,
+        "fs.list" to ToolPolicy.FS_LIST,
+        SEARCH to ToolPolicy.FS_SEARCH,
+        "fs.search" to ToolPolicy.FS_SEARCH,
+        WRITE_FILE to ToolPolicy.FS_WRITE,
+        "fs.write" to ToolPolicy.FS_WRITE,
+        BASH to ToolPolicy.SHELL_EXEC,
+        "shell.exec" to ToolPolicy.SHELL_EXEC,
+    )
+
+    private val displayNames = mapOf(
+        ToolPolicy.FS_READ to READ_FILE,
+        ToolPolicy.FS_LIST to LIST,
+        ToolPolicy.FS_SEARCH to SEARCH,
+        ToolPolicy.FS_WRITE to WRITE_FILE,
+        ToolPolicy.SHELL_EXEC to BASH,
+    )
+
+    /** 模型名或旧别名 -> 共享内核里的规范 id；未知工具返回 null。 */
+    fun canonical(name: String): String? = aliases[name]
+
+    /** 规范 id -> 当前对模型展示的名字。 */
+    fun displayName(canonical: String): String = displayNames[canonical] ?: canonical
+
+    fun isSupported(name: String): Boolean = canonical(name) != null
+}

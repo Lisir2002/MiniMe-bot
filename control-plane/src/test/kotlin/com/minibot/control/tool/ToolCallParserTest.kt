@@ -86,6 +86,76 @@ class ToolCallParserTest {
         }
     }
 
+
+    @Test
+    fun `definitions use local container names`() {
+        assertEquals(
+            listOf("readFile", "list", "search", "writeFile", "Bash"),
+            ToolCatalog.definitions().map { it.name },
+        )
+    }
+
+    @Test
+    fun `readFile accepts local parameter names`() {
+        val request = ToolCallParser.parse(
+            call("readFile", """{"path":"src/a.kt","start_line":10,"end_line":20}"""),
+            turn,
+            session,
+        )
+        assertEquals("readFile", request.tool)
+        assertEquals("/workspace", request.cwd)
+        assertTrue(request.command.startsWith("sed -n '10,20p' -- '/workspace/src/a.kt'"))
+    }
+
+    @Test
+    fun `writeFile honors overwrite flag`() {
+        val request = ToolCallParser.parse(
+            call("writeFile", """{"path":"a.txt","content":"x","overwrite":false}"""),
+            turn,
+            session,
+        )
+        assertTrue(request.command.contains("if [ -e '/workspace/a.txt' ]"))
+        assertTrue(request.command.contains("exit 17"))
+    }
+
+    @Test
+    fun `list accepts ls style args and bounds output`() {
+        val request = ToolCallParser.parse(
+            call("list", """{"args":"-la /workspace"}"""),
+            turn,
+            session,
+        )
+        assertEquals("list", request.tool)
+        assertEquals("ls --color=never -la '/workspace' | head -n 500", request.command)
+    }
+
+    @Test
+    fun `search accepts rg style args and rejects paths outside workspace`() {
+        val request = ToolCallParser.parse(
+            call("search", """{"args":"-n \"fun main\" /workspace/app"}"""),
+            turn,
+            session,
+        )
+        assertTrue(request.command.contains("rg --line-number --no-heading --with-filename --color=never"))
+        assertTrue(request.command.contains("grep -rIn"))
+        assertTrue(request.command.contains("'/workspace/app'"))
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(call("search", """{"args":"-n foo /etc/passwd"}"""), turn, session)
+        }
+    }
+
+    @Test
+    fun `Bash uses seconds timeout and elevate flag`() {
+        val request = ToolCallParser.parse(
+            call("Bash", """{"command":"pwd","timeout":1800,"elevate":true}"""),
+            turn,
+            session,
+        )
+        assertEquals("Bash", request.tool)
+        assertEquals(1_800_000L, request.timeoutMs)
+        assertTrue(request.elevate)
+    }
+
     @Test
     fun `unknown tools are rejected`() {
         assertFailsWith<ToolException> {

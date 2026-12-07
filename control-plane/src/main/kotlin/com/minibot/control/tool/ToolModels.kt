@@ -15,6 +15,8 @@ data class ToolRequest(
     val command: String,
     val cwd: String?,
     val timeoutMs: Long,
+    /** 模型显式申请一次性提权；云端没有本地那套前置拦截，仍交给审批层做人工确认。 */
+    val elevate: Boolean = false,
 )
 
 data class ToolResult(

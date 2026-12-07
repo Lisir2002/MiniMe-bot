@@ -1,26 +1,102 @@
 package com.minibot.control.tool
 
 import com.minibot.control.model.ModelToolDefinition
-import com.minibot.kernel.ToolPolicy
 
+/**
+ * 云端容器对模型暴露的工具。名字、参数和说明与本地容器保持一致，
+ * 模型在一端学会的调用方式可以直接迁移到另一端。
+ */
 object ToolCatalog {
-    private val shellExecParameters = """
+    private val readFileParameters = """
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "文件路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。"
+            },
+            "start_line": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "开始行号（从 1 计）。"
+            },
+            "end_line": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "结束行号；与 start_line 的跨度最多 2000 行，超出按 2000 行截断。"
+            }
+          },
+          "required": ["path"],
+          "additionalProperties": false
+        }
+    """.trimIndent()
+
+    private val listParameters = """
+        {
+          "type": "object",
+          "properties": {
+            "args": {
+              "type": "string",
+              "description": "ls 风格参数，如 -la /workspace/app。不填等同 /workspace。支持 -a -A -l -R -d -1 -h -r -t -S -v -f --。支持末尾追加 `| head [-n N]` 截断输出；其它管道命令不支持。"
+            }
+          },
+          "additionalProperties": false
+        }
+    """.trimIndent()
+
+    private val searchParameters = """
+        {
+          "type": "object",
+          "properties": {
+            "args": {
+              "type": "string",
+              "description": "ripgrep 参数，如 -n \"fun main\" /workspace/app。不填无效。常用：-i -F -e -g --hidden --。支持末尾追加 `| head [-n N]` 截断输出；其它管道命令不支持。"
+            }
+          },
+          "required": ["args"],
+          "additionalProperties": false
+        }
+    """.trimIndent()
+
+    private val writeFileParameters = """
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "目标文件：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。父目录会自动创建。"
+            },
+            "content": {
+              "type": "string",
+              "description": "文件完整内容，单次最多 32KB。"
+            },
+            "overwrite": {
+              "type": "boolean",
+              "description": "目标已存在时是否覆盖。默认 true；设为 false 时若文件已存在则报错。"
+            }
+          },
+          "required": ["path", "content"],
+          "additionalProperties": false
+        }
+    """.trimIndent()
+
+    private val bashParameters = """
         {
           "type": "object",
           "properties": {
             "command": {
               "type": "string",
-              "description": "Shell command to run inside the container workspace."
+              "description": "要执行的 shell 命令。"
             },
-            "cwd": {
-              "type": "string",
-              "description": "Optional working directory inside /workspace."
-            },
-            "timeoutMs": {
+            "timeout": {
               "type": "integer",
-              "description": "Optional timeout from 1 to 600 seconds.",
-              "minimum": 1000,
-              "maximum": 600000
+              "minimum": 1,
+              "maximum": 1800,
+              "description": "命令最长执行时间（秒），默认 120 秒，上限 1800 秒。"
+            },
+            "elevate": {
+              "type": "boolean",
+              "description": "命令被安全防护拒绝且确需执行时，设为 true 重试，通过弹窗申请用户单次授权。"
             }
           },
           "required": ["command"],
@@ -28,88 +104,32 @@ object ToolCatalog {
         }
     """.trimIndent()
 
-    private val fsReadParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "path": {
-              "type": "string",
-              "description": "File path inside /workspace. Relative paths are resolved against /workspace."
-            },
-            "startLine": { "type": "integer", "minimum": 1, "description": "First line, 1-based." },
-            "endLine": { "type": "integer", "minimum": 1, "description": "Last line, inclusive. At most 5000 lines per call." }
-          },
-          "required": ["path"],
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    private val fsListParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "path": {
-              "type": "string",
-              "description": "Directory inside /workspace. Defaults to the workspace root."
-            }
-          },
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    private val fsSearchParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "pattern": { "type": "string", "description": "Text or regular expression to search for." },
-            "path": { "type": "string", "description": "File or directory inside /workspace." },
-            "maxResults": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Per-file match limit." }
-          },
-          "required": ["pattern"],
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
-    private val fsWriteParameters = """
-        {
-          "type": "object",
-          "properties": {
-            "path": { "type": "string", "description": "Target file inside /workspace. Parent folders are created." },
-            "content": { "type": "string", "description": "Full file content, at most 32KB per call." }
-          },
-          "required": ["path", "content"],
-          "additionalProperties": false
-        }
-    """.trimIndent()
-
     fun definitions(): List<ModelToolDefinition> {
         return listOf(
             ModelToolDefinition(
-                name = ToolPolicy.FS_READ,
-                description = "Read a text file inside the container workspace. " +
-                    "Prefer this over `sed`/`cat` when you only need to inspect a file.",
-                parametersJson = fsReadParameters,
+                name = CloudToolNames.READ_FILE,
+                description = "读取文件内容。单次读取有行数与字节上限，超出可用 start_line 分段续读。",
+                parametersJson = readFileParameters,
             ),
             ModelToolDefinition(
-                name = ToolPolicy.FS_LIST,
-                description = "List a directory inside the container workspace.",
-                parametersJson = fsListParameters,
+                name = CloudToolNames.LIST,
+                description = "按 ls 风格列出文件和目录。",
+                parametersJson = listParameters,
             ),
             ModelToolDefinition(
-                name = ToolPolicy.FS_SEARCH,
-                description = "Search text or a regular expression across files in the workspace.",
-                parametersJson = fsSearchParameters,
+                name = CloudToolNames.SEARCH,
+                description = "使用 ripgrep（rg）搜索文本内容。",
+                parametersJson = searchParameters,
             ),
             ModelToolDefinition(
-                name = ToolPolicy.FS_WRITE,
-                description = "Create or overwrite a file inside the workspace. Requires user approval.",
-                parametersJson = fsWriteParameters,
+                name = CloudToolNames.WRITE_FILE,
+                description = "写入完整文件内容，文件不存在时自动创建（含父目录）。局部修改请用 editFile。",
+                parametersJson = writeFileParameters,
             ),
             ModelToolDefinition(
-                name = ToolPolicy.SHELL_EXEC,
-                description = "Run a shell command inside the cloud container. " +
-                    "Use /workspace for files and keep commands short-lived.",
-                parametersJson = shellExecParameters,
+                name = CloudToolNames.BASH,
+                description = "在云端容器中执行短时、一次性的 Shell 命令，等待命令结束后返回输出。",
+                parametersJson = bashParameters,
             ),
         )
     }
