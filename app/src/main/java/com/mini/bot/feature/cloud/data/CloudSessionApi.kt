@@ -17,10 +17,13 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 
 @Serializable
 data class CloudContainer(
@@ -114,6 +117,8 @@ data class CloudEvent(
     val turnId: String? = null,
     val type: String = "",
     val payload: JsonObject? = null,
+    /** 服务端落库时间（ISO-8601）；界面用它还原每条消息的真实时刻与轮次耗时。 */
+    val createdAt: String? = null,
 )
 
 @Serializable
@@ -193,11 +198,42 @@ private data class CloudCopyEntryBody(
     val overwrite: Boolean = false,
 )
 
+/** 用户消息附件：`path` 是工作区内的相对路径，和会话工作区根拼成容器路径。 */
+@Serializable
+data class CloudMessageAttachment(
+    val name: String,
+    val path: String,
+    val mimeType: String = "",
+    val sizeBytes: Long = 0,
+    val isImage: Boolean = false,
+)
+
+@Serializable
+private data class CloudTurnAttachmentBody(
+    val name: String,
+    val path: String,
+    val mimeType: String = "",
+    val sizeBytes: Long = 0,
+    val isImage: Boolean = false,
+)
+
 @Serializable
 private data class CloudCreateTurnBody(
     val clientMessageId: String,
     val content: String,
-    val attachments: List<String> = emptyList(),
+    val attachments: List<CloudTurnAttachmentBody> = emptyList(),
+)
+
+@Serializable
+data class CloudUploadResult(
+    val path: String = "",
+    val sizeBytes: Long = 0,
+)
+
+@Serializable
+data class CloudShareLink(
+    val url: String = "",
+    val expiresAt: String = "",
 )
 
 @Serializable
@@ -225,6 +261,11 @@ private data class CloudCreateDefinitionBody(
 @Serializable
 private data class CloudSetModelBindingBody(
     val modelBindingId: String,
+)
+
+@Serializable
+private data class ShareFileBody(
+    val path: String,
 )
 
 @Serializable
@@ -491,14 +532,92 @@ class CloudSessionApi(context: Context) {
         getJson("/api/v1/sessions/$sessionId/snapshot"),
     )
 
-    suspend fun createTurn(sessionId: String, text: String): CloudTurnCreated {
+    suspend fun createTurn(
+        sessionId: String,
+        text: String,
+        attachments: List<CloudMessageAttachment> = emptyList(),
+    ): CloudTurnCreated {
         val body = json.encodeToString(
             CloudCreateTurnBody.serializer(),
-            CloudCreateTurnBody(clientMessageId = "app-${System.currentTimeMillis()}", content = text),
+            CloudCreateTurnBody(
+                clientMessageId = "app-${System.currentTimeMillis()}",
+                content = text,
+                attachments = attachments.map {
+                    CloudTurnAttachmentBody(
+                        name = it.name,
+                        path = it.path,
+                        mimeType = it.mimeType,
+                        sizeBytes = it.sizeBytes,
+                        isImage = it.isImage,
+                    )
+                },
+            ),
         )
         return json.decodeFromString(
             CloudTurnCreated.serializer(),
             postJson("/api/v1/sessions/$sessionId/turns", body),
+        )
+    }
+
+    /** 二进制上传：请求体边读边发，避免整份附件先读进内存再编码 JSON。 */
+    suspend fun uploadWorkspaceFile(
+        profileId: String,
+        workspaceId: String,
+        path: String,
+        input: java.io.InputStream,
+        overwrite: Boolean,
+    ): CloudUploadResult = withContext(Dispatchers.IO) {
+        val request = authorizedBinaryRequest(
+            path = "/api/v1/containers/$profileId/workspaces/$workspaceId/files/upload",
+            query = mapOf("path" to path, "overwrite" to overwrite.toString()),
+        ).post(
+            object : RequestBody() {
+                override fun contentType() = "application/octet-stream".toMediaType()
+                override fun contentLength() = -1L
+                override fun writeTo(sink: BufferedSink) {
+                    input.use { stream ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            sink.write(buffer, 0, read)
+                        }
+                    }
+                }
+            },
+        ).build()
+        val body = execute(request)
+        json.decodeFromString(CloudUploadResult.serializer(), body)
+    }
+
+    /** 二进制下载：给缩略图、云文件复制到本机临时目录使用。 */
+    suspend fun downloadWorkspaceFile(profileId: String, workspaceId: String, path: String): ByteArray =
+        withContext(Dispatchers.IO) {
+            val request = authorizedBinaryRequest(
+                path = "/api/v1/containers/$profileId/workspaces/$workspaceId/files/download",
+                query = mapOf("path" to path),
+            ).get().build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    val body = response.body?.string().orEmpty()
+                    throw CloudSessionException(
+                        code = "http_${response.code}",
+                        message = body.ifBlank { "HTTP ${response.code}" },
+                    )
+                }
+                response.body?.bytes() ?: ByteArray(0)
+            }
+        }
+
+    /** 向控制面申请一个免设备令牌的临时下载链接，用户可在浏览器或其他设备打开。 */
+    suspend fun shareWorkspaceFile(profileId: String, workspaceId: String, path: String): CloudShareLink {
+        val body = json.encodeToString(
+            ShareFileBody.serializer(),
+            ShareFileBody(path),
+        )
+        return json.decodeFromString(
+            CloudShareLink.serializer(),
+            postJson("/api/v1/containers/$profileId/workspaces/$workspaceId/files/share", body),
         )
     }
 
@@ -676,6 +795,21 @@ class CloudSessionApi(context: Context) {
         }
     }
 
+    private fun authorizedBinaryRequest(path: String, query: Map<String, String>): Request.Builder {
+        val token = store.loadDeviceToken()
+        if (token.isNullOrBlank()) throw CloudSessionException("not_paired", "请先在部署向导完成配对")
+        val baseUrl = store.loadEndpoint().trimEnd('/')
+        if (baseUrl.isBlank()) throw CloudSessionException("not_paired", "请先在部署向导填写控制面地址")
+        val url = (baseUrl + path).toHttpUrl().newBuilder().apply {
+            query.forEach { (key, value) -> addQueryParameter(key, value) }
+        }.build()
+        return Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/octet-stream")
+            .header("User-Agent", "Mini-AIBOT-Android")
+    }
+
     private fun authorizedRequest(path: String, accept: String): Request.Builder {
         val token = store.loadDeviceToken()
         if (token.isNullOrBlank()) throw CloudSessionException("not_paired", "请先在部署向导完成配对")
@@ -722,4 +856,14 @@ class CloudSessionApi(context: Context) {
 
 fun JsonObject.string(key: String): String? = this[key]?.let { element ->
     runCatching { element.jsonPrimitive.content }.getOrNull()
+}
+
+fun JsonObject.int(key: String): Int? = this[key]?.let { element ->
+    runCatching { element.jsonPrimitive.content.toInt() }.getOrNull()
+}
+
+/** 事件时间转毫秒；老数据没有 createdAt 或格式异常时返回 null，由调用方兜底成当前时间。 */
+fun CloudEvent.createdAtMillis(): Long? {
+    val raw = createdAt?.takeIf { it.isNotBlank() } ?: return null
+    return runCatching { java.time.Instant.parse(raw).toEpochMilli() }.getOrNull()
 }

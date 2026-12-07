@@ -16,7 +16,10 @@ import kotlinx.coroutines.withContext
 
 internal data class UploadedWorkspaceFile(
     val fileName: String,
+    /** FileAccess 能直接打开的真实路径：本地容器是宿主路径，云端是 `cloud://`。 */
     val containerPath: String,
+    /** 模型和工具看到的容器路径；云端会把工作区根拼进去。 */
+    val modelPath: String,
     val localPath: String,
     val mimeType: String,
     val sizeBytes: Long,
@@ -26,6 +29,7 @@ internal data class UploadedWorkspaceFile(
 internal data class PendingUploadAttachment(
     val fileName: String,
     val containerPath: String,
+    val modelPath: String,
     val localPath: String,
     val mimeType: String,
     val sizeBytes: Long,
@@ -44,7 +48,7 @@ private fun List<PendingUploadAttachment>.toAttachmentText(context: Context): St
             append("- ")
             append(attachment.fileName)
             append("：")
-            append(attachment.containerPath)
+            append(attachment.modelPath)
         }
     }
 }
@@ -64,6 +68,7 @@ internal fun UploadedWorkspaceFile.toPendingAttachment(): PendingUploadAttachmen
     PendingUploadAttachment(
         fileName = fileName,
         containerPath = containerPath,
+        modelPath = modelPath,
         localPath = localPath,
         mimeType = mimeType,
         sizeBytes = sizeBytes,
@@ -93,6 +98,7 @@ internal fun AgentAttachment.toPendingAttachment(): PendingUploadAttachment {
     return PendingUploadAttachment(
         fileName = fileName,
         containerPath = containerPath,
+        modelPath = containerPath,
         localPath = localPath,
         mimeType = mimeType,
         sizeBytes = sizeBytes,
@@ -103,7 +109,7 @@ internal fun AgentAttachment.toPendingAttachment(): PendingUploadAttachment {
 private fun PendingUploadAttachment.toAgentAttachment(): AgentAttachment =
     AgentAttachment(
         fileName = fileName,
-        containerPath = containerPath,
+        containerPath = modelPath,
         localPath = localPath,
         mimeType = mimeType,
         sizeBytes = sizeBytes,
@@ -174,11 +180,16 @@ internal suspend fun copyUriToWorkspace(
     context: Context,
     uri: Uri,
     fileAccess: FileAccessProvider,
-    includeImageData: Boolean = false
+    includeImageData: Boolean = false,
+    /** 附件放在这个根目录下；云端传 `cloud://<profile>/<workspace>`，本地用容器根。 */
+    workspaceRoot: String = WorkspacePathMapper.CONTAINER_ROOT,
+    /** 模型看到的根目录；云端是会话工作区路径，例如 `/workspace/cloud-file`。 */
+    modelRoot: String = WorkspacePathMapper.CONTAINER_ROOT,
 ): UploadedWorkspaceFile = withContext(Dispatchers.IO) {
-    val attachmentsDir = "${WorkspacePathMapper.CONTAINER_ROOT}/.minibot/attachments"
+    val attachmentsDir = "${workspaceRoot.trimEnd('/')}/.minibot/attachments"
     val fileName = uniqueUploadName(fileAccess, attachmentsDir, safeUploadFileName(context, uri))
     val containerPath = "$attachmentsDir/$fileName"
+    val modelPath = "${modelRoot.trimEnd('/')}/.minibot/attachments/$fileName"
 
     val mimeType = if (includeImageData) {
         imageMimeType(context, uri, fileName)
@@ -245,6 +256,7 @@ internal suspend fun copyUriToWorkspace(
     UploadedWorkspaceFile(
         fileName = fileName,
         containerPath = containerPath,
+        modelPath = modelPath,
         localPath = localFile.absolutePath,
         mimeType = mimeType,
         sizeBytes = sizeBytes,

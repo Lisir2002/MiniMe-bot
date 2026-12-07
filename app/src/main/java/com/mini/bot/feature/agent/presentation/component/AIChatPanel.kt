@@ -1040,9 +1040,15 @@ fun AIChatPanel(
     }
     val activeModel = activeProvider?.effectiveModel.orEmpty()
     val activeModelMetadata = activeProvider?.let { modelMetadata[modelMetadataKey(it.id, activeModel)] }
-    // 云端会话暂时只支持文本对话，附件上传先关掉，避免选了文件却没有接收方。
-    val canUploadFiles = activeCloudSession == null && projectRoot.isNotBlank() && activeModelMetadata?.supportsTools == true
-    val canUploadImages = activeCloudSession == null && projectRoot.isNotBlank()
+    // 本地和云端共用同一套附件上限与落盘位置；云端只要有绑定工作区就允许上传。
+    val attachmentWorkspaceRoot = activeCloudSession?.let {
+        if (it.workspaceId.isNullOrBlank()) "" else com.mini.bot.feature.workspace.domain.CloudFileAccess
+            .cloudRoot(it.profileId, it.workspaceId)
+    } ?: com.mini.bot.feature.workspace.domain.WorkspacePathMapper.CONTAINER_ROOT
+    val attachmentModelRoot = activeCloudSession?.workspacePath?.takeIf { it.isNotBlank() }
+        ?: com.mini.bot.feature.workspace.domain.WorkspacePathMapper.CONTAINER_ROOT
+    val canUploadFiles = attachmentWorkspaceRoot.isNotBlank() && activeModelMetadata?.supportsTools == true
+    val canUploadImages = attachmentWorkspaceRoot.isNotBlank()
     val reasoningEffort by viewModel.currentSessionReasoningEffort.collectAsStateWithLifecycle()
     val fastMode by viewModel.currentSessionFastMode.collectAsStateWithLifecycle()
 
@@ -1187,7 +1193,7 @@ fun AIChatPanel(
 
     fun handlePickedAttachments(uris: List<Uri>, images: Boolean) {
         if (uris.isEmpty()) return
-        if (projectRoot.isBlank()) {
+        if (attachmentWorkspaceRoot.isBlank()) {
             Toast.makeText(context, emptyWorkspaceMessage(context), Toast.LENGTH_SHORT).show()
             return
         }
@@ -1204,7 +1210,14 @@ fun AIChatPanel(
             try {
                 selected.forEach { uri ->
                     runCatching {
-                        copyUriToWorkspace(context, uri, viewModel.fileAccess, includeImageData = images)
+                        copyUriToWorkspace(
+                            context = context,
+                            uri = uri,
+                            fileAccess = viewModel.fileAccess,
+                            includeImageData = images,
+                            workspaceRoot = attachmentWorkspaceRoot,
+                            modelRoot = attachmentModelRoot,
+                        )
                     }.onSuccess { uploaded ->
                         viewModel.addAttachmentDraft(uploaded.toPendingAttachment(), targetSessionId)
                         successCount += 1
@@ -1998,15 +2011,11 @@ fun AIChatPanel(
                 cloudWorkspaces = cloudWorkspaces,
                 selectedCloudWorkspaceId = selectedCloudWorkspaceId,
                 onSelectCloudWorkspace = { viewModel.switchCloudWorkspace(it) },
-                onCreateCloudWorkspace = { name, done ->
-                    viewModel.createCloudWorkspace(name) { done(it != null) }
-                },
+                onCreateCloudWorkspace = { name -> viewModel.createCloudWorkspace(name) },
                 onRenameCloudWorkspace = { workspace, name ->
                     viewModel.renameCloudWorkspace(workspace, name)
                 },
-                onDeleteCloudWorkspace = { workspace, done ->
-                    viewModel.deleteCloudWorkspace(workspace) { done(it) }
-                },
+                onDeleteCloudWorkspace = { workspace -> viewModel.deleteCloudWorkspace(workspace) },
                 cloudWorkspaceEnabled = !cloudChatRunning,
                 activeProvider = activeProvider,
                 providers = providers,

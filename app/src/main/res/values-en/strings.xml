@@ -1952,6 +1952,8 @@
     <!-- Workspace Picker -->
     <string name="workspace_select">Select Workspace</string>
     <string name="workspace_switch">Switch Workspace</string>
+    <string name="workspace_rename_title">Rename Workspace</string>
+    <string name="workspace_default_badge">Default for new chats</string>
     <string name="workspace_switch_confirm">Switching workspace will stop all running AI sessions and close terminal tabs in the current workspace. Continue?</string>
     <string name="workspace_confirm">Confirm</string>
     <string name="workspace_open">Open Workspace</string>
@@ -2555,4 +2557,8 @@
     <string name="link_browser_open_external">Open in system browser</string>
     <string name="link_browser_back">Back</string>
     <string name="link_browser_failed">Page failed to load</string>
+
+    <string name="file_browser_copy_link">Copy download link</string>
+    <string name="file_browser_link_copied">Link copied. Open it in a browser to download.</string>
+    <string name="file_browser_link_failed">Could not create link: %1$s</string>
 </resources>

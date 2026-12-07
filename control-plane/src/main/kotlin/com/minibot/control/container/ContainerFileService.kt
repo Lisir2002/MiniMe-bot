@@ -1,6 +1,7 @@
 package com.minibot.control.container
 
 import kotlinx.serialization.Serializable
+import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -98,6 +99,56 @@ class ContainerFileService(
             content = String(bytes, StandardCharsets.UTF_8),
             truncated = size > bytes.size,
         )
+    }
+
+    /** 二进制读取：附件、图片预览和下载都走这里，按字节原样返回。 */
+    fun readBinary(profileId: String, workspaceId: String, path: String): ByteArray {
+        val root = workspaceRoot(profileId, workspaceId)
+        val target = resolve(root, path)
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("not_a_file", "Not a file: $path", 400)
+        }
+        return Files.readAllBytes(target)
+    }
+
+    /** 打开真实文件节点，供下载路由流式输出。 */
+    fun openFile(profileId: String, workspaceId: String, path: String): Path {
+        val root = workspaceRoot(profileId, workspaceId)
+        val target = resolve(root, path)
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("not_a_file", "Not a file: $path", 400)
+        }
+        return target
+    }
+
+    /** 流式写入：先落临时文件再原子替换，避免半截文件覆盖已有内容。 */
+    fun writeStream(profileId: String, workspaceId: String, path: String, input: InputStream, overwrite: Boolean): Long {
+        val root = workspaceRoot(profileId, workspaceId)
+        val target = resolve(root, path)
+        if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("is_a_directory", "Target is a directory: $path", 400)
+        }
+        if (!overwrite && Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("file_exists", "File already exists: $path", 409)
+        }
+        target.parent?.let { Files.createDirectories(it) }
+        val temp = Files.createTempFile(target.parent, ".upload-", ".tmp")
+        try {
+            var written = 0L
+            Files.newOutputStream(temp).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                    written += read
+                }
+            }
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            return written
+        } finally {
+            Files.deleteIfExists(temp)
+        }
     }
 
     fun write(profileId: String, workspaceId: String, request: WriteFileRequest) {

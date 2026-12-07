@@ -38,7 +38,7 @@ class CloudFileAccess @Inject constructor(
 
     override fun readLines(path: String): Sequence<String> = readFile(path).lineSequence()
 
-    override fun writeFile(path: String, content: String, overwrite: Boolean, encoding: Charset) = runBlocking {
+    override fun writeFile(path: String, content: String, overwrite: Boolean, encoding: Charset): Unit = runBlocking {
         val bytes = content.toByteArray(encoding)
         writeBytesInternal(path, bytes, overwrite)
     }
@@ -80,7 +80,12 @@ class CloudFileAccess @Inject constructor(
         return out
     }
 
-    override fun readBytes(path: String): ByteArray = readFile(path).toByteArray(Charsets.UTF_8)
+    override fun readBytes(path: String): ByteArray = runBlocking {
+        when (val target = requireTarget(path)) {
+            is Target.Workspace -> api.downloadWorkspaceFile(target.profileId, target.workspaceId, target.path)
+            is Target.Container -> api.readContainerFs(target.profileId, target.path).content.toByteArray(Charsets.UTF_8)
+        }
+    }
 
     override fun readBytes(path: String, maxBytes: Long): ByteArray {
         val bytes = readBytes(path)
@@ -90,13 +95,21 @@ class CloudFileAccess @Inject constructor(
 
     override fun resolvePath(path: String, followFinalLink: Boolean): String = normalize(path)
 
-    override fun writeBytes(path: String, bytes: ByteArray, overwrite: Boolean) =
+    override fun writeBytes(path: String, bytes: ByteArray, overwrite: Boolean): Unit =
         runBlocking { writeBytesInternal(path, bytes, overwrite) }
 
-    override fun writeStream(path: String, input: InputStream, overwrite: Boolean): Long {
-        val bytes = input.readBytes()
-        writeBytes(path, bytes, overwrite)
-        return bytes.size.toLong()
+    override fun writeStream(path: String, input: InputStream, overwrite: Boolean): Long = runBlocking<Long> {
+        when (val target = requireTarget(path)) {
+            // 工作区支持边读边传，附件不必先整份读进内存。
+            is Target.Workspace -> api.uploadWorkspaceFile(
+                target.profileId, target.workspaceId, target.path, input, overwrite,
+            ).sizeBytes
+            is Target.Container -> {
+                val bytes = input.readBytes()
+                api.writeContainerFs(target.profileId, target.path, String(bytes, Charsets.UTF_8), overwrite)
+                bytes.size.toLong()
+            }
+        }
     }
 
     override fun copyToLocal(path: String): File {
@@ -188,9 +201,9 @@ class CloudFileAccess @Inject constructor(
 
     private fun writeBytesInternal(path: String, bytes: ByteArray, overwrite: Boolean) = runBlocking {
         when (val target = requireTarget(path)) {
-            is Target.Workspace -> api.writeWorkspaceFile(
+            is Target.Workspace -> api.uploadWorkspaceFile(
                 target.profileId, target.workspaceId, target.path,
-                String(bytes, Charsets.UTF_8), overwrite,
+                bytes.inputStream(), overwrite,
             )
             is Target.Container -> api.writeContainerFs(
                 target.profileId, target.path, String(bytes, Charsets.UTF_8), overwrite,

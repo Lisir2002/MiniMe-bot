@@ -2,6 +2,7 @@ package com.mini.bot.feature.cloud.data
 
 import android.content.Context
 import com.mini.bot.feature.agent.presentation.MessageRole
+import com.mini.bot.feature.agent.presentation.AgentAttachment
 import com.mini.bot.feature.agent.presentation.AgentUIMessage
 import com.mini.bot.feature.agent.presentation.MessageOrigin
 import com.minibot.kernel.TurnEventTypes
@@ -169,18 +170,39 @@ class CloudChatController(
         open(session)
     }
 
-    fun send(text: String) {
+    fun send(text: String, attachments: List<AgentAttachment> = emptyList()) {
         val session = _state.value.session ?: return
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || _state.value.running) return
+        if (trimmed.isEmpty() && attachments.isEmpty()) return
+        if (_state.value.running) return
         _state.value = _state.value.copy(error = null)
+        val workspaceRoot = session.workspacePath?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: "/workspace"
+        val payload = attachments.map { attachment -> attachment.toCloudAttachment(workspaceRoot) }
         scope.launch {
-            runCatching { api.createTurn(session.id, trimmed) }
+            runCatching { api.createTurn(session.id, trimmed, payload) }
                 .onSuccess { created ->
                     runningTurnId = created.turnId
                     _state.value = _state.value.copy(running = true)
                 }
                 .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+        }
+    }
+
+    /** 给云端文件生成一个控制面托管的临时下载链接，供复制或到浏览器打开。 */
+    fun shareFileLink(path: String, onResult: (String?, String?) -> Unit) {
+        val target = com.mini.bot.feature.workspace.domain.CloudFileAccess.workspaceTarget(path)
+        if (target == null) {
+            onResult(null, "不是云端工作区文件")
+            return
+        }
+        val (profileId, workspaceId) = target
+        val relative = path.removePrefix(
+            com.mini.bot.feature.workspace.domain.CloudFileAccess.cloudRoot(profileId, workspaceId),
+        )
+        scope.launch {
+            runCatching { api.shareWorkspaceFile(profileId, workspaceId, relative.ifBlank { "/" }) }
+                .onSuccess { onResult(it.url, null) }
+                .onFailure { onResult(null, it.describe()) }
         }
     }
 
@@ -297,24 +319,55 @@ class CloudChatController(
         )
     }
 
+    /**
+     * 附件在界面上记的是模型可见的容器路径；发给控制面时去掉会话工作区前缀，
+     * 由服务端在拼提示词时再拼回去，这样换工作区也不会带错根目录。
+     */
+    private fun AgentAttachment.toCloudAttachment(workspaceRoot: String): CloudMessageAttachment {
+        val prefix = "$workspaceRoot/"
+        val relative = when {
+            containerPath.startsWith(prefix) -> containerPath.removePrefix(prefix)
+            else -> containerPath.trimStart('/')
+        }
+        return CloudMessageAttachment(
+            name = fileName,
+            path = relative,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            isImage = isImage,
+        )
+    }
+
     private fun List<CloudChatItem>.toUiMessages(): List<AgentUIMessage> = mapNotNull { item ->
+        val timestamp = item.createdAtMillis.takeIf { it > 0 } ?: System.currentTimeMillis()
         when (item.kind) {
             CloudChatItem.Kind.User -> AgentUIMessage(
                 id = item.id,
                 role = MessageRole.USER,
                 content = item.text,
+                timestamp = timestamp,
+                attachments = item.attachments.map { attachment -> attachment.toAgentAttachment() },
                 origin = MessageOrigin.CLOUD,
             )
             CloudChatItem.Kind.Assistant -> AgentUIMessage(
                 id = item.id,
                 role = MessageRole.ASSISTANT,
                 content = item.text,
+                timestamp = timestamp,
+                inputTokens = item.inputTokens,
+                outputTokens = item.outputTokens,
+                cachedInputTokens = item.cachedInputTokens,
+                // 生成速度的分母是「总耗时 - 首字延迟」，和本地会话的口径保持一致；
+                // 缺首字时间就算不出真实速度，宁可留空也不拿总耗时凑一个偏低的值。
+                generationWindowMillis = item.durationMillis
+                    ?.let { duration -> item.ttfbMillis?.let { ttfb -> (duration - ttfb).takeIf { it > 0 } } },
                 origin = MessageOrigin.CLOUD,
             )
             CloudChatItem.Kind.Tool -> AgentUIMessage(
                 id = item.id,
                 role = MessageRole.TOOL,
                 content = item.output,
+                timestamp = timestamp,
                 toolName = item.toolName.ifBlank { SHELL_TOOL_NAME },
                 toolArgs = buildJsonObject { put("command", item.command) }.toString(),
                 isError = item.status == "FAILED",
@@ -324,11 +377,24 @@ class CloudChatController(
                 id = item.id,
                 role = MessageRole.ASSISTANT,
                 content = item.text,
+                timestamp = timestamp,
                 origin = MessageOrigin.CLOUD,
             )
             // 审批不走消息流：由聊天页在输入框上方单独渲染决策条。
             CloudChatItem.Kind.Approval -> null
         }
+    }
+
+    private fun CloudMessageAttachment.toAgentAttachment(): AgentAttachment {
+        val root = _state.value.session?.workspacePath?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: "/workspace"
+        return AgentAttachment(
+            fileName = name.ifBlank { path.substringAfterLast('/') },
+            containerPath = "$root/${path.trimStart('/')}",
+            localPath = "",
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            isImage = isImage,
+        )
     }
 
     private fun Throwable.describe(): String = message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName

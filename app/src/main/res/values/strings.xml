@@ -1964,6 +1964,8 @@
     <!-- Workspace Picker -->
     <string name="workspace_select">选择工作区</string>
     <string name="workspace_switch">切换工作区</string>
+    <string name="workspace_rename_title">重命名工作区</string>
+    <string name="workspace_default_badge">新会话默认</string>
     <string name="workspace_switch_confirm">切换工作区会停止当前工作区所有正在运行的 AI 会话并关闭终端标签。确定要切换吗？</string>
     <string name="workspace_confirm">确定</string>
     <string name="workspace_open">打开工作区</string>
@@ -2555,4 +2557,8 @@
     <string name="cloud_deploy_reinstall">重新部署一个</string>
     <string name="plugin_text_action_desc">插件动作</string>
     <string name="project_tools_all_settings">全部配置</string>
+
+    <string name="file_browser_copy_link">复制下载链接</string>
+    <string name="file_browser_link_copied">链接已复制，可在浏览器打开下载</string>
+    <string name="file_browser_link_failed">生成链接失败：%1$s</string>
 </resources>

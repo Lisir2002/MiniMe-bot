@@ -175,20 +175,38 @@ class SessionService(
             throw badRequest("empty_message", "Message content or an attachment is required")
         }
         if (content.length > 100_000) throw badRequest("message_too_long", "Message content is too long")
+        if (request.attachments.size > MAX_TURN_ATTACHMENTS) {
+            throw badRequest("too_many_attachments", "At most $MAX_TURN_ATTACHMENTS attachments are allowed")
+        }
+        request.attachments.forEach { attachment ->
+            if (attachment.path.isBlank() || attachment.path.startsWith("/") ||
+                attachment.path.split('/').any { it == ".." }
+            ) {
+                throw badRequest("invalid_attachment_path", "Attachment path must stay inside the workspace")
+            }
+        }
 
         val existing = store.findTurnByClientMessageId(sessionId, clientMessageId)
         if (existing != null) {
             return TurnCreation(existing, null, emptyList())
         }
 
+        val attachmentsJson = buildJsonArray {
+            request.attachments.forEach { attachment ->
+                add(
+                    buildJsonObject {
+                        put("name", attachment.name)
+                        put("path", attachment.path)
+                        put("mimeType", attachment.mimeType)
+                        put("sizeBytes", attachment.sizeBytes)
+                        put("isImage", attachment.isImage)
+                    },
+                )
+            }
+        }
         val contentJson = buildJsonObject {
             put("content", content)
-            put(
-                "attachments",
-                buildJsonArray {
-                    request.attachments.forEach { add(it) }
-                },
-            )
+            put("attachments", attachmentsJson)
         }.toString()
         // 首条消息直接当标题，和本地列表一致：创建会话时先看到一句能检索的话，
         // 之后由执行器在轮次结束时调用模型精修。
@@ -205,7 +223,7 @@ class SessionService(
                 )
             }
         }
-        val creation = store.createTurn(sessionId, clientMessageId, content, contentJson)
+        val creation = store.createTurn(sessionId, clientMessageId, content, contentJson, attachmentsJson.toString())
         if (creation.events.isNotEmpty()) events.publish(creation.events)
         scheduler.enqueue(creation.turn)
         return creation
@@ -296,6 +314,9 @@ class SessionService(
     private fun isUuid(value: String): Boolean = runCatching { UUID.fromString(value) }.isSuccess
 
     private companion object {
+        /** 和 App 本地附件上限保持一致，避免两端能选的数量不同。 */
+        const val MAX_TURN_ATTACHMENTS = 8
+
         val TERMINAL_STATUSES = setOf(
             TurnStatus.COMPLETED,
             TurnStatus.FAILED,

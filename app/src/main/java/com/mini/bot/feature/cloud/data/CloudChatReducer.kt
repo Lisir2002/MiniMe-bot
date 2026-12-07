@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** 会话里的一屏内容：用户消息、助手消息、工具调用、审批请求和系统提示。 */
 data class CloudChatItem(
@@ -20,6 +21,17 @@ data class CloudChatItem(
     val toolName: String = "",
     val approvalId: String = "",
     val turnId: String = "",
+    /** 事件落库时刻；缺省 0 表示还不知道，展示时再兜底成当前时间。 */
+    val createdAtMillis: Long = 0,
+    /** 本轮这次模型调用的用量，只有助手消息有值；用于气泡下方统计。 */
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val cachedInputTokens: Int = 0,
+    /** 生成耗时与首字延迟，算「t/s」时用「耗时 - 首字延迟」做分母。 */
+    val durationMillis: Int? = null,
+    val ttfbMillis: Int? = null,
+    /** 用户消息带的附件；助手和工具消息为空。 */
+    val attachments: List<CloudMessageAttachment> = emptyList(),
 ) {
     enum class Kind { User, Assistant, Tool, Approval, Notice }
 }
@@ -47,12 +59,38 @@ class CloudChatReducer {
                 kind = CloudChatItem.Kind.Notice,
                 text = cloudModelFailureText(payload.string("message").orEmpty()),
             )
-            TurnEventTypes.TURN_COMPLETED -> items.map {
-                if (it.streaming) it.copy(streaming = false) else it
+            // 轮次收尾时把末条助手消息的时间推到 turn 结束：任务耗时按「用户发消息 → 轮次收工」算，
+            // 只用 message.completed 的时刻会漏掉收尾动作占用的那一小段。
+            TurnEventTypes.TURN_COMPLETED -> {
+                val finishedAt = event.createdAtMillis() ?: 0
+                val tail = items.lastOrNull { it.kind == CloudChatItem.Kind.Assistant || it.kind == CloudChatItem.Kind.Tool }
+                items.map {
+                    if (it.id == tail?.id && finishedAt > 0 && it.createdAtMillis < finishedAt) {
+                        it.copy(streaming = false, createdAtMillis = finishedAt)
+                    } else if (it.streaming) {
+                        it.copy(streaming = false)
+                    } else {
+                        it
+                    }
+                }
             }
             else -> items
         }
     }
+
+    private fun JsonObject.parseAttachments(): List<CloudMessageAttachment> =
+        runCatching {
+            (this["attachments"] as? JsonArray)?.jsonArray?.mapNotNull { raw ->
+                val item = runCatching { raw.jsonObject }.getOrNull() ?: return@mapNotNull null
+                CloudMessageAttachment(
+                    name = item.string("name").orEmpty(),
+                    path = item.string("path").orEmpty(),
+                    mimeType = item.string("mimeType").orEmpty(),
+                    sizeBytes = item["sizeBytes"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
+                    isImage = item["isImage"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true,
+                )
+            }.orEmpty()
+        }.getOrDefault(emptyList())
 
     private fun onMessageCompleted(
         items: List<CloudChatItem>,
@@ -66,13 +104,23 @@ class CloudChatReducer {
                 id = messageId,
                 kind = CloudChatItem.Kind.User,
                 text = payload.string("content").orEmpty(),
+                createdAtMillis = event.createdAtMillis() ?: 0,
+                attachments = payload.parseAttachments(),
             )
             "assistant" -> {
                 val content = payload.string("content").orEmpty()
                 val calls = (payload["toolCalls"] as? JsonArray)?.jsonArray?.map { it.jsonObject } ?: emptyList()
+                val usage = payload["usage"] as? JsonObject
                 var next = items.filterNot { it.kind == CloudChatItem.Kind.Assistant && it.streaming }
                 if (content.isNotBlank()) {
-                    next = upsertAssistant(next, messageId, content, streaming = false)
+                    next = upsertAssistant(
+                        items = next,
+                        id = messageId,
+                        text = content,
+                        streaming = false,
+                        createdAtMillis = event.createdAtMillis() ?: 0,
+                        usage = usage,
+                    )
                 }
                 val existingCalls = next.mapNotNull { it.toolCallId.takeIf(String::isNotBlank) }.toSet()
                 calls.forEach { call ->
@@ -80,7 +128,7 @@ class CloudChatReducer {
                     if (callId.isNotBlank() && callId in existingCalls) return@forEach
                     val tool = call.string("name").orEmpty()
                     val command = toolCommand(call.string("arguments").orEmpty())
-                    next = next + toolItem(callId, command, tool)
+                    next = next + toolItem(callId, command, tool, event.createdAtMillis() ?: 0)
                 }
                 next
             }
@@ -110,6 +158,7 @@ class CloudChatReducer {
                 text = delta,
                 streaming = true,
                 turnId = event.turnId.orEmpty(),
+                createdAtMillis = event.createdAtMillis() ?: 0,
             )
         } else {
             items.map {
@@ -125,7 +174,7 @@ class CloudChatReducer {
         val tool = payload.string("tool").orEmpty()
         val existing = items.firstOrNull { it.toolCallId == callId }
         return if (existing == null) {
-            items + toolItem(callId, command, tool).copy(risk = risk)
+            items + toolItem(callId, command, tool, event.createdAtMillis() ?: 0).copy(risk = risk)
         } else {
             items.map {
                 if (it.toolCallId == callId) it.copy(risk = risk.ifBlank { it.risk }, command = it.command.ifBlank { command }) else it
@@ -181,6 +230,7 @@ class CloudChatReducer {
             approvalId = approvalId,
             turnId = event.turnId.orEmpty(),
             status = "PENDING",
+            createdAtMillis = event.createdAtMillis() ?: 0,
         )
     }
 
@@ -201,16 +251,48 @@ class CloudChatReducer {
         id: String,
         text: String,
         streaming: Boolean,
+        createdAtMillis: Long = 0,
+        usage: JsonObject? = null,
     ): List<CloudChatItem> {
         val existing = items.firstOrNull { it.id == id }
+        val usageCopy: CloudChatItem.() -> CloudChatItem = {
+            copy(
+                inputTokens = usage?.int("inputTokens") ?: inputTokens,
+                outputTokens = usage?.int("outputTokens") ?: outputTokens,
+                cachedInputTokens = usage?.int("cachedInputTokens") ?: cachedInputTokens,
+                durationMillis = usage?.int("durationMs") ?: durationMillis,
+                ttfbMillis = usage?.int("ttfbMs") ?: ttfbMillis,
+            )
+        }
         return if (existing == null) {
-            items + CloudChatItem(id = id, kind = CloudChatItem.Kind.Assistant, text = text, streaming = streaming)
+            items + CloudChatItem(
+                id = id,
+                kind = CloudChatItem.Kind.Assistant,
+                text = text,
+                streaming = streaming,
+                createdAtMillis = createdAtMillis,
+            ).usageCopy()
         } else {
-            items.map { if (it.id == id) it.copy(text = text, streaming = streaming) else it }
+            items.map {
+                if (it.id == id) {
+                    it.copy(
+                        text = text,
+                        streaming = streaming,
+                        createdAtMillis = createdAtMillis.takeIf { ts -> ts > 0 } ?: it.createdAtMillis,
+                    ).usageCopy()
+                } else {
+                    it
+                }
+            }
         }
     }
 
-    private fun toolItem(callId: String, command: String, tool: String): CloudChatItem =
+    private fun toolItem(
+        callId: String,
+        command: String,
+        tool: String,
+        createdAtMillis: Long = 0,
+    ): CloudChatItem =
         CloudChatItem(
             id = "tool-${callId.ifBlank { command.hashCode().toString() }}",
             kind = CloudChatItem.Kind.Tool,
@@ -219,6 +301,7 @@ class CloudChatReducer {
             toolCallId = callId,
             command = command,
             status = "RUNNING",
+            createdAtMillis = createdAtMillis,
         )
 
     private fun toolCommand(arguments: String): String {

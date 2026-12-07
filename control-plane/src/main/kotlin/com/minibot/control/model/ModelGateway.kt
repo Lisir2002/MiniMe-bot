@@ -184,6 +184,8 @@ class ModelGateway(
         val toolBuffers = mutableListOf<ToolCallBuilder>()
         var inputTokens: Int? = null
         var outputTokens: Int? = null
+        var cachedInputTokens: Int? = null
+        var firstOutputAt: Long? = null
         var finishReason: String? = null
         response.body().bufferedReader(Charsets.UTF_8).use { reader ->
             while (true) {
@@ -198,10 +200,12 @@ class ModelGateway(
                 val delta = choice?.get("delta") as? JsonObject
                 val content = delta?.get("content")?.jsonPrimitive?.contentOrNull
                 if (!content.isNullOrEmpty()) {
+                    if (firstOutputAt == null) firstOutputAt = System.currentTimeMillis()
                     text.append(content)
                     onDelta(content)
                 }
                 (delta?.get("tool_calls") as? JsonArray)?.forEach { raw ->
+                    if (firstOutputAt == null) firstOutputAt = System.currentTimeMillis()
                     val item = raw.jsonObject
                     val index = item["index"]?.jsonPrimitive?.intOrNull ?: 0
                     while (toolBuffers.size <= index) toolBuffers += ToolCallBuilder()
@@ -216,6 +220,11 @@ class ModelGateway(
                 (chunk["usage"] as? JsonObject)?.let { usage ->
                     inputTokens = usage["prompt_tokens"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
                     outputTokens = usage["completion_tokens"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                    // 各家缓存字段名不同：OpenAI 嵌套 details、Anthropic cache_read、DeepSeek prompt_cache_hit。
+                    cachedInputTokens = (usage["prompt_tokens_details"] as? JsonObject)
+                        ?.get("cached_tokens")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: usage["cache_read_input_tokens"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                        ?: usage["prompt_cache_hit_tokens"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
                 }
             }
         }
@@ -231,12 +240,15 @@ class ModelGateway(
         if (text.isEmpty() && toolCalls.isEmpty()) {
             throw ModelException("provider_error", "Model returned an empty response", 502)
         }
+        val finishedAt = System.currentTimeMillis()
         ModelCallResult(
             text = text.toString(),
             usage = ModelCallUsage(
                 inputTokens = inputTokens,
                 outputTokens = outputTokens,
-                latencyMs = System.currentTimeMillis() - startedAt,
+                latencyMs = finishedAt - startedAt,
+                ttfbMs = firstOutputAt?.let { it - startedAt },
+                cachedInputTokens = cachedInputTokens,
             ),
             finishReason = finishReason,
             toolCalls = toolCalls,
@@ -246,7 +258,35 @@ class ModelGateway(
     private fun messageJson(message: ModelGatewayMessage): JsonObject {
         return buildJsonObject {
             put("role", message.role)
-            put("content", message.content)
+            if (message.images.isEmpty()) {
+                put("content", message.content)
+            } else {
+                // OpenAI 兼容接口的多模态格式：文本块在前，图片块随后。
+                put(
+                    "content",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("type", "text")
+                                put("text", message.content)
+                            },
+                        )
+                        message.images.forEach { image ->
+                            add(
+                                buildJsonObject {
+                                    put("type", "image_url")
+                                    put(
+                                        "image_url",
+                                        buildJsonObject {
+                                            put("url", "data:${image.mimeType};base64,${image.base64Data}")
+                                        },
+                                    )
+                                },
+                            )
+                        }
+                    },
+                )
+            }
             message.toolCallId?.let { put("tool_call_id", it) }
             message.name?.let { put("name", it) }
             if (message.toolCalls.isNotEmpty()) {

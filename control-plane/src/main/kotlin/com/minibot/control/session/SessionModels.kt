@@ -119,11 +119,25 @@ data class CreateSessionRequest(
     val modelBindingId: String? = null,
 )
 
+/**
+ * 用户消息附件，和 App 本地的附件结构一一对应。
+ * [path] 是工作区内的相对路径（例如 `.minibot/attachments/a.png`），
+ * 模型与工具看到的是会话工作区根拼接后的容器路径。
+ */
+@Serializable
+data class TurnAttachment(
+    val name: String = "",
+    val path: String = "",
+    val mimeType: String = "",
+    val sizeBytes: Long = 0,
+    val isImage: Boolean = false,
+)
+
 @Serializable
 data class CreateTurnRequest(
     val clientMessageId: String,
     val content: String,
-    val attachments: List<String> = emptyList(),
+    val attachments: List<TurnAttachment> = emptyList(),
 )
 
 /** 会话局部更新：字段为 null 表示不改。 */

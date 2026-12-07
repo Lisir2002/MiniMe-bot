@@ -664,12 +664,17 @@ fun AppNavigation(
     val cloudWorkspaces by agentViewModel.cloudWorkspaces.collectAsStateWithLifecycle()
     val selectedCloudWorkspaceId by agentViewModel.selectedCloudWorkspaceId.collectAsStateWithLifecycle()
     val selectedCloudProfileId = containerTarget?.profileId
-    // 会话列表跟随所选容器：本地看本地会话，某个云端容器就只看它的会话
+    // 会话列表跟随所选容器与工作区：本地容器按工作区路径隔离，云端容器按工作区 id 隔离，
+    // 都不再混排同容器其他工作区的会话。
     val scopedSessions = if (selectedCloudProfileId == null) sessions else emptyList()
     val scopedCloudSessions = if (selectedCloudProfileId == null) {
         emptyList()
     } else {
-        cloudSessions.filter { it.profileId == selectedCloudProfileId }
+        val workspaceId = selectedCloudWorkspaceId
+        cloudSessions.filter {
+            it.profileId == selectedCloudProfileId &&
+                (workspaceId.isNullOrBlank() || it.workspaceId == workspaceId)
+        }
     }
     LaunchedEffect(Unit) {
         agentViewModel.refreshExternalSessions()
@@ -765,9 +770,6 @@ fun AppNavigation(
         paneKind = WorkbenchPaneKind.NONE
     }
 
-    // 云端工作区文件先只读预览：树里的 cloud:// 路径不在本机，直接进编辑器会读不到。
-    var cloudFilePreview by remember { mutableStateOf<Pair<String, String>?>(null) }
-
     // 打开文件：大屏进右栏，窄窗跳全屏编辑器页。
     val openFile: (String, Int, Boolean) -> Unit = { filePath, line, fromDrawer ->
         if (expanded) {
@@ -803,19 +805,11 @@ fun AppNavigation(
     val openTreeEntry: (String) -> Unit = openTreeEntry@ { path ->
         val name = path.trimEnd('/').substringAfterLast('/')
         val ext = name.substringAfterLast('.', "").lowercase()
-        if (path.startsWith("cloud://") || path.startsWith("cloud-config://")) {
-            if (ext in PREVIEWABLE_IMAGE_EXTS || ext in INSTALLABLE_APK_EXTS) {
-                Toast.makeText(context, "云端文件暂支持文本预览", Toast.LENGTH_SHORT).show()
-                return@openTreeEntry
-            }
-            scope.launch {
-                val text = agentViewModel.readCloudFile(path)
-                if (text == null) {
-                    Toast.makeText(context, "读取云端文件失败", Toast.LENGTH_SHORT).show()
-                } else {
-                    cloudFilePreview = name to text
-                }
-            }
+        // 云端文件与本机文件走同一个阅读器：编辑器按 fileAccess 取内容，cloud:// 会由云端实现接管。
+        if ((path.startsWith("cloud://") || path.startsWith("cloud-config://")) &&
+            (ext in PREVIEWABLE_IMAGE_EXTS || ext in INSTALLABLE_APK_EXTS)
+        ) {
+            Toast.makeText(context, "云端暂不支持图片与安装包预览", Toast.LENGTH_SHORT).show()
             return@openTreeEntry
         }
         when {
@@ -974,15 +968,11 @@ fun AppNavigation(
             cloudWorkspaces = cloudWorkspaces,
             selectedCloudWorkspaceId = selectedCloudWorkspaceId,
             onSelectCloudWorkspace = { agentViewModel.selectCloudWorkspace(it) },
-            onCreateCloudWorkspace = { name, done ->
-                agentViewModel.createCloudWorkspace(name) { done(it != null) }
-            },
+            onCreateCloudWorkspace = { name -> agentViewModel.createCloudWorkspace(name) },
             onRenameCloudWorkspace = { workspace, name ->
                 agentViewModel.renameCloudWorkspace(workspace, name)
             },
-            onDeleteCloudWorkspace = { workspace, done ->
-                agentViewModel.deleteCloudWorkspace(workspace) { done(it) }
-            },
+            onDeleteCloudWorkspace = { workspace -> agentViewModel.deleteCloudWorkspace(workspace) },
             onToggleExpand = { agentViewModel.toggleExpand(it) },
             onOpenFile = openTreeEntry,
             onRefreshBrowse = { agentViewModel.refreshBrowse() },
@@ -1072,6 +1062,7 @@ fun AppNavigation(
                     )
                 )
             },
+            onShareCloudFile = { path, callback -> agentViewModel.shareCloudFileLink(path, callback) },
             searchQuery = chatSearchQuery,
             searchState = chatSearchState,
             onSearchQueryChange = { agentViewModel.updateChatSearchQuery(it) },
@@ -1537,30 +1528,6 @@ fun AppNavigation(
             dismissButton = {
                 TextButton(onClick = { pendingPluginAction = null }) {
                     Text(stringResource(R.string.common_cancel))
-                }
-            }
-        )
-    }
-
-    cloudFilePreview?.let { (name, text) ->
-        AlertDialog(
-            onDismissRequest = { cloudFilePreview = null },
-            title = { Text(name, style = MaterialTheme.typography.titleSmall) },
-            text = {
-                SelectionContainer {
-                    Text(
-                        text = text,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 480.dp)
-                            .verticalScroll(rememberScrollState()),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { cloudFilePreview = null }) {
-                    Text(stringResource(R.string.common_confirm))
                 }
             }
         )

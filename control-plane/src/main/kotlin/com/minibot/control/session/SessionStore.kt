@@ -41,6 +41,7 @@ interface SessionStore {
         clientMessageId: String,
         content: String,
         contentJson: String,
+        attachmentsJson: String = "[]",
     ): TurnCreation
 
     fun listQueuedTurns(): List<TurnRecord>

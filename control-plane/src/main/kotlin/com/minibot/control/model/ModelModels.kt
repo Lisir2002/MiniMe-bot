@@ -101,12 +101,19 @@ data class CreateModelBindingRequest(
     val credentialId: String,
 )
 
+data class ModelImage(
+    val mimeType: String,
+    val base64Data: String,
+)
+
 data class ModelGatewayMessage(
     val role: String,
     val content: String,
     val toolCallId: String? = null,
     val name: String? = null,
     val toolCalls: List<ModelToolCall> = emptyList(),
+    /** 用户消息里的图片，按 OpenAI 兼容格式内联为 data URL。 */
+    val images: List<ModelImage> = emptyList(),
 )
 
 data class ModelToolDefinition(
@@ -132,6 +139,10 @@ data class ModelCallUsage(
     val inputTokens: Int?,
     val outputTokens: Int?,
     val latencyMs: Long,
+    /** 首个输出片段到达的耗时；模型没有输出内容时为 null，此时算不出生成速度。 */
+    val ttfbMs: Long? = null,
+    /** 输入中命中服务端缓存的部分，渠道不报则为 null。 */
+    val cachedInputTokens: Int? = null,
 )
 
 data class ModelCallResult(

@@ -2,6 +2,7 @@ package com.minibot.control
 
 import com.minibot.control.api.apiModule
 import com.minibot.control.config.AppConfig
+import com.minibot.control.container.ContainerFileService
 import com.minibot.control.container.ContainerManager
 import com.minibot.control.container.ContainerRootFileService
 import com.minibot.control.container.DeploymentCatalog
@@ -80,6 +81,7 @@ fun main(args: Array<String>) {
     val containerStore = JdbcContainerStore(database.dataSource)
     val volumeManager = VolumeManager(config.dataDir)
     val workspaceService = WorkspaceService(database.dataSource, volumeManager)
+    val containerFileService = ContainerFileService(workspaceService)
     val containerManager = ContainerManager(
         engine = dockerEngine,
         store = containerStore,
@@ -121,6 +123,7 @@ fun main(args: Array<String>) {
             models = modelService,
             gateway = modelGateway,
             tools = toolExecutor,
+            containerFiles = containerFileService,
             maxModelSteps = config.maxModelSteps,
         ),
     )
@@ -187,7 +190,7 @@ fun main(args: Array<String>) {
             serverId = serverId,
             serverName = config.serverName,
             version = BuildInfo.VERSION,
-            containerFiles = com.minibot.control.container.ContainerFileService(workspaceService),
+            containerFiles = containerFileService,
             workspaceService = workspaceService,
             containerRootFiles = ContainerRootFileService(dockerEngine, containerManager),
         )

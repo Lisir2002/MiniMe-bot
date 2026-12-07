@@ -84,6 +84,7 @@ class FakeSessionStore : SessionStore {
         clientMessageId: String,
         content: String,
         contentJson: String,
+        attachmentsJson: String,
     ): TurnCreation {
         val existing = findTurnByClientMessageId(sessionId, clientMessageId)
         if (existing != null) return TurnCreation(existing, null, emptyList())
@@ -133,7 +134,7 @@ class FakeSessionStore : SessionStore {
             turnId = turnId,
             messageId = messageId,
             type = "message.completed",
-            payloadJson = """{"messageId":"$messageId","role":"user"}""",
+            payloadJson = """{"messageId":"$messageId","role":"user","content":"${content.replace("\"", "'")}","attachments":$attachmentsJson}""",
             createdAt = createdAt,
         )
         eventLog += turnEvent

@@ -1056,11 +1056,6 @@ class AIAgentViewModel @Inject constructor(
     private fun isCloudPath(path: String): Boolean = CloudFileAccess.isCloudPath(path)
 
     /** 读取云端文件，供侧边栏预览；路径是文件树里的 `cloud://` 或 `cloud-config://` 虚拟路径。 */
-    suspend fun readCloudFile(path: String): String? =
-        runCatching { withContext(Dispatchers.IO) { fileAccess.readFile(path) } }
-            .onFailure { FileLogger.w(TAG, "读取云端文件失败: $path", it) }
-            .getOrNull()
-
     /** [path] 是否是文件树的根节点（工作区 / 容器 / 云端容器 / 本机文件夹）。 */
     private fun isBrowseRoot(path: String): Boolean =
         path == WorkspacePathMapper.CONTAINER_ROOT || path == CONTAINER_FS_ROOT ||
@@ -1921,6 +1916,15 @@ class AIAgentViewModel @Inject constructor(
 
 
 
+    /** 云端文件分享链接：成功回调 url，失败回调原因。 */
+    fun shareCloudFileLink(path: String, onResult: (String?, String?) -> Unit) {
+        if (path.isBlank()) {
+            onResult(null, "路径为空")
+            return
+        }
+        cloudChat.shareFileLink(path, onResult)
+    }
+
     fun enqueueAgentRequest(
         request: String,
         modelRequest: String = request,
@@ -1935,7 +1939,13 @@ class AIAgentViewModel @Inject constructor(
     ) {
         // 云端会话：请求直接投给控制面，本地队列与运行器不参与。
         if (targetSessionId == null && cloudChat.state.value.session != null) {
-            cloudChat.send(request)
+            // 和本地一样：模型不支持读图时，图片只作为附件记录，不参与模型请求。
+            val cloudAttachments = if (inputImages.isEmpty()) {
+                inputAttachments.filterNot { it.isImage }
+            } else {
+                inputAttachments
+            }
+            cloudChat.send(request, cloudAttachments)
             return
         }
         val ext = _activeExternalSession.value

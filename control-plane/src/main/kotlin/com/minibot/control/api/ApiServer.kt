@@ -11,6 +11,7 @@ import com.minibot.control.container.CreateWorkspaceRequest
 import com.minibot.control.container.DeployContainerRequest
 import com.minibot.control.container.DeploymentCatalog
 import com.minibot.control.container.RenameEntryRequest
+import com.minibot.control.container.ShareLinkService
 import com.minibot.control.container.UpdateWorkspaceRequest
 import com.minibot.control.container.WorkspaceService
 import com.minibot.control.container.WriteFileRequest
@@ -24,6 +25,7 @@ import com.minibot.control.model.ModelService
 import com.minibot.control.session.EventHub
 import com.minibot.control.tool.ApprovalService
 import com.minibot.control.session.SessionOperations
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
@@ -34,10 +36,14 @@ import io.ktor.server.application.install
 import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.plugins.callloging.CallLogging
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.plugins.origin
 import io.ktor.server.plugins.defaultheaders.DefaultHeaders
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.respond
+import io.ktor.server.response.header
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
@@ -45,9 +51,34 @@ import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.slf4j.event.Level
+import java.nio.file.Files
 import java.time.Instant
+import io.ktor.utils.io.jvm.javaio.toInputStream
+
+private const val DEFAULT_SHARE_TTL_SECONDS = 7L * 24 * 60 * 60
+private const val MIN_SHARE_TTL_SECONDS = 60L
+private const val MAX_SHARE_TTL_SECONDS = 30L * 24 * 60 * 60
+
+@Serializable
+data class UploadFileResponse(
+    val path: String,
+    val sizeBytes: Long,
+)
+
+@Serializable
+data class ShareFileRequest(
+    val path: String,
+    val ttlSeconds: Long? = null,
+)
+
+@Serializable
+data class ShareFileResponse(
+    val url: String,
+    val expiresAt: String,
+)
 
 fun Application.apiModule(
     config: AppConfig,
@@ -67,6 +98,7 @@ fun Application.apiModule(
     workspaceService: WorkspaceService? = null,
     containerRootFiles: ContainerRootFileService? = null,
 ) {
+    val shareLinks = containerFiles?.let { ShareLinkService(it) }
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
         "aarch64", "arm64" -> "arm64"
         else -> "amd64"
@@ -403,6 +435,132 @@ fun Application.apiModule(
                 try {
                     files.write(profileId, workspaceId, request)
                     call.respond(HttpStatusCode.NoContent)
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            post("/containers/{id}/workspaces/{workspaceId}/files/upload") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val workspaceId = call.workspaceId() ?: return@post
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@post
+                }
+                val path = call.request.queryParameters["path"]
+                if (path.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_path", "path is required"))
+                    return@post
+                }
+                val overwrite = call.request.queryParameters["overwrite"]?.toBooleanStrictOrNull() ?: false
+                try {
+                    val size = files.writeStream(
+                        profileId,
+                        workspaceId,
+                        path,
+                        call.receiveChannel().toInputStream(),
+                        overwrite,
+                    )
+                    call.respond(UploadFileResponse(path = path, sizeBytes = size))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            get("/containers/{id}/workspaces/{workspaceId}/files/download") {
+                if (!call.requireDevice(pairingService)) return@get
+                val profileId = call.profileId() ?: return@get
+                val workspaceId = call.workspaceId() ?: return@get
+                val files = containerFiles
+                if (files == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File browsing is not configured"))
+                    return@get
+                }
+                val path = call.request.queryParameters["path"]
+                if (path.isNullOrBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_path", "path is required"))
+                    return@get
+                }
+                try {
+                    val file = files.openFile(profileId, workspaceId, path)
+                    val size = Files.size(file)
+                    val fileName = path.substringAfterLast('/').ifBlank { "download" }
+                    call.response.header(
+                        HttpHeaders.ContentDisposition,
+                        "attachment; filename=\"" + fileName.replace("\"", "_") + "\"",
+                    )
+                    call.respondOutputStream(
+                        contentType = ContentType.Application.OctetStream,
+                        status = HttpStatusCode.OK,
+                        contentLength = size,
+                    ) {
+                        Files.newInputStream(file).use { input -> input.copyTo(this) }
+                    }
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            post("/containers/{id}/workspaces/{workspaceId}/files/share") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val workspaceId = call.workspaceId() ?: return@post
+                val links = shareLinks
+                if (links == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("files_unavailable", "File sharing is not configured"))
+                    return@post
+                }
+                val request = call.receive<ShareFileRequest>()
+                if (request.path.isBlank()) {
+                    call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_path", "path is required"))
+                    return@post
+                }
+                try {
+                    // 默认 7 天，最长 30 天：链接不带设备令牌，靠随机令牌本身保密。
+                    val ttl = (request.ttlSeconds ?: DEFAULT_SHARE_TTL_SECONDS)
+                        .coerceIn(MIN_SHARE_TTL_SECONDS, MAX_SHARE_TTL_SECONDS)
+                    val link = links.create(
+                        profileId = profileId,
+                        workspaceId = workspaceId,
+                        path = request.path,
+                        fileName = request.path.substringAfterLast('/'),
+                        ttlSeconds = ttl,
+                    )
+                    val origin = call.request.origin
+                    val base = config.publicUrl?.trimEnd('/')
+                        ?: "${origin.scheme}://${origin.localHost}:${origin.localPort}"
+                    call.respond(
+                        ShareFileResponse(
+                            url = "$base/api/v1/shared/${link.token}",
+                            expiresAt = link.expiresAt.toString(),
+                        ),
+                    )
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            get("/shared/{token}") {
+                val link = shareLinks?.resolve(call.parameters["token"].orEmpty())
+                if (link == null) {
+                    call.respond(HttpStatusCode.NotFound, ErrorResponse("share_not_found", "This link is invalid or expired"))
+                    return@get
+                }
+                try {
+                    val file = shareLinks.open(link)
+                    call.response.header(
+                        HttpHeaders.ContentDisposition,
+                        "attachment; filename=\"" + link.fileName.replace("\"", "_") + "\"",
+                    )
+                    call.respondOutputStream(
+                        contentType = ContentType.Application.OctetStream,
+                        status = HttpStatusCode.OK,
+                        contentLength = Files.size(file),
+                    ) {
+                        Files.newInputStream(file).use { input -> input.copyTo(this) }
+                    }
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)
                 }

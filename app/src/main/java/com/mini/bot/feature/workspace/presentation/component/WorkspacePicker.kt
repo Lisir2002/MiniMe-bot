@@ -54,8 +54,8 @@ import com.mini.bot.feature.workspace.domain.model.Workspace
 import com.mini.bot.feature.workspace.domain.model.WorkspaceType
 import com.mini.bot.feature.workspace.presentation.WorkspaceViewModel
 import com.mini.bot.feature.cloud.data.CloudWorkspace
-import com.mini.bot.feature.agent.presentation.component.CloudWorkspaceDialog
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Edit2
 import compose.icons.feathericons.Folder
 import compose.icons.feathericons.HardDrive
 import compose.icons.feathericons.MoreHorizontal
@@ -160,24 +160,114 @@ fun WorkspaceIconButton(
 }
 
 /**
- * 云端容器下的工作区入口：和本地一样点图标弹出列表，但数据来自控制面。
- * 文件名仍是本地 WorkspaceViewModel，不能用它来判断云端，否则会列出 `projects/default`。
+ * 底部工作区弹窗的通用条目：本地与云端各映射一份，弹窗只负责展示，不感知数据来源。
+ * 这样云端工作区沿用同一套底部弹窗样式，不用再单独维护一套选择界面。
+ */
+data class WorkspaceSheetItem(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val selected: Boolean,
+    val deletable: Boolean,
+    val external: Boolean = false,
+    val unavailable: Boolean = false,
+    val unavailableHint: String? = null,
+    val badge: String? = null,
+    val renamable: Boolean = false,
+)
+
+/**
+ * 云端工作区面板的宿主：数据来自控制面，样式复用本地 [WorkspaceSheet] 底部弹窗。
+ */
+@Composable
+fun CloudWorkspaceSelectionHost(
+    visible: Boolean,
+    workspaces: List<CloudWorkspace>,
+    selectedId: String?,
+    onDismiss: () -> Unit,
+    onSelect: (CloudWorkspace) -> Unit,
+    onCreate: (String) -> Unit,
+    onRename: (CloudWorkspace, String) -> Unit,
+    onDelete: (CloudWorkspace) -> Unit,
+) {
+    var renameTarget by remember { mutableStateOf<CloudWorkspace?>(null) }
+
+    if (visible) {
+        WorkspaceSheet(
+            items = workspaces.map { workspace ->
+                WorkspaceSheetItem(
+                    id = workspace.id,
+                    name = workspace.name,
+                    subtitle = workspace.rootPath.ifBlank { workspace.name },
+                    selected = workspace.id == selectedId,
+                    // 默认工作区不允许删：新会话要靠它兜底，删掉服务端也会拒绝。
+                    deletable = !workspace.isDefault && workspaces.size > 1,
+                    badge = if (workspace.isDefault) stringResource(R.string.workspace_default_badge) else null,
+                    renamable = !workspace.isDefault,
+                )
+            },
+            isLocalMode = false,
+            createLabel = stringResource(R.string.workspace_new_workspace),
+            emptyHint = stringResource(R.string.workspace_empty_hint, stringResource(R.string.workspace_new_workspace)),
+            onSelect = { item -> workspaces.firstOrNull { it.id == item.id }?.let(onSelect) },
+            onCreate = onCreate,
+            onDelete = { item ->
+                workspaces.firstOrNull { it.id == item.id }?.let(onDelete)
+            },
+            onRename = { item ->
+                workspaces.firstOrNull { it.id == item.id }?.let { renameTarget = it }
+            },
+            onDismiss = onDismiss,
+        )
+    }
+
+    renameTarget?.let { workspace ->
+        var text by remember(workspace.id) { mutableStateOf(workspace.name) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text(stringResource(R.string.workspace_rename_title)) },
+            text = {
+                AppTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    colors = dialogTextFieldColors(),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val name = text.trim()
+                    if (name.isNotEmpty()) {
+                        onRename(workspace, name)
+                        renameTarget = null
+                    }
+                }) { Text(stringResource(R.string.common_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text(stringResource(R.string.common_cancel)) }
+            },
+        )
+    }
+}
+
+/**
+ * 云端容器下的工作区入口：图标与本地一致，点开同样是底部弹窗。
  */
 @Composable
 fun CloudWorkspaceIconButton(
     workspaces: List<CloudWorkspace>,
     selectedId: String?,
     onSelect: (CloudWorkspace) -> Unit,
-    onCreate: (String, (Boolean) -> Unit) -> Unit,
+    onCreate: (String) -> Unit,
     onRename: (CloudWorkspace, String) -> Unit,
-    onDelete: (CloudWorkspace, (Boolean) -> Unit) -> Unit,
+    onDelete: (CloudWorkspace) -> Unit,
     modifier: Modifier = Modifier,
     iconSize: Dp = 24.dp,
     enabled: Boolean = true,
 ) {
-    var showDialog by remember { mutableStateOf(false) }
+    var showSheet by remember { mutableStateOf(false) }
     IconButton(
-        onClick = { if (enabled) showDialog = true },
+        onClick = { if (enabled) showSheet = true },
         enabled = enabled,
         modifier = modifier,
     ) {
@@ -189,20 +279,19 @@ fun CloudWorkspaceIconButton(
             modifier = Modifier.size(iconSize),
         )
     }
-    if (showDialog) {
-        CloudWorkspaceDialog(
-            workspaces = workspaces,
-            selectedId = selectedId,
-            onDismiss = { showDialog = false },
-            onSelect = { workspace ->
-                onSelect(workspace)
-                showDialog = false
-            },
-            onCreate = { name, done -> onCreate(name, done) },
-            onRename = onRename,
-            onDelete = onDelete,
-        )
-    }
+    CloudWorkspaceSelectionHost(
+        visible = showSheet,
+        workspaces = workspaces,
+        selectedId = selectedId,
+        onDismiss = { showSheet = false },
+        onSelect = {
+            onSelect(it)
+            showSheet = false
+        },
+        onCreate = onCreate,
+        onRename = onRename,
+        onDelete = onDelete,
+    )
 }
 
 /**
@@ -278,20 +367,46 @@ private fun WorkspaceSelectionHost(
 
     if (visible) {
         WorkspaceSheet(
-            workspaces = workspaces,
-            current = current,
+            items = workspaces.map { ws ->
+                WorkspaceSheetItem(
+                    id = ws.ref.stableKey,
+                    name = ws.name,
+                    subtitle = when (ws.type) {
+                        WorkspaceType.INTERNAL -> "projects/${ws.name}"
+                        WorkspaceType.EXTERNAL_LOCAL, WorkspaceType.REMOTE -> ws.path
+                    },
+                    selected = ws.ref == current?.ref,
+                    deletable = ws.canDelete && workspaces.size > 1,
+                    external = ws.type == WorkspaceType.EXTERNAL_LOCAL,
+                    unavailable = !ws.available,
+                    unavailableHint = if (ws.type == WorkspaceType.EXTERNAL_LOCAL && !ws.available) {
+                        stringResource(R.string.workspace_external_unavailable_hint)
+                    } else null,
+                )
+            },
             isLocalMode = isLocalMode,
+            createLabel = stringResource(
+                if (isLocalMode) R.string.workspace_new_internal else R.string.workspace_new_workspace
+            ),
+            emptyHint = stringResource(
+                R.string.workspace_empty_hint,
+                stringResource(if (isLocalMode) R.string.workspace_new_internal else R.string.workspace_new_workspace)
+            ),
             onAddExternal = {
                 if (externalWarningDismissed) folderLauncher.launch(null)
                 else showExternalWarning = true
             },
-            onSelect = ::select,
+            onSelect = { item ->
+                workspaces.firstOrNull { it.ref.stableKey == item.id }?.let(::select)
+            },
             onCreate = { name ->
                 viewModel.createWorkspace(name) { created ->
                     if (created != null) select(created)
                 }
             },
-            onDelete = { viewModel.deleteWorkspace(it.ref) },
+            onDelete = { item ->
+                workspaces.firstOrNull { it.ref.stableKey == item.id }?.let { viewModel.deleteWorkspace(it.ref) }
+            },
             onStopCurrentSessions = onSwitchConfirmed,
             deleteExternalWorkspaceSessions = deleteExternalWorkspaceSessions,
             onDismiss = onDismiss
@@ -359,23 +474,23 @@ private fun WorkspaceSelectionHost(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WorkspaceSheet(
-    workspaces: List<Workspace>,
-    current: Workspace?,
+    items: List<WorkspaceSheetItem>,
     isLocalMode: Boolean,
-    onAddExternal: () -> Unit,
-    onSelect: (Workspace) -> Unit,
+    createLabel: String,
+    emptyHint: String,
+    onAddExternal: (() -> Unit)? = null,
+    onSelect: (WorkspaceSheetItem) -> Unit,
     onCreate: (String) -> Unit,
-    onDelete: (Workspace) -> Unit,
-    onStopCurrentSessions: () -> Unit,
-    deleteExternalWorkspaceSessions: Boolean,
+    onDelete: (WorkspaceSheetItem) -> Unit,
+    onRename: ((WorkspaceSheetItem) -> Unit)? = null,
+    onStopCurrentSessions: () -> Unit = {},
+    deleteExternalWorkspaceSessions: Boolean = false,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState()
     var showCreateDialog by remember { mutableStateOf(false) }
-    var pendingDelete by remember { mutableStateOf<Workspace?>(null) }
-    val createWorkspaceLabel = stringResource(
-        if (isLocalMode) R.string.workspace_new_internal else R.string.workspace_new_workspace
-    )
+    var pendingDelete by remember { mutableStateOf<WorkspaceSheetItem?>(null) }
+    val createWorkspaceLabel = createLabel
 
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -398,7 +513,7 @@ private fun WorkspaceSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                if (isLocalMode) {
+                if (isLocalMode && onAddExternal != null) {
                     TextButton(onClick = onAddExternal) {
                         Icon(FeatherIcons.HardDrive, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(Spacing.xs))
@@ -412,9 +527,9 @@ private fun WorkspaceSheet(
                 }
             }
 
-            if (workspaces.isEmpty()) {
+            if (items.isEmpty()) {
                 Text(
-                    stringResource(R.string.workspace_empty_hint, createWorkspaceLabel),
+                    emptyHint,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(vertical = Spacing.md)
@@ -424,13 +539,12 @@ private fun WorkspaceSheet(
                     modifier = Modifier.heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(Spacing.xs)
                 ) {
-                    items(workspaces, key = { it.ref.stableKey }) { ws ->
+                    items(items, key = { it.id }) { item ->
                         WorkspaceRow(
-                            workspace = ws,
-                            selected = ws.ref == current?.ref,
-                            canDelete = ws.canDelete && workspaces.size > 1,
-                            onClick = { onSelect(ws) },
-                            onDelete = { pendingDelete = ws }
+                            item = item,
+                            onClick = { onSelect(item) },
+                            onDelete = { pendingDelete = item },
+                            onRename = onRename?.let { rename -> { rename(item) } },
                         )
                     }
                 }
@@ -441,7 +555,7 @@ private fun WorkspaceSheet(
     if (showCreateDialog) {
         CreateWorkspaceDialog(
             title = createWorkspaceLabel,
-            existingNames = workspaces.map { it.name },
+            existingNames = items.map { it.name },
             onConfirm = {
                 onCreate(it)
                 showCreateDialog = false
@@ -450,27 +564,27 @@ private fun WorkspaceSheet(
         )
     }
 
-    pendingDelete?.let { ws ->
+    pendingDelete?.let { item ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text(stringResource(R.string.workspace_delete)) },
             text = {
                 Text(
-                    if (ws.type == WorkspaceType.EXTERNAL_LOCAL) {
+                    if (item.external) {
                         stringResource(
                             if (deleteExternalWorkspaceSessions) R.string.workspace_external_remove_confirm_sessions
                             else R.string.workspace_external_remove_confirm,
-                            ws.name
+                            item.name
                         )
                     } else {
-                        stringResource(R.string.workspace_delete_confirm, ws.name)
+                        stringResource(R.string.workspace_delete_confirm, item.name)
                     }
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (ws.ref == current?.ref) onStopCurrentSessions()
-                    onDelete(ws)
+                    if (item.selected) onStopCurrentSessions()
+                    onDelete(item)
                     pendingDelete = null
                 }) { Text(stringResource(R.string.common_delete), color = MaterialTheme.colorScheme.error) }
             },
@@ -483,18 +597,12 @@ private fun WorkspaceSheet(
 
 @Composable
 private fun WorkspaceRow(
-    workspace: Workspace,
-    selected: Boolean,
-    canDelete: Boolean,
+    item: WorkspaceSheetItem,
     onClick: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onRename: (() -> Unit)? = null
 ) {
-    val external = workspace.type == WorkspaceType.EXTERNAL_LOCAL
-    val disabled = !workspace.available
-    val displayPath = when (workspace.type) {
-        WorkspaceType.INTERNAL -> "projects/${workspace.name}"
-        WorkspaceType.EXTERNAL_LOCAL, WorkspaceType.REMOTE -> workspace.path
-    }
+    val disabled = item.unavailable
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -504,39 +612,48 @@ private fun WorkspaceRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
-            if (external) FeatherIcons.HardDrive else FeatherIcons.Folder,
+            if (item.external) FeatherIcons.HardDrive else FeatherIcons.Folder,
             contentDescription = null,
-            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (item.selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp)
         )
         Spacer(Modifier.width(Spacing.md))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = workspace.name,
+                text = item.name,
                 style = MaterialTheme.typography.bodyLarge,
                 color = when {
                     disabled -> MaterialTheme.colorScheme.onSurfaceVariant
-                    selected -> MaterialTheme.colorScheme.primary
+                    item.selected -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.onSurface
                 },
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (item.selected) FontWeight.SemiBold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = displayPath,
+                text = item.subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = when {
                     disabled -> MaterialTheme.colorScheme.onSurfaceVariant
-                    selected -> MaterialTheme.colorScheme.primary
+                    item.selected -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (external && disabled) {
+            item.badge?.let { badge ->
                 Text(
-                    text = stringResource(R.string.workspace_external_unavailable_hint),
+                    text = badge,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (disabled) {
+                Text(
+                    text = item.unavailableHint ?: stringResource(R.string.workspace_external_unavailable_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     maxLines = 1,
@@ -544,7 +661,23 @@ private fun WorkspaceRow(
                 )
             }
         }
-        if (canDelete) {
+        if (onRename != null && item.renamable) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(Radius.sm))
+                    .clickable(onClick = onRename),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    FeatherIcons.Edit2,
+                    contentDescription = stringResource(R.string.workspace_rename_title),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+        if (item.deletable) {
             Box(
                 modifier = Modifier
                     .size(32.dp)

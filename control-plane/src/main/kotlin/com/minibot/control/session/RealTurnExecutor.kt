@@ -4,6 +4,8 @@ import com.minibot.control.model.ModelCallRequest
 import com.minibot.control.model.ModelException
 import com.minibot.control.model.ModelGateway
 import com.minibot.control.model.ModelGatewayMessage
+import com.minibot.control.model.ModelImage
+import com.minibot.control.container.ContainerFileService
 import com.minibot.control.model.ModelService
 import com.minibot.control.model.ModelToolCall
 import com.minibot.control.model.ResolvedModelBinding
@@ -44,6 +46,7 @@ class RealTurnExecutor(
     private val models: ModelService,
     private val gateway: ModelGateway,
     private val tools: ToolExecutor? = null,
+    private val containerFiles: ContainerFileService? = null,
     private val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
@@ -194,6 +197,9 @@ class RealTurnExecutor(
                     put("toolCalls", toolCallsJson(result.toolCalls))
                 }.toString(),
             )
+            // 用量随消息一起下发：App 端的气泡统计（输入/输出/生成速度/耗时）与本地会话同口径，
+            // 都按这一轮所有步骤求和，缺了这段云端就只能显示正文。
+            val usage = result.usage
             events.append(
                 sessionId = session.id,
                 turnId = turn.id,
@@ -205,6 +211,13 @@ class RealTurnExecutor(
                     put("content", result.text)
                     put("finishReason", result.finishReason ?: "")
                     put("toolCalls", toolCallsJson(result.toolCalls))
+                    put("usage", buildJsonObject {
+                        usage.inputTokens?.let { put("inputTokens", it) }
+                        usage.outputTokens?.let { put("outputTokens", it) }
+                        usage.cachedInputTokens?.let { put("cachedInputTokens", it) }
+                        usage.ttfbMs?.let { put("ttfbMs", it) }
+                        put("durationMs", usage.latencyMs)
+                    })
                 }.toString(),
             )
             models.recordCall(
@@ -485,8 +498,10 @@ class RealTurnExecutor(
         val budget = (contextWindow * 3).coerceIn(4_000, 240_000)
         val candidates = store.latestMessages(session.id, 200)
             .filter { it.role in setOf("system", "user", "assistant", "tool") }
-            .filter { it.content.isNotBlank() || it.hasToolCalls() || it.role == "tool" }
-            .map { it.toGatewayMessage() }
+            .filter {
+                it.content.isNotBlank() || it.hasToolCalls() || it.role == "tool" || it.hasAttachments()
+            }
+            .map { it.toGatewayMessage(session) }
         val selected = mutableListOf<ModelGatewayMessage>()
         var used = 0
         for (message in candidates.asReversed()) {
@@ -498,7 +513,7 @@ class RealTurnExecutor(
         return selected.asReversed()
     }
 
-    private fun MessageRecord.toGatewayMessage(): ModelGatewayMessage {
+    private fun MessageRecord.toGatewayMessage(session: SessionRecord): ModelGatewayMessage {
         val meta = runCatching { json.parseToJsonElement(contentJson).jsonObject }.getOrNull()
         val calls = meta?.get("toolCalls")?.jsonArray?.map { raw ->
             val item = raw.jsonObject
@@ -510,13 +525,67 @@ class RealTurnExecutor(
         }.orEmpty()
         val toolCallId = meta?.get("toolCallId")?.jsonPrimitive?.contentOrNull
         val toolName = meta?.get("name")?.jsonPrimitive?.contentOrNull
+        val attachments = meta?.get("attachments")?.jsonArray?.mapNotNull { raw ->
+            val item = runCatching { raw.jsonObject }.getOrNull() ?: return@mapNotNull null
+            TurnAttachment(
+                name = item["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                path = item["path"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                mimeType = item["mimeType"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                sizeBytes = item["sizeBytes"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0,
+                isImage = item["isImage"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() == true,
+            )
+        }.orEmpty()
         return ModelGatewayMessage(
             role = role,
-            content = content,
+            content = attachAttachmentText(content, attachments, session),
             toolCallId = toolCallId,
             name = toolName,
             toolCalls = calls,
+            images = loadAttachmentImages(session, attachments),
         )
+    }
+
+    /** 附件清单写进模型看得到的用户文本里，和本地容器追加的格式一致。 */
+    private fun attachAttachmentText(
+        content: String,
+        attachments: List<TurnAttachment>,
+        session: SessionRecord,
+    ): String {
+        if (attachments.isEmpty()) return content
+        val workspaceRoot = session.workspacePath?.trimEnd('/')?.ifBlank { null } ?: "/workspace"
+        val block = buildString {
+            append("附件：")
+            attachments.forEach { attachment ->
+                append("\n- ")
+                append(attachment.name.ifBlank { attachment.path.substringAfterLast('/') })
+                append("：")
+                append("$workspaceRoot/")
+                append(attachment.path.trimStart('/'))
+            }
+        }
+        return if (content.isBlank()) block else content.trimEnd() + "\n\n" + block
+    }
+
+    /** 图片附件按工作区里的落盘文件读回，转成内联 data URL 交给模型。 */
+    private fun loadAttachmentImages(
+        session: SessionRecord,
+        attachments: List<TurnAttachment>,
+    ): List<ModelImage> {
+        val files = containerFiles ?: return emptyList()
+        val workspaceId = session.workspaceId ?: return emptyList()
+        return attachments.filter { it.isImage }.mapNotNull { attachment ->
+            if (attachment.path.isBlank()) return@mapNotNull null
+            runCatching {
+                val bytes = files.readBinary(session.profileId, workspaceId, attachment.path)
+                val mime = attachment.mimeType.ifBlank { "image/jpeg" }
+                ModelImage(mimeType = mime, base64Data = java.util.Base64.getEncoder().encodeToString(bytes))
+            }.getOrNull()
+        }
+    }
+
+    private fun MessageRecord.hasAttachments(): Boolean {
+        val meta = runCatching { json.parseToJsonElement(contentJson).jsonObject }.getOrNull()
+        return meta?.get("attachments")?.jsonArray?.isNotEmpty() == true
     }
 
     private fun MessageRecord.hasToolCalls(): Boolean {

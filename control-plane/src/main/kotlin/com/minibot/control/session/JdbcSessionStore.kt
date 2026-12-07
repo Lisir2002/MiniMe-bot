@@ -1,5 +1,6 @@
 package com.minibot.control.session
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.sql.Connection
@@ -10,6 +11,8 @@ import java.util.UUID
 import javax.sql.DataSource
 
 class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
+    private val json = Json { ignoreUnknownKeys = true }
+
     override fun ensureDefaultWorkspace(profileId: String): String {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
@@ -223,6 +226,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         clientMessageId: String,
         content: String,
         contentJson: String,
+        attachmentsJson: String,
     ): TurnCreation {
         dataSource.connection.use { connection ->
             connection.autoCommit = false
@@ -307,6 +311,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                         put("messageId", userMessageId)
                         put("role", "user")
                         put("content", content)
+                        put("attachments", json.parseToJsonElement(attachmentsJson))
                     }.toString(),
                 )
 
