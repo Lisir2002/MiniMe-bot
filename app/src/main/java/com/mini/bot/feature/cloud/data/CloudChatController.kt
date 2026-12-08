@@ -46,6 +46,8 @@ data class CloudChatState(
     val running: Boolean = false,
     /** 服务端给这个会话绑定的模型；新建工作区时可直接复用，避免新会话没有可用模型。 */
     val modelBindingId: String? = null,
+    /** 当前云端会话选中的本地提供商；用于顶部模型按钮回显，服务端只保存绑定 ID。 */
+    val selectedProviderId: String? = null,
     val pendingApproval: CloudPendingApproval? = null,
     val error: String? = null,
     /** 子代理卡片实时状态，和本地 SubAgentCardHost 使用同一模型。 */
@@ -298,6 +300,7 @@ class CloudChatController(
             connected = false,
             running = cache.running,
             modelBindingId = cache.modelBindingId,
+            selectedProviderId = cache.selectedProviderId,
             pendingApproval = cache.pendingApproval,
             todos = cache.todos,
         )
@@ -487,6 +490,7 @@ class CloudChatController(
             running = _state.value.running,
             runningTurnId = runningTurnId,
             modelBindingId = _state.value.modelBindingId,
+            selectedProviderId = _state.value.selectedProviderId,
             pendingApproval = _state.value.pendingApproval,
             todos = _state.value.todos,
             updatedAt = System.currentTimeMillis(),
@@ -641,10 +645,18 @@ class CloudChatController(
                 }
             runCatching { api.setModelBinding(session.id, binding.id) }
                 .onSuccess {
+                    val current = _state.value.session
+                    if (current?.id != session.id) {
+                        // 切换过程中用户已切到别的会话，本次结果只落服务端，不回写过期界面。
+                        onResult(null)
+                        return@onSuccess
+                    }
                     _state.value = _state.value.copy(
-                        session = session.copy(
+                        session = current.copy(
                             model = provider.selectedModel.ifBlank { provider.defaultModel },
                         ),
+                        modelBindingId = binding.id,
+                        selectedProviderId = provider.id,
                     )
                     onResult(null)
                 }

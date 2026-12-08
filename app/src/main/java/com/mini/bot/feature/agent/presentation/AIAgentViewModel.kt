@@ -1589,10 +1589,16 @@ class AIAgentViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     /** 当前会话绑定的 providerId/model（null 表示未绑定，回退全局 active provider）。 */
-    val currentSessionProviderModel: StateFlow<Pair<String?, String?>> = currentSessionState
-        .map { session ->
+    val currentSessionProviderModel: StateFlow<Pair<String?, String?>> = combine(
+        currentSessionState,
+        cloudChat.state,
+    ) { session, cloud ->
+        if (cloud.session != null) {
+            (cloud.selectedProviderId ?: "") to (cloud.session.model ?: "")
+        } else {
             (session?.providerId ?: "") to (session?.model ?: "")
         }
+    }
         .stateIn(viewModelScope, SharingStarted.Eagerly, Pair(null, null))
 
     /** [messagesState] 的组合入参：区分本地、插件外部会话与云端三种消息来源。 */

@@ -803,18 +803,20 @@ fun AIChatPanel(
         ?.let { if (defaultModelName.isNotBlank() && defaultModelName in it.models) it.copy(selectedModel = defaultModelName) else it }
     val activeProvider = run {
         val (boundProviderId, boundModel) = sessionProviderModel
-        if (!boundProviderId.isNullOrBlank()) {
-            // 与 workflow.resolveProviderConfig 保持一致：绑定 provider 须启用且已填 apiKey，否则回退默认模型
-            providers.find { it.id == boundProviderId }
-                ?.takeIf { it.hasUsableApiKey }
-                // 绑定模型已被移出列表时绑定失效，回退默认模型（与 workflow.resolveProviderConfig 一致）
-                ?.takeIf { boundModel.isNullOrBlank() || boundModel in it.models }
-                ?.let {
-                    if (!boundModel.isNullOrBlank()) it.copy(selectedModel = boundModel) else it
-                } ?: defaultFallbackProvider
+        val bound = providers.find { it.id == boundProviderId }
+            ?.takeIf { it.hasUsableApiKey }
+            ?.takeIf { boundModel.isNullOrBlank() || boundModel in it.models }
+            ?.let {
+                if (!boundModel.isNullOrBlank()) it.copy(selectedModel = boundModel) else it
+            }
+        // 云端快照只带模型名，不带本地提供商 ID；按模型反查，切换后或重进会话都能正确回显。
+        val cloudMatched = if (activeCloudSession != null && !boundModel.isNullOrBlank()) {
+            providers.firstOrNull { it.hasUsableApiKey && boundModel in it.models }
+                ?.copy(selectedModel = boundModel)
         } else {
-            defaultFallbackProvider
+            null
         }
+        bound ?: cloudMatched ?: defaultFallbackProvider
     }
     val currentWorkspace = workspaceViewModel?.current?.collectAsStateWithLifecycle()?.value
     val projectRoot = currentWorkspace?.path ?: ""
