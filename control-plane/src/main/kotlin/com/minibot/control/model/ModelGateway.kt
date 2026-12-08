@@ -226,6 +226,13 @@ class ModelGateway(
                     ?: continue
                 val choice = (chunk["choices"] as? JsonArray)?.firstOrNull() as? JsonObject
                 val delta = choice?.get("delta") as? JsonObject
+                // 部分兼容网关先流式输出思维链，再输出正文。思维链同样算"首字"，
+                // 否则长推理会被首字看门狗误杀。
+                val reasoning = (delta?.get("reasoning_content") ?: delta?.get("reasoning"))
+                    ?.jsonPrimitive?.contentOrNull
+                if (!reasoning.isNullOrEmpty() && firstOutputAt == null) {
+                    firstOutputAt = System.currentTimeMillis()
+                }
                 val content = delta?.get("content")?.jsonPrimitive?.contentOrNull
                 if (!content.isNullOrEmpty()) {
                     if (firstOutputAt == null) firstOutputAt = System.currentTimeMillis()
