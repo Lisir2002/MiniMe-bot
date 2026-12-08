@@ -93,6 +93,7 @@ object ModelCapabilities {
     }
 }
 
+@Serializable
 data class ModelBinding(
     val id: String,
     val profileId: String,
