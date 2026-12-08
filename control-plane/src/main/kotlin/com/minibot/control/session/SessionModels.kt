@@ -33,6 +33,16 @@ data class SessionRecord(
     val pendingApproval: Boolean = false,
     /** 是否置顶；置顶会话排在列表最前。 */
     val pinned: Boolean = false,
+    /** 子代理会话的父会话；顶层会话为 null。 */
+    val parentSessionId: String? = null,
+    /** 会话树根；顶层会话等于自己的 id。 */
+    val rootSessionId: String? = null,
+    /** 0=主会话，1=子代理；当前只允许一层，禁止嵌套。 */
+    val subagentDepth: Int = 0,
+    /** 子代理定义名；通用子代理为 null。 */
+    val subagentType: String? = null,
+    /** 子代理运行状态：running / completed / failed / stopped。 */
+    val subagentState: String? = null,
 )
 
 @Serializable
@@ -138,6 +148,8 @@ data class CreateTurnRequest(
     val clientMessageId: String,
     val content: String,
     val attachments: List<TurnAttachment> = emptyList(),
+    /** 创建子代理首轮时不把 prompt 自动改写成标题。 */
+    val skipTitleUpdate: Boolean = false,
 )
 
 /** 会话局部更新：字段为 null 表示不改。 */
@@ -162,6 +174,16 @@ data class SessionSummary(
     val pendingApproval: Boolean = false,
     /** 是否置顶；置顶会话排在列表最前。 */
     val pinned: Boolean = false,
+    /** 子代理会话的父会话；顶层会话为 null。 */
+    val parentSessionId: String? = null,
+    /** 会话树根；顶层会话等于自己的 id。 */
+    val rootSessionId: String? = null,
+    /** 0=主会话，1=子代理；当前只允许一层，禁止嵌套。 */
+    val subagentDepth: Int = 0,
+    /** 子代理定义名；通用子代理为 null。 */
+    val subagentType: String? = null,
+    /** 子代理运行状态：running / completed / failed / stopped。 */
+    val subagentState: String? = null,
 )
 
 fun SessionRecord.toSummary(): SessionSummary = SessionSummary(
@@ -175,6 +197,11 @@ fun SessionRecord.toSummary(): SessionSummary = SessionSummary(
     activeTurnStatus = activeTurnStatus,
     pendingApproval = pendingApproval,
     pinned = pinned,
+    parentSessionId = parentSessionId,
+    rootSessionId = rootSessionId,
+    subagentDepth = subagentDepth,
+    subagentType = subagentType,
+    subagentState = subagentState,
 )
 
 fun nowString(): String = Instant.now().toString()

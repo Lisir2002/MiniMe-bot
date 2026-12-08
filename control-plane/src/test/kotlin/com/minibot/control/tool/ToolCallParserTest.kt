@@ -57,6 +57,21 @@ class ToolCallParserTest {
         }
     }
 
+    @Test
+    fun `logical workspace path maps to real root only once`() {
+        val scoped = session.copy(workspacePath = "/workspace/cloud-file")
+
+        val list = ToolCallParser.parse(call("list", """{"args":"-la /workspace"}"""), turn, scoped)
+        assertTrue(list.command.contains("'/workspace/cloud-file'"))
+        assertTrue(!list.command.contains("/workspace/cloud-file/cloud-file"))
+
+        val read = ToolCallParser.parse(call("readFile", """{"path":"/workspace/doc2.txt"}"""), turn, scoped)
+        assertTrue(read.command.endsWith("'/workspace/cloud-file/doc2.txt'"))
+
+        val relative = ToolCallParser.parse(call("readFile", """{"path":"doc2.txt"}"""), turn, scoped)
+        assertTrue(relative.command.endsWith("'/workspace/cloud-file/doc2.txt'"))
+    }
+
 
     @Test
     fun `memory parses shared local parameters`() {
@@ -108,7 +123,7 @@ class ToolCallParserTest {
     @Test
     fun `definitions use local container names`() {
         assertEquals(
-            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "memory"),
+            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "memory", "task", "messageParent"),
             ToolCatalog.definitions().map { it.name },
         )
     }

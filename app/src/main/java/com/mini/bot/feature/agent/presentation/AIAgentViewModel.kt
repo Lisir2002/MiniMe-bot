@@ -287,7 +287,11 @@ class AIAgentViewModel @Inject constructor(
 
     val completedSessions: StateFlow<Set<String>> = agentRunManager.completedSessions
 
-    val subAgentCards: StateFlow<Map<String, SubAgentCardState>> = agentRunManager.subAgentCards
+    val subAgentCards: StateFlow<Map<String, SubAgentCardState>> = combine(
+        agentRunManager.subAgentCards,
+        cloudChat.state,
+    ) { local, cloud -> local + cloud.subAgentCards }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val agentState: StateFlow<AgentUIState> = combine(
         _currentSessionId,
@@ -2741,6 +2745,15 @@ class AIAgentViewModel @Inject constructor(
             cloudPrefs.clearContainer()
             openLocalContainerConversation(applyStartupPreference = false)
         }
+    }
+
+    /** 云端子代理卡片：直接切换当前云端会话到子会话，不把它塞进顶层会话列表。 */
+    fun openCloudSubagent(id: String) {
+        cloudChat.openSubagent(id)
+    }
+
+    fun stopCloudSubagent(id: String) {
+        cloudChat.stopSubagent(id)
     }
 
     fun openCloudSession(session: CloudSessionSummary) {

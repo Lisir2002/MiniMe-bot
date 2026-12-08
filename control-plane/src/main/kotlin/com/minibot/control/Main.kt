@@ -103,6 +103,7 @@ fun main(args: Array<String>) {
     val sessionStore = JdbcSessionStore(database.dataSource)
     val eventHub = EventHub()
     val eventStore = EventStore(sessionStore, eventHub)
+    val taskService = com.minibot.control.tool.CloudTaskService(sessionStore, eventStore)
     val approvalService = ApprovalService(
         store = JdbcApprovalStore(database.dataSource),
         events = eventStore,
@@ -115,6 +116,7 @@ fun main(args: Array<String>) {
         containerFiles = containerFileService,
         dataDir = config.dataDir,
         memories = memoryService,
+        subagents = taskService,
     )
     val turnScheduler = TurnScheduler(
         store = sessionStore,
@@ -141,6 +143,10 @@ fun main(args: Array<String>) {
         turnCanceller = turnScheduler,
         workspaces = workspaceService,
     )
+    taskService.attach(sessionService)
+    turnScheduler.onTurnFinished = { session, turn, status ->
+        taskService.onTurnFinished(session, turn, status)
+    }
     turnScheduler.approvalStatus = { approvalId -> approvalService.find(approvalId)?.status }
     logger.info(
         "Turn loop limit: maxModelSteps={} (MINIBOT_MAX_MODEL_STEPS)",

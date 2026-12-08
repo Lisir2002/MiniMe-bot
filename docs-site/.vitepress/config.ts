@@ -249,6 +249,7 @@ export default defineConfig({
             { text: '部署控制面', link: '/cloud/deploy' },
             { text: '配对与设备', link: '/cloud/pairing' },
             { text: '云端容器与工作区', link: '/cloud/containers' },
+            { text: '云端子代理', link: '/cloud/subagents' },
             { text: '云端模型与凭据', link: '/cloud/models' },
             { text: '排障与维护', link: '/cloud/troubleshooting' }
           ]

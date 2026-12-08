@@ -9,6 +9,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
@@ -28,6 +30,7 @@ class ApprovalService(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
     private val json = Json { ignoreUnknownKeys = true }
+    private val logger = org.slf4j.LoggerFactory.getLogger(ApprovalService::class.java)
     var onResolved: ((ApprovalRecord) -> Unit)? = null
 
     suspend fun request(
@@ -65,16 +68,33 @@ class ApprovalService(
             }.toString(),
         )
 
-        if (!waitForDecision) return approval
+        if (!waitForDecision) {
+            monitorDecision(approval)
+            return approval
+        }
 
         val deferred = CompletableDeferred<ApprovalStatus>()
         waiters[approval.id] = deferred
         store.find(approval.id)?.takeIf { it.status != ApprovalStatus.PENDING }?.let {
             deferred.complete(it.status)
         }
+        // 多实例部署时审批可能由另一台实例写入，这里同步轮询数据库，避免只靠本进程内存唤醒。
+        val poll = scope.launch {
+            while (isActive && !deferred.isCompleted) {
+                delay(APPROVAL_POLL_MS)
+                runCatching { store.find(approval.id) }.getOrNull()?.let { latest ->
+                    if (latest.status != ApprovalStatus.PENDING) {
+                        logger.info("Approval {} resolved by DB status={}", approval.id, latest.status)
+                        deferred.complete(latest.status)
+                        onResolved?.invoke(latest)
+                    }
+                }
+            }
+        }
         val decided = withTimeoutOrNull(timeoutMs) {
             deferred.await()
         }
+        poll.cancel()
         waiters.remove(approval.id)
         val finalRecord = if (decided == null) {
             store.markExpired(approval.id) ?: store.find(approval.id) ?: approval
@@ -85,6 +105,21 @@ class ApprovalService(
             emitResolved(finalRecord, request.callId)
         }
         return finalRecord
+    }
+
+    /** 不阻塞执行的审批（工具返回 pending，等外部决定）也要监听数据库，避免多实例/重启后无人唤醒。 */
+    private fun monitorDecision(approval: ApprovalRecord) {
+        scope.launch {
+            while (isActive) {
+                delay(APPROVAL_POLL_MS)
+                val latest = runCatching { store.find(approval.id) }.getOrNull() ?: continue
+                if (latest.status != ApprovalStatus.PENDING) {
+                    logger.info("Approval {} resolved outside waiter status={}", approval.id, latest.status)
+                    onResolved?.invoke(latest)
+                    return@launch
+                }
+            }
+        }
     }
 
     fun find(approvalId: String): ApprovalRecord? = store.find(approvalId)
@@ -173,3 +208,4 @@ class ApprovalService(
 }
 
 private const val EXPIRE_INTERVAL_MS = 15_000L
+private const val APPROVAL_POLL_MS = 500L

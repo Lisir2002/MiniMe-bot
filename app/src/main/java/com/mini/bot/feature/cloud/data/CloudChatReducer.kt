@@ -1,5 +1,6 @@
 package com.mini.bot.feature.cloud.data
 
+import com.mini.bot.feature.agent.presentation.BACKGROUND_NOTIFICATION_PREFIX
 import com.minibot.kernel.TurnEventTypes
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -102,13 +103,25 @@ class CloudChatReducer {
         val role = payload.string("role").orEmpty()
         val messageId = payload.string("messageId") ?: "msg-${event.seq}"
         return when (role) {
-            "user" -> items + CloudChatItem(
-                id = messageId,
-                kind = CloudChatItem.Kind.User,
-                text = payload.string("content").orEmpty(),
-                createdAtMillis = event.createdAtMillis() ?: 0,
-                attachments = payload.parseAttachments(),
-            )
+            "user" -> {
+                val content = payload.string("content").orEmpty()
+                if (content.startsWith(BACKGROUND_NOTIFICATION_PREFIX)) {
+                    items + CloudChatItem(
+                        id = messageId,
+                        kind = CloudChatItem.Kind.Notice,
+                        text = content.removePrefix(BACKGROUND_NOTIFICATION_PREFIX).trim(),
+                        createdAtMillis = event.createdAtMillis() ?: 0,
+                    )
+                } else {
+                    items + CloudChatItem(
+                        id = messageId,
+                        kind = CloudChatItem.Kind.User,
+                        text = content,
+                        createdAtMillis = event.createdAtMillis() ?: 0,
+                        attachments = payload.parseAttachments(),
+                    )
+                }
+            }
             "assistant" -> {
                 val content = payload.string("content").orEmpty()
                 val calls = (payload["toolCalls"] as? JsonArray)?.jsonArray?.map { it.jsonObject } ?: emptyList()

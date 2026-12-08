@@ -46,6 +46,12 @@ interface SessionOperations {
 
     fun cancelTurn(sessionId: String, turnId: String): TurnRecord
     fun events(sessionId: String, afterSeq: Long, limit: Int): List<StoredEvent>
+
+    /** 父会话派生的子代理列表；只在此处暴露，不混入顶层会话列表。 */
+    fun listSubagents(parentSessionId: String): List<SessionRecord>
+
+    /** 停止指定子代理的活跃轮次，保留子会话供后续 send/read/del。 */
+    fun stopSubagent(parentSessionId: String, childSessionId: String): SessionRecord
 }
 
 class SessionService(
@@ -103,6 +109,90 @@ class SessionService(
             }
         }
         return store.createSession(profileId, workspaceId, title, modelBindingId)
+    }
+
+    /** 创建子代理会话；只允许主会话派发，禁止嵌套。 */
+    fun createSubagentSession(
+        parentSessionId: String,
+        title: String,
+        modelBindingId: String?,
+        subagentType: String?,
+    ): SessionRecord {
+        val parent = findSession(parentSessionId)
+        if (parent.subagentDepth != 0) {
+            throw SessionException(SessionError("nested_subagent", "子代理不能再次创建子代理", 409))
+        }
+        val cleanTitle = title.trim().ifBlank { "子代理任务" }.take(100)
+        val binding = modelBindingId?.trim()?.takeIf { it.isNotBlank() }
+        if (binding != null && models != null) {
+            try {
+                models.resolve(binding, parent.profileId)
+            } catch (error: ModelException) {
+                throw SessionException(
+                    SessionError(code = error.code, message = error.message ?: "Model binding is unavailable", status = error.status),
+                )
+            }
+        }
+        val child = store.createSubagentSession(
+            profileId = parent.profileId,
+            workspaceId = parent.workspaceId,
+            title = cleanTitle,
+            modelBindingId = binding ?: parent.modelBindingId,
+            parentSessionId = parent.id,
+            subagentType = subagentType?.trim()?.takeIf { it.isNotBlank() },
+        )
+        events.append(
+            sessionId = parent.id,
+            turnId = null,
+            messageId = null,
+            type = "subagent.spawned",
+            payloadJson = buildJsonObject {
+                put("id", child.id)
+                put("title", child.title)
+                put("agent", child.subagentType ?: "")
+                put("state", child.subagentState ?: "running")
+            }.toString(),
+        )
+        return child
+    }
+
+    /** 停止子代理当前活跃轮次；子代理本身保留，之后仍可 send 或 del。 */
+    override fun stopSubagent(parentSessionId: String, childSessionId: String): SessionRecord {
+        findSession(parentSessionId)
+        val child = store.findSession(childSessionId)
+            ?: throw SessionException(SessionError("session_not_found", "子代理会话不存在", 404))
+        if (child.parentSessionId != parentSessionId) {
+            throw SessionException(SessionError("not_your_subagent", "只能操作当前会话派生的子代理", 403))
+        }
+        val active = store.listTurns(child.id).firstOrNull {
+            it.status in setOf(
+                TurnStatus.QUEUED, TurnStatus.WAITING_RUNTIME,
+                TurnStatus.RUNNING, TurnStatus.WAITING_APPROVAL,
+            )
+        }
+        if (active != null) cancelTurn(child.id, active.id)
+        store.updateSubagentState(child.id, "stopped")
+        events.append(
+            sessionId = parentSessionId,
+            turnId = null,
+            messageId = null,
+            type = "subagent.stopped",
+            payloadJson = buildJsonObject {
+                put("id", child.id)
+                put("title", child.title)
+                put("agent", child.subagentType ?: "")
+                put("state", "stopped")
+            }.toString(),
+        )
+        return store.findSession(child.id) ?: child
+    }
+
+    override fun listSubagents(parentSessionId: String): List<SessionRecord> {
+        findSession(parentSessionId)
+        val active = runCatching { store.activeTurnStatuses() }.getOrDefault(emptyMap())
+        return store.listSubagentSessions(parentSessionId).map { session ->
+            session.copy(activeTurnStatus = active[session.id])
+        }
     }
 
     override fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord {
@@ -210,7 +300,7 @@ class SessionService(
         }.toString()
         // 首条消息直接当标题，和本地列表一致：创建会话时先看到一句能检索的话，
         // 之后由执行器在轮次结束时调用模型精修。
-        val firstMessage = content.isNotBlank() && store.latestMessages(sessionId, 1).isEmpty()
+        val firstMessage = !request.skipTitleUpdate && content.isNotBlank() && store.latestMessages(sessionId, 1).isEmpty()
         if (firstMessage) {
             val title = TitlePolicy.derive(content)
             if (store.updateSessionTitle(sessionId, title) != null) {

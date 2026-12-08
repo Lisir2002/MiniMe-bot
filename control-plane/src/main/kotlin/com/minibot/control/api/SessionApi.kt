@@ -105,6 +105,31 @@ fun Route.sessionRoutes(
             }
         }
 
+        get("/{id}/subagents") {
+            if (!call.requireSessionDevice(pairingService)) return@get
+            val sessionId = call.sessionId() ?: return@get
+            try {
+                call.respond(sessions.listSubagents(sessionId).map { it.toSummary() })
+            } catch (error: SessionException) {
+                call.respondSessionError(error)
+            }
+        }
+
+        post("/{id}/subagents/{childId}/stop") {
+            if (!call.requireSessionDevice(pairingService)) return@post
+            val sessionId = call.sessionId() ?: return@post
+            val childId = call.parameters["childId"]?.takeIf { it.isNotBlank() }
+            if (childId == null) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_subagent", "Subagent id is required"))
+                return@post
+            }
+            try {
+                call.respond(sessions.stopSubagent(sessionId, childId))
+            } catch (error: SessionException) {
+                call.respondSessionError(error)
+            }
+        }
+
         get("/{id}/snapshot") {
             if (!call.requireSessionDevice(pairingService)) return@get
             val sessionId = call.sessionId() ?: return@get

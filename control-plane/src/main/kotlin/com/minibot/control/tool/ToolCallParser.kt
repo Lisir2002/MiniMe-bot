@@ -46,6 +46,8 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.FS_EDIT -> parseEdit(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.WEB_FETCH -> parseWebFetch(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.MEMORY -> parseMemory(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.TASK -> parseTask(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.MESSAGE_PARENT -> parseMessageParent(call, canonical, turn, session, arguments)
             else -> throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
         }
     }
@@ -205,6 +207,70 @@ object ToolCallParser {
             fileEdit = FileEditRequest(relative, edits),
         )
     }
+
+    private fun parseTask(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val action = arguments.string("action")?.trim()?.lowercase() ?: "create"
+        if (action !in setOf("create", "send", "read", "stop", "del", "list")) {
+            throw ToolException("invalid_arguments", "unsupported task action: $action")
+        }
+        val tasks = arguments["tasks"]?.let { element ->
+            val array = element as? JsonArray ?: throw ToolException("invalid_arguments", "tasks 必须是数组")
+            array.map { raw ->
+                val item = raw as? JsonObject ?: throw ToolException("invalid_arguments", "tasks 元素必须是对象")
+                SubagentTaskInput(
+                    prompt = item["prompt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    description = item["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    agent = item["agent"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                    tier = item["tier"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() },
+                )
+            }
+        }.orEmpty()
+        if (action == "create" && tasks.isEmpty() && arguments.string("prompt").isNullOrBlank()) {
+            throw ToolException("invalid_arguments", "prompt 或 tasks 不能为空")
+        }
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "task $action",
+            cwd = workspaceRoot(session),
+            timeoutMs = 60_000L,
+            subagent = SubagentRequest(
+                action = action,
+                id = arguments.string("id").orEmpty(),
+                description = arguments.string("description").orEmpty(),
+                prompt = arguments.string("prompt").orEmpty(),
+                agent = arguments.string("agent")?.takeIf { it.isNotBlank() },
+                tier = arguments.string("tier")?.takeIf { it.isNotBlank() },
+                tasks = tasks,
+                message = arguments.string("message").orEmpty(),
+            ),
+        )
+    }
+
+    private fun parseMessageParent(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest = request(
+        call = call,
+        canonical = canonical,
+        turn = turn,
+        session = session,
+        command = "messageParent",
+        cwd = workspaceRoot(session),
+        timeoutMs = 30_000L,
+        messageParent = arguments.string("message").orEmpty(),
+    )
 
     private fun parseMemory(
         call: ModelToolCall,
@@ -452,6 +518,8 @@ object ToolCallParser {
         fileEdit: FileEditRequest? = null,
         webFetch: WebFetchRequest? = null,
         memory: CloudMemoryRequest? = null,
+        subagent: SubagentRequest? = null,
+        messageParent: String? = null,
     ): ToolRequest = ToolRequest(
         callId = call.id,
         turnId = turn.id,
@@ -464,6 +532,8 @@ object ToolCallParser {
         fileEdit = fileEdit,
         webFetch = webFetch,
         memory = memory,
+        subagent = subagent,
+        messageParent = messageParent,
     )
 
     /**
@@ -478,6 +548,8 @@ object ToolCallParser {
         if (value.length > 1024) throw ToolException("invalid_path", "path is too long")
         val candidate = when {
             value == "." || value == WORKSPACE -> root
+            // resolveArgPath 可能已经把逻辑路径翻译成真实根；这里不能再把真实根当逻辑路径拼一次。
+            value == root || value.startsWith("$root/") -> value
             value.startsWith("$WORKSPACE/") -> root + value.removePrefix(WORKSPACE)
             value.startsWith("~/workspace") -> root + value.removePrefix("~/workspace")
             value.startsWith("/") -> value

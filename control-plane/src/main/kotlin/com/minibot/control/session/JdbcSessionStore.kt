@@ -1,5 +1,6 @@
 package com.minibot.control.session
 
+import com.minibot.control.tool.ToolException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -47,8 +48,8 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                INSERT INTO sessions (id, profile_id, workspace_id, title, model_binding_id)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO sessions (id, profile_id, workspace_id, title, model_binding_id, root_session_id)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setObject(1, UUID.fromString(sessionId))
@@ -56,10 +57,126 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                 statement.setObject(3, workspaceId?.let(UUID::fromString))
                 statement.setString(4, title)
                 statement.setString(5, modelBindingId)
+                statement.setObject(6, UUID.fromString(sessionId))
                 statement.executeUpdate()
             }
         }
         return findSession(sessionId) ?: error("Session insert did not persist")
+    }
+
+    override fun createSubagentSession(
+        profileId: String,
+        workspaceId: String?,
+        title: String,
+        modelBindingId: String?,
+        parentSessionId: String,
+        subagentType: String?,
+    ): SessionRecord {
+        val sessionId = UUID.randomUUID().toString()
+        dataSource.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                // 名额检查与插入放在同一事务里：按 profile 取事务级 advisory lock，
+                // 多实例同时 create 也不会把 5 个名额撑破。
+                connection.prepareStatement("SELECT pg_advisory_xact_lock(hashtext(?))").use { statement ->
+                    statement.setString(1, profileId)
+                    statement.executeQuery().use { it.next() }
+                }
+                val running = connection.prepareStatement(
+                    """
+                    SELECT count(*) FROM sessions
+                    WHERE profile_id = ? AND subagent_depth > 0 AND subagent_state = 'running'
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setObject(1, UUID.fromString(profileId))
+                    statement.executeQuery().use { result -> if (result.next()) result.getInt(1) else 0 }
+                }
+                if (running >= MAX_RUNNING_SUBAGENTS) {
+                    throw ToolException("MAX_SUBAGENTS_REACHED", "子代理已达上限（每 profile 最多 $MAX_RUNNING_SUBAGENTS 个同时运行）")
+                }
+                val rootSessionId = connection.prepareStatement(
+                    "SELECT COALESCE(root_session_id, id) FROM sessions WHERE id = ?",
+                ).use { statement ->
+                    statement.setObject(1, UUID.fromString(parentSessionId))
+                    statement.executeQuery().use { result ->
+                        if (!result.next()) throw ToolException("SESSION_NOT_FOUND", "父会话不存在")
+                        result.getObject(1).toString()
+                    }
+                }
+                connection.prepareStatement(
+                    """
+                    INSERT INTO sessions (
+                        id, profile_id, workspace_id, title, model_binding_id,
+                        parent_session_id, root_session_id, subagent_depth, subagent_type, subagent_state
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'running')
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setObject(1, UUID.fromString(sessionId))
+                    statement.setObject(2, UUID.fromString(profileId))
+                    statement.setObject(3, workspaceId?.let(UUID::fromString))
+                    statement.setString(4, title)
+                    statement.setString(5, modelBindingId)
+                    statement.setObject(6, UUID.fromString(parentSessionId))
+                    statement.setObject(7, UUID.fromString(rootSessionId))
+                    statement.setString(8, subagentType)
+                    statement.executeUpdate()
+                }
+                connection.commit()
+            } catch (error: Exception) {
+                connection.rollback()
+                throw error
+            }
+        }
+        return findSession(sessionId) ?: error("Subagent session insert did not persist")
+    }
+
+    override fun listSubagentSessions(parentSessionId: String): List<SessionRecord> {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
+                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
+                       s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
+                FROM sessions s
+                LEFT JOIN workspaces w ON w.id = s.workspace_id
+                WHERE s.parent_session_id = ?
+                ORDER BY s.created_at
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(parentSessionId))
+                statement.executeQuery().use { result ->
+                    val out = mutableListOf<SessionRecord>()
+                    while (result.next()) out += result.toSession()
+                    return out
+                }
+            }
+        }
+    }
+
+    override fun updateSubagentState(sessionId: String, state: String) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "UPDATE sessions SET subagent_state = ?, updated_at = now() WHERE id = ?",
+            ).use { statement ->
+                statement.setString(1, state)
+                statement.setObject(2, UUID.fromString(sessionId))
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    override fun countRunningSubagents(profileId: String): Int {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                SELECT count(*) FROM sessions
+                WHERE profile_id = ? AND subagent_depth > 0 AND subagent_state = 'running'
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(profileId))
+                statement.executeQuery().use { result -> return if (result.next()) result.getInt(1) else 0 }
+            }
+        }
     }
 
     override fun updateModelBinding(sessionId: String, modelBindingId: String?) {
@@ -118,9 +235,11 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             connection.prepareStatement(
                 """
                 SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
-                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned
+                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
+                       s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
                 FROM sessions s
                 LEFT JOIN workspaces w ON w.id = s.workspace_id
+                WHERE s.parent_session_id IS NULL
                 ORDER BY s.pinned DESC, s.updated_at DESC
                 """.trimIndent(),
             ).use { statement ->
@@ -138,7 +257,8 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             connection.prepareStatement(
                 """
                 SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
-                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned
+                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
+                       s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
                 FROM sessions s
                 LEFT JOIN workspaces w ON w.id = s.workspace_id
                 WHERE s.id = ?
@@ -832,6 +952,11 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             createdAt = getTimestamp("created_at").toInstant().toString(),
             updatedAt = getTimestamp("updated_at").toInstant().toString(),
             pinned = getBoolean("pinned"),
+            parentSessionId = getObject("parent_session_id")?.toString(),
+            rootSessionId = getObject("root_session_id")?.toString(),
+            subagentDepth = getInt("subagent_depth"),
+            subagentType = getString("subagent_type"),
+            subagentState = getString("subagent_state"),
         )
     }
 
@@ -886,3 +1011,5 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         return value?.toInstant()?.toString()
     }
 }
+
+private const val MAX_RUNNING_SUBAGENTS = 5

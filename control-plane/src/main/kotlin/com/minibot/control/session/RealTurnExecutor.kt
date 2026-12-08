@@ -119,7 +119,7 @@ class RealTurnExecutor(
             val request = ModelCallRequest(
                 model = binding.definition.model,
                 messages = conversation,
-                tools = if (tools != null) ToolCatalog.definitions() else emptyList(),
+                tools = if (tools != null) ToolCatalog.definitions(session) else emptyList(),
                 // 输出上限按上下文预算放大：32K 上下文给 8K，长上下文模型最多给 16K。
                 // 默认的 4K 在生成整文件时会中途截断，工具参数只剩半截。
                 maxTokens = (binding.definition.contextWindow / 4).coerceIn(4_096, 16_384),
@@ -521,9 +521,11 @@ class RealTurnExecutor(
         }
         val history = selected.asReversed()
         val memoryBlock = memories?.systemBlock(session).orEmpty()
-        return if (memoryBlock.isBlank()) history else {
-            listOf(ModelGatewayMessage(role = "system", content = memoryBlock)) + history
+        val systemBlock = buildString {
+            append(CloudPromptService.systemPrompt(session))
+            if (memoryBlock.isNotBlank()) append("\n\n").append(memoryBlock)
         }
+        return listOf(ModelGatewayMessage(role = "system", content = systemBlock)) + history
     }
 
     private fun MessageRecord.toGatewayMessage(session: SessionRecord): ModelGatewayMessage {

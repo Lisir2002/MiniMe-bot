@@ -35,6 +35,10 @@ data class ToolRequest(
     val webFetch: WebFetchRequest? = null,
     /** 非空时由控制面直接读写云端长期记忆。 */
     val memory: CloudMemoryRequest? = null,
+    /** 非空时由控制面执行子代理生命周期操作。 */
+    val subagent: SubagentRequest? = null,
+    /** 子代理向父会话发消息。 */
+    val messageParent: String? = null,
 )
 
 data class ToolResult(

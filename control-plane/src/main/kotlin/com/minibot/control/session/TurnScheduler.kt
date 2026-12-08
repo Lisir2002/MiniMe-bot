@@ -46,6 +46,8 @@ class TurnScheduler(
     private val started = AtomicBoolean(false)
     private val runningJobs = ConcurrentHashMap<String, Job>()
     var approvalStatus: ((String) -> ApprovalStatus?)? = null
+    /** 轮次进入终态后的回调；用于子代理落状态并唤醒父会话。 */
+    var onTurnFinished: ((SessionRecord, TurnRecord, TurnStatus) -> Unit)? = null
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -153,6 +155,7 @@ class TurnScheduler(
                 type = "turn.completed",
                 payloadJson = "{}",
             )
+            runCatching { onTurnFinished?.invoke(session, turn, TurnStatus.COMPLETED) }
         } catch (suspended: TurnSuspended) {
             store.updateTurnStatus(turn.id, TurnStatus.WAITING_APPROVAL)
             events.append(
@@ -178,6 +181,9 @@ class TurnScheduler(
                     type = "turn.interrupted",
                     payloadJson = buildJsonObject { put("reason", "scheduler_cancelled") }.toString(),
                 )
+                runCatching { onTurnFinished?.invoke(session, turn, TurnStatus.INTERRUPTED) }
+            } else {
+                runCatching { onTurnFinished?.invoke(session, turn, TurnStatus.CANCELLED) }
             }
             throw cancelled
         } catch (error: ContainerException) {
@@ -212,5 +218,7 @@ class TurnScheduler(
                 put("message", message)
             }.toString(),
         )
+        val session = runCatching { store.findSession(turn.sessionId) }.getOrNull()
+        if (session != null) runCatching { onTurnFinished?.invoke(session, turn, TurnStatus.FAILED) }
     }
 }

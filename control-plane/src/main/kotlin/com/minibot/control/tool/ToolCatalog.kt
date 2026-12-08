@@ -2,6 +2,9 @@ package com.minibot.control.tool
 
 import com.minibot.control.model.ModelToolDefinition
 import com.minibot.tool.MemoryToolSpec
+import com.minibot.tool.MessageParentToolSpec
+import com.minibot.tool.TaskToolSpec
+import com.minibot.control.session.SessionRecord
 import com.minibot.tool.ParameterType
 import com.minibot.tool.ToolParameter
 import com.minibot.tool.ToolSpec
@@ -173,9 +176,33 @@ object ToolCatalog {
         additionalProperties = false,
     )
 
-    fun specs(): List<ToolSpec> = listOf(readFile, list, search, writeFile, editFile, bash, webFetch, MemoryToolSpec.spec)
+    /** 完整清单用于能力矩阵校验；真实模型请求必须走 [specs] 按会话深度过滤。 */
+    fun specs(): List<ToolSpec> = listOf(
+        readFile, list, search, writeFile, editFile, bash, webFetch, MemoryToolSpec.spec,
+        TaskToolSpec.spec, MessageParentToolSpec.spec,
+    )
+
+    /**
+     * 子代理会话只能看到 messageParent，不能再次 task(create)；
+     * 主会话才看得到 task，避免无限套娃。
+     */
+    fun specs(session: SessionRecord?): List<ToolSpec> {
+        return if (session != null && session.subagentDepth > 0) {
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, MemoryToolSpec.spec, MessageParentToolSpec.spec)
+        } else {
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, MemoryToolSpec.spec, TaskToolSpec.spec)
+        }
+    }
 
     fun definitions(): List<ModelToolDefinition> = specs().map { spec ->
+        ModelToolDefinition(
+            name = spec.name,
+            description = spec.description,
+            parametersJson = spec.toJsonString(),
+        )
+    }
+
+    fun definitions(session: SessionRecord?): List<ModelToolDefinition> = specs(session).map { spec ->
         ModelToolDefinition(
             name = spec.name,
             description = spec.description,

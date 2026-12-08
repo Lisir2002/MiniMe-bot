@@ -10,6 +10,25 @@ interface SessionStore {
         modelBindingId: String? = null,
     ): SessionRecord
 
+    /** 创建子代理会话；父会话必须存在，root 沿父会话继承。 */
+    fun createSubagentSession(
+        profileId: String,
+        workspaceId: String?,
+        title: String,
+        modelBindingId: String?,
+        parentSessionId: String,
+        subagentType: String?,
+    ): SessionRecord
+
+    /** 某个父会话下的直接子代理，按创建时间正序。 */
+    fun listSubagentSessions(parentSessionId: String): List<SessionRecord>
+
+    /** 更新子代理运行状态。 */
+    fun updateSubagentState(sessionId: String, state: String)
+
+    /** 当前 profile 下仍在运行的子代理数量，用于并发名额。 */
+    fun countRunningSubagents(profileId: String): Int
+
     /** 改写会话绑定的模型；null 表示解除绑定。 */
     fun updateModelBinding(sessionId: String, modelBindingId: String?)
 

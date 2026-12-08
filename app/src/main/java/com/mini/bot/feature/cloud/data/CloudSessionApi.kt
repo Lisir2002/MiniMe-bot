@@ -74,6 +74,16 @@ data class CloudSessionSummary(
     val pendingApproval: Boolean = false,
     /** 是否置顶；置顶会话排在列表最前。 */
     val pinned: Boolean = false,
+    /** 子代理会话的父会话；顶层会话为 null。 */
+    val parentSessionId: String? = null,
+    /** 会话树根。 */
+    val rootSessionId: String? = null,
+    /** 0=主会话，1=子代理。 */
+    val subagentDepth: Int = 0,
+    /** 子代理定义名。 */
+    val subagentType: String? = null,
+    /** running / completed / failed / stopped。 */
+    val subagentState: String? = null,
 ) {
     /** 列表分组与本地会话复用同一套行组件，需要这一层转成 [ChatSession]。 */
     fun toChatSession(updatedAtMillis: Long): com.mini.bot.feature.agent.domain.model.ChatSession =
@@ -490,6 +500,9 @@ class CloudSessionApi(context: Context) {
         )
     }
 
+    suspend fun listSubagents(sessionId: String): List<CloudSessionSummary> =
+        json.decodeFromString(getJson("/api/v1/sessions/$sessionId/subagents"))
+
     suspend fun listSessions(): List<CloudSessionSummary> =
         getJson("/api/v1/sessions").let { body ->
             json.decodeFromString(ListSerializer(CloudSessionSummary.serializer()), body)
@@ -630,6 +643,10 @@ class CloudSessionApi(context: Context) {
         getJson("/api/v1/sessions/$sessionId/events?afterSeq=$afterSeq").let { body ->
             json.decodeFromString(ListSerializer(CloudEvent.serializer()), body)
         }
+
+    suspend fun stopSubagent(parentSessionId: String, childId: String) {
+        postJson("/api/v1/sessions/$parentSessionId/subagents/$childId/stop", "{}")
+    }
 
     suspend fun cancelTurn(sessionId: String, turnId: String) {
         postJson("/api/v1/sessions/$sessionId/turns/$turnId/cancel", "{}")

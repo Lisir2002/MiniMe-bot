@@ -41,6 +41,7 @@ class DockerToolExecutor(
     private val maxExecPerContainer: Int = 4,
     private val webFetchService: WebFetchService = WebFetchService(),
     private val memories: CloudMemoryService? = null,
+    private val subagents: CloudTaskService? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -68,8 +69,10 @@ class DockerToolExecutor(
         // 只有 shell 命令需要按内容判风险；文件读写走内核里的固定分类，
         // 读操作永远不会因为文件名里带 sudo 之类的词就被要求审批。
         val canonical = CloudToolNames.canonical(request.tool) ?: request.tool
-        val risk = if (canonical == ToolPolicy.MEMORY &&
-            request.memory?.action in setOf("read", "list")
+        val risk = if (
+            (canonical == ToolPolicy.MEMORY && request.memory?.action in setOf("read", "list")) ||
+            (canonical == ToolPolicy.TASK && request.subagent?.action in setOf("read", "list", "send")) ||
+            canonical == ToolPolicy.MESSAGE_PARENT
         ) {
             ToolRisk.SAFE
         } else {
@@ -168,6 +171,14 @@ class DockerToolExecutor(
             )
         }
 
+        if (request.subagent != null) {
+            return executeTask(turn, session, request, startedAt)
+        }
+
+        if (request.messageParent != null) {
+            return executeMessageParent(turn, session, request, startedAt)
+        }
+
         if (request.memory != null) {
             return executeMemory(turn, session, request, startedAt)
         }
@@ -260,6 +271,62 @@ class DockerToolExecutor(
         } finally {
             output?.close()
             semaphore.release()
+        }
+    }
+
+    private fun executeTask(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val subagent = request.subagent ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = subagents ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val text = service.execute(session, subagent)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = text,
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        }
+    }
+
+    private fun executeMessageParent(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val message = request.messageParent.orEmpty()
+        val service = subagents ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val text = service.messageParent(session, message)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = text,
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
         }
     }
 
@@ -513,6 +580,8 @@ class DockerToolExecutor(
             ToolPolicy.FS_EDIT,
             ToolPolicy.WEB_FETCH,
             ToolPolicy.MEMORY,
+            ToolPolicy.TASK,
+            ToolPolicy.MESSAGE_PARENT,
         )
     }
 }

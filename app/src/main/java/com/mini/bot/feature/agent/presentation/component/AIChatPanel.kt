@@ -1683,8 +1683,12 @@ fun AIChatPanel(
         LocalAttachmentOpener provides attachmentOpener,
         LocalSubAgentCardHost provides SubAgentCardHost(
             states = subAgentCards,
-            onOpen = { id -> viewModel.selectSession(id) },
-            onStop = { id -> viewModel.stopAgentSession(id) }
+            onOpen = { id ->
+                if (activeCloudSession != null) viewModel.openCloudSubagent(id) else viewModel.selectSession(id)
+            },
+            onStop = { id ->
+                if (activeCloudSession != null) viewModel.stopCloudSubagent(id) else viewModel.stopAgentSession(id)
+            }
         )
     ) {
         Scaffold(

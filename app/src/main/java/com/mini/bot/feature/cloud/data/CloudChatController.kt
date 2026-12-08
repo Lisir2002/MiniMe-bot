@@ -5,6 +5,8 @@ import com.mini.bot.feature.agent.presentation.MessageRole
 import com.mini.bot.feature.agent.presentation.AgentAttachment
 import com.mini.bot.feature.agent.presentation.AgentUIMessage
 import com.mini.bot.feature.agent.presentation.MessageOrigin
+import com.mini.bot.feature.agent.presentation.SubAgentCardState
+import com.mini.bot.feature.agent.presentation.SubAgentCardStatus
 import com.minibot.kernel.TurnEventTypes
 import com.minibot.kernel.TurnStates
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +48,10 @@ data class CloudChatState(
     val modelBindingId: String? = null,
     val pendingApproval: CloudPendingApproval? = null,
     val error: String? = null,
+    /** 子代理卡片实时状态，和本地 SubAgentCardHost 使用同一模型。 */
+    val subAgentCards: Map<String, SubAgentCardState> = emptyMap(),
+    /** 子会话摘要，供卡片点击直接打开子会话。 */
+    val subagentSessions: Map<String, CloudSessionSummary> = emptyMap(),
 )
 
 /**
@@ -85,6 +91,33 @@ class CloudChatController(
 
     val isConfigured: Boolean
         get() = api.isConfigured
+
+    /** 打开一个子代理会话；父会话仍留在主列表，卡片点击走这里。 */
+    fun openSubagent(id: String) {
+        val session = _state.value.subagentSessions[id] ?: return
+        open(session)
+    }
+
+    /** 停止子代理当前轮次；卡片立刻标记为已停止，具体结果由服务端事件校正。 */
+    fun stopSubagent(id: String) {
+        val child = _state.value.subagentSessions[id] ?: return
+        val parentId = child.parentSessionId ?: return
+        scope.launch {
+            runCatching { api.stopSubagent(parentId, id) }
+                .onSuccess {
+                    val card = _state.value.subAgentCards[id]
+                    if (card != null) {
+                        _state.value = _state.value.copy(
+                            subAgentCards = _state.value.subAgentCards + (id to card.copy(
+                                status = SubAgentCardStatus.STOPPED,
+                                elapsedMs = System.currentTimeMillis() - card.startedAt,
+                            )),
+                        )
+                    }
+                }
+                .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+        }
+    }
 
     fun open(session: CloudSessionSummary) {
         val currentId = _state.value.session?.id
@@ -140,6 +173,7 @@ class CloudChatController(
                 if (history.isSuccess) {
                     rebuildFromEvents(history.getOrThrow())
                     fullyLoaded = true
+            loadSubagents(session)
                     _state.value = _state.value.copy(messages = items.toUiMessages(), loading = false)
                 } else {
                     _state.value = _state.value.copy(
@@ -283,12 +317,17 @@ class CloudChatController(
         items = fresh
         lastSeq = seq
         runningTurnId = null
+        val cards = emptyMap<String, SubAgentCardState>().toMutableMap()
+        val sessions = emptyMap<String, CloudSessionSummary>().toMutableMap()
+        events.sortedBy { it.seq }.forEach { applySubagentEvent(cards, sessions, it) }
         val pending = items.lastOrNull {
             it.kind == CloudChatItem.Kind.Approval && it.status == "PENDING"
         }
         _state.value = _state.value.copy(
             messages = items.toUiMessages(),
             running = running,
+            subAgentCards = cards.toMap(),
+            subagentSessions = sessions.toMap(),
             pendingApproval = pending?.let {
                 CloudPendingApproval(
                     turnId = it.turnId,
@@ -579,6 +618,95 @@ class CloudChatController(
         }
     }
 
+    private fun currentCards(): Map<String, SubAgentCardState> =
+        _state.value.subAgentCards
+
+    private fun currentSubSessions(): Map<String, CloudSessionSummary> =
+        _state.value.subagentSessions
+
+    /** 子代理事件与服务端子会话列表共同维护卡片；历史回放和实时增量走同一条路径。 */
+    private fun applySubagentEvent(
+        cards: MutableMap<String, SubAgentCardState>,
+        sessions: MutableMap<String, CloudSessionSummary>,
+        event: CloudEvent,
+    ) {
+        val type = event.type
+        if (type !in SUBAGENT_EVENT_TYPES) return
+        val payload = event.payload ?: return
+        val id = payload.textValue("id") ?: return
+        if (type == "subagent.deleted") {
+            cards.remove(id)
+            sessions.remove(id)
+            return
+        }
+        val title = payload.textValue("title").orEmpty()
+        val state = payload.textValue("state").orEmpty()
+        val excerpt = payload.textValue("excerpt")
+            ?: payload.textValue("message")?.takeIf { it.isNotBlank() }
+        val existing = cards[id]
+        val card = existing ?: SubAgentCardState(
+            subSessionId = id,
+            title = title,
+            startedAt = event.createdAtMillis() ?: System.currentTimeMillis(),
+        )
+        val status = when (state) {
+            "completed" -> SubAgentCardStatus.COMPLETED
+            "failed" -> SubAgentCardStatus.FAILED
+            "stopped" -> SubAgentCardStatus.STOPPED
+            else -> SubAgentCardStatus.RUNNING
+        }
+        val now = event.createdAtMillis() ?: System.currentTimeMillis()
+        cards[id] = card.copy(
+            title = title.ifBlank { card.title },
+            agentName = payload.textValue("agent")?.takeIf { it.isNotBlank() } ?: card.agentName,
+            status = status,
+            excerpt = excerpt ?: card.excerpt,
+            elapsedMs = if (status == SubAgentCardStatus.RUNNING) card.elapsedMs else now - card.startedAt,
+        )
+        val session = sessions[id] ?: _state.value.session?.let { parent ->
+            CloudSessionSummary(
+                id = id,
+                profileId = parent.profileId,
+                workspaceId = parent.workspaceId,
+                workspacePath = parent.workspacePath,
+                title = title.ifBlank { "子代理任务" },
+                parentSessionId = parent.id,
+            )
+        }
+        if (session != null) {
+            sessions[id] = session.copy(title = title.ifBlank { session.title })
+        }
+    }
+
+    private fun CloudEvent.createdAtMillis(): Long? =
+        runCatching { java.time.Instant.parse(createdAt).toEpochMilli() }.getOrNull()
+
+    private suspend fun loadSubagents(session: CloudSessionSummary) {
+        if (session.id.isBlank()) return
+        val children = runCatching { api.listSubagents(session.id) }.getOrDefault(emptyList())
+        if (_state.value.session?.id != session.id) return
+        val cards = children.map { child ->
+            val existing = _state.value.subAgentCards[child.id]
+            child.id to (existing ?: SubAgentCardState(
+                subSessionId = child.id,
+                agentName = child.subagentType,
+                title = child.title,
+                status = when (child.subagentState) {
+                    "completed" -> SubAgentCardStatus.COMPLETED
+                    "failed" -> SubAgentCardStatus.FAILED
+                    "stopped" -> SubAgentCardStatus.STOPPED
+                    else -> SubAgentCardStatus.RUNNING
+                },
+                startedAt = runCatching { java.time.Instant.parse(child.createdAt).toEpochMilli() }
+                    .getOrDefault(System.currentTimeMillis()),
+            ))
+        }.toMap()
+        _state.value = _state.value.copy(
+            subAgentCards = _state.value.subAgentCards + cards,
+            subagentSessions = _state.value.subagentSessions + children.associateBy { it.id },
+        )
+    }
+
     private fun applyEvent(event: CloudEvent) {
         if (event.seq in 1..lastSeq) return
         if (event.seq > lastSeq) lastSeq = event.seq
@@ -622,8 +750,13 @@ class CloudChatController(
         } else {
             null
         }
+        val cards = currentCards().toMutableMap()
+        val subSessions = currentSubSessions().toMutableMap()
+        applySubagentEvent(cards, subSessions, event)
         val current = _state.value
         _state.value = current.copy(
+            subAgentCards = cards.toMap(),
+            subagentSessions = subSessions.toMap(),
             session = if (!renamedTitle.isNullOrBlank() && current.session != null) {
                 current.session.copy(title = renamedTitle)
             } else {
@@ -706,6 +839,7 @@ class CloudChatController(
                 role = MessageRole.ASSISTANT,
                 content = item.text,
                 timestamp = timestamp,
+                isBackgroundNotification = true,
                 origin = MessageOrigin.CLOUD,
             )
             // 审批不走消息流：由聊天页在输入框上方单独渲染决策条。
@@ -728,6 +862,10 @@ class CloudChatController(
     private fun Throwable.describe(): String = message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
 
     private companion object {
+        val SUBAGENT_EVENT_TYPES = setOf(
+            "subagent.spawned", "subagent.state", "subagent.completed", "subagent.failed",
+            "subagent.stopped", "subagent.message", "subagent.deleted",
+        )
         /** 与服务端 `/sessions/{id}/events` 的默认单页上限保持一致。 */
         const val EVENT_PAGE_SIZE = 500
 

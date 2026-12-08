@@ -33,6 +33,45 @@ class FakeSessionStore : SessionStore {
         return session
     }
 
+    override fun createSubagentSession(
+        profileId: String,
+        workspaceId: String?,
+        title: String,
+        modelBindingId: String?,
+        parentSessionId: String,
+        subagentType: String?,
+    ): SessionRecord {
+        val parent = sessions.getValue(parentSessionId)
+        val session = SessionRecord(
+            id = UUID.randomUUID().toString(),
+            profileId = profileId,
+            workspaceId = workspaceId,
+            title = title,
+            modelBindingId = modelBindingId,
+            lastSeq = 0,
+            createdAt = Instant.now().toString(),
+            updatedAt = Instant.now().toString(),
+            parentSessionId = parentSessionId,
+            rootSessionId = parent.rootSessionId ?: parent.id,
+            subagentDepth = parent.subagentDepth + 1,
+            subagentType = subagentType,
+            subagentState = "running",
+        )
+        sessions[session.id] = session
+        return session
+    }
+
+    override fun listSubagentSessions(parentSessionId: String): List<SessionRecord> =
+        sessions.values.filter { it.parentSessionId == parentSessionId }.sortedBy { it.createdAt }
+
+    override fun updateSubagentState(sessionId: String, state: String) {
+        val session = sessions[sessionId] ?: return
+        sessions[sessionId] = session.copy(subagentState = state)
+    }
+
+    override fun countRunningSubagents(profileId: String): Int =
+        sessions.values.count { it.profileId == profileId && it.subagentDepth > 0 && it.subagentState == "running" }
+
     override fun updateModelBinding(sessionId: String, modelBindingId: String?) {
         val session = sessions[sessionId] ?: return
         sessions[sessionId] = session.copy(modelBindingId = modelBindingId)
