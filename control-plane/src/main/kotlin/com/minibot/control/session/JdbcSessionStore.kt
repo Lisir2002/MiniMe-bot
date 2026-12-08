@@ -135,7 +135,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             connection.prepareStatement(
                 """
                 SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
-                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
+                       s.title, s.model_binding_id, s.compaction_model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
                        s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
                 FROM sessions s
                 LEFT JOIN workspaces w ON w.id = s.workspace_id
@@ -193,6 +193,18 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         }
     }
 
+    override fun updateCompactionModelBinding(sessionId: String, modelBindingId: String?) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "UPDATE sessions SET compaction_model_binding_id = ?, updated_at = now() WHERE id = ?",
+            ).use { statement ->
+                statement.setString(1, modelBindingId)
+                statement.setObject(2, UUID.fromString(sessionId))
+                statement.executeUpdate()
+            }
+        }
+    }
+
     override fun updateSessionTitle(sessionId: String, title: String): SessionRecord? {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
@@ -235,7 +247,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             connection.prepareStatement(
                 """
                 SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
-                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
+                       s.title, s.model_binding_id, s.compaction_model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
                        s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
                 FROM sessions s
                 LEFT JOIN workspaces w ON w.id = s.workspace_id
@@ -257,7 +269,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             connection.prepareStatement(
                 """
                 SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
-                       s.title, s.model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
+                       s.title, s.model_binding_id, s.compaction_model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
                        s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
                 FROM sessions s
                 LEFT JOIN workspaces w ON w.id = s.workspace_id
@@ -645,10 +657,10 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                SELECT id, session_id, turn_id, role, content, content_json, created_at
+                SELECT id, session_id, turn_id, role, content, content_json, created_at, seq
                 FROM messages
                 WHERE session_id = ?
-                ORDER BY created_at DESC
+                ORDER BY seq DESC
                 LIMIT ?
                 """.trimIndent(),
             ).use { statement ->
@@ -659,6 +671,128 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                     while (result.next()) messages += result.toMessage()
                     return messages.reversed()
                 }
+            }
+        }
+    }
+
+    override fun allMessages(sessionId: String): List<MessageRecord> {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                SELECT id, session_id, turn_id, role, content, content_json, created_at, seq
+                FROM messages
+                WHERE session_id = ?
+                ORDER BY seq ASC
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(sessionId))
+                statement.executeQuery().use { result ->
+                    val messages = mutableListOf<MessageRecord>()
+                    while (result.next()) messages += result.toMessage()
+                    return messages
+                }
+            }
+        }
+    }
+
+    override fun latestCompaction(sessionId: String): SessionCompaction? {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                SELECT id, session_id, summary, covers_message_id, covers_seq,
+                       covered_message_count, tokens_before, tokens_after, summary_tokens, created_at
+                FROM session_compactions
+                WHERE session_id = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(sessionId))
+                statement.executeQuery().use { result ->
+                    return if (result.next()) result.toCompaction() else null
+                }
+            }
+        }
+    }
+
+    override fun insertCompaction(
+        sessionId: String,
+        summary: String,
+        coversMessage: MessageRecord,
+        coveredMessageCount: Int,
+        tokensBefore: Int,
+        tokensAfter: Int,
+        summaryTokens: Int,
+        expectedLatestId: String?,
+    ): SessionCompaction {
+        dataSource.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                val actualLatest = connection.prepareStatement(
+                    """
+                    SELECT id FROM session_compactions
+                    WHERE session_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 1
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setObject(1, UUID.fromString(sessionId))
+                    statement.executeQuery().use { result ->
+                        if (result.next()) result.getObject("id").toString() else null
+                    }
+                }
+                check(actualLatest == expectedLatestId) { "Compaction checkpoint changed while summarizing" }
+                val compaction = connection.prepareStatement(
+                    """
+                    INSERT INTO session_compactions (
+                        session_id, summary, covers_message_id, covers_seq,
+                        covered_message_count, tokens_before, tokens_after, summary_tokens
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING id, session_id, summary, covers_message_id, covers_seq,
+                              covered_message_count, tokens_before, tokens_after, summary_tokens, created_at
+                    """.trimIndent(),
+                ).use { statement ->
+                    statement.setObject(1, UUID.fromString(sessionId))
+                    statement.setString(2, summary)
+                    statement.setObject(3, UUID.fromString(coversMessage.id))
+                    statement.setLong(4, coversMessage.seq)
+                    statement.setInt(5, coveredMessageCount)
+                    statement.setInt(6, tokensBefore)
+                    statement.setInt(7, tokensAfter)
+                    statement.setInt(8, summaryTokens)
+                    statement.executeQuery().use { result ->
+                        check(result.next()) { "Compaction insert did not persist" }
+                        result.toCompaction()
+                    }
+                }
+                connection.commit()
+                return compaction
+            } catch (error: Exception) {
+                connection.rollback()
+                throw error
+            }
+        }
+    }
+
+    override fun pruneCompactions(sessionId: String, keep: Int) {
+        if (keep < 1) return
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                DELETE FROM session_compactions
+                WHERE session_id = ?
+                  AND id NOT IN (
+                    SELECT id FROM session_compactions
+                    WHERE session_id = ?
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                  )
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(sessionId))
+                statement.setObject(2, UUID.fromString(sessionId))
+                statement.setInt(3, keep)
+                statement.executeUpdate()
             }
         }
     }
@@ -891,7 +1025,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
     private fun selectMessage(connection: Connection, messageId: String): MessageRecord? {
         connection.prepareStatement(
             """
-            SELECT id, session_id, turn_id, role, content, content_json, created_at
+            SELECT id, session_id, turn_id, role, content, content_json, created_at, seq
             FROM messages
             WHERE id = ?
             """.trimIndent(),
@@ -948,6 +1082,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             workspacePath = getString("workspace_path"),
             title = getString("title"),
             modelBindingId = getString("model_binding_id"),
+            compactionModelBindingId = getString("compaction_model_binding_id"),
             lastSeq = getLong("last_seq"),
             createdAt = getTimestamp("created_at").toInstant().toString(),
             updatedAt = getTimestamp("updated_at").toInstant().toString(),
@@ -984,6 +1119,22 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             role = getString("role"),
             content = getString("content"),
             contentJson = getString("content_json") ?: "{}",
+            createdAt = getTimestamp("created_at").toInstant().toString(),
+            seq = getLong("seq"),
+        )
+    }
+
+    private fun ResultSet.toCompaction(): SessionCompaction {
+        return SessionCompaction(
+            id = getObject("id").toString(),
+            sessionId = getObject("session_id").toString(),
+            summary = getString("summary"),
+            coversMessageId = getObject("covers_message_id")?.toString(),
+            coversSeq = getLong("covers_seq"),
+            coveredMessageCount = getInt("covered_message_count"),
+            tokensBefore = getInt("tokens_before"),
+            tokensAfter = getInt("tokens_after"),
+            summaryTokens = getInt("summary_tokens"),
             createdAt = getTimestamp("created_at").toInstant().toString(),
         )
     }

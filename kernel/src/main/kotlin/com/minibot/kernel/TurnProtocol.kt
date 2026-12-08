@@ -48,6 +48,11 @@ object TurnEventTypes {
 
     /** 会话标题被改写（首条消息派生或轮次结束后精修）。 */
     const val SESSION_RENAMED = "session.renamed"
+
+    /** 上下文压缩进度；只用于观测，不改变聊天记录的可见内容。 */
+    const val CONTEXT_COMPACTION_STARTED = "context.compaction.started"
+    const val CONTEXT_COMPACTION_FINISHED = "context.compaction.finished"
+    const val CONTEXT_COMPACTION_FAILED = "context.compaction.failed"
 }
 
 /**

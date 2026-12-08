@@ -7,6 +7,7 @@ import java.time.format.DateTimeFormatter
 object CloudPromptService {
     private val mainBase: String by lazy { load("prompts/cloud-main.md") }
     private val subagentBase: String by lazy { load("prompts/cloud-subagent.md") }
+    private val compactSummary: String by lazy { load("prompts/cloud-compact-summary.md") }
 
     fun systemPrompt(session: SessionRecord, vision: Boolean = true): String {
         val workspace = session.workspacePath?.trimEnd('/')?.ifBlank { "/workspace" } ?: "/workspace"
@@ -34,6 +35,9 @@ object CloudPromptService {
             }
         }
     }
+
+    /** 压缩摘要提示词；和本地 compact-summary 同源语义，去掉 Markdown 注释后使用。 */
+    fun compactionPrompt(): String = compactSummary.replace(Regex("(?s)^\\s*<!--.*?-->\\s*"), "")
 
     /** 非视觉模型明确告知图片已转文字，避免模型把“看不到图”当成环境缺少 OCR。 */
     private fun visionBlock(vision: Boolean): String {

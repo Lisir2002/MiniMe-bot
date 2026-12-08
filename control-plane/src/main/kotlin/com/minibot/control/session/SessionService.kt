@@ -35,6 +35,9 @@ interface SessionOperations {
     /** 切换会话使用的模型绑定；下一轮生效，不中断进行中的轮次。 */
     fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord
 
+    /** 设置专用压缩模型；null 表示跟随聊天模型。 */
+    fun setCompactionModelBinding(sessionId: String, modelBindingId: String?): SessionRecord
+
     /** 重命名会话；返回更新后的记录，失败抛 [SessionException]。 */
     fun renameSession(sessionId: String, title: String): SessionRecord
 
@@ -211,6 +214,22 @@ class SessionService(
         return findSession(sessionId)
     }
 
+    override fun setCompactionModelBinding(sessionId: String, modelBindingId: String?): SessionRecord {
+        val session = findSession(sessionId)
+        val binding = modelBindingId?.trim()?.takeIf { it.isNotBlank() }
+        if (binding != null && models != null) {
+            try {
+                models.resolve(binding, session.profileId)
+            } catch (error: ModelException) {
+                throw SessionException(
+                    SessionError(code = error.code, message = error.message ?: "Model binding is unavailable", status = error.status),
+                )
+            }
+        }
+        store.updateCompactionModelBinding(sessionId, binding)
+        return findSession(sessionId)
+    }
+
     override fun listSessions(): List<SessionRecord> {
         val active = runCatching { store.activeTurnStatuses() }.getOrDefault(emptyMap())
         val pending = runCatching { store.sessionsWithPendingApproval() }.getOrDefault(emptySet())
@@ -300,7 +319,8 @@ class SessionService(
         }.toString()
         // 首条消息直接当标题，和本地列表一致：创建会话时先看到一句能检索的话，
         // 之后由执行器在轮次结束时调用模型精修。
-        val firstMessage = !request.skipTitleUpdate && content.isNotBlank() && store.latestMessages(sessionId, 1).isEmpty()
+        val firstMessage = !request.skipTitleUpdate && content.isNotBlank() &&
+            content.trim() != "/compress" && store.latestMessages(sessionId, 1).isEmpty()
         if (firstMessage) {
             val title = TitlePolicy.derive(content)
             if (store.updateSessionTitle(sessionId, title) != null) {

@@ -269,14 +269,15 @@ class JdbcModelStore(private val dataSource: DataSource) : ModelStore {
         latencyMs: Long,
         status: String,
         errorCode: String?,
+        kind: String,
     ) {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
                 INSERT INTO model_calls (
                     session_id, turn_id, binding_id, provider, model,
-                    input_tokens, output_tokens, latency_ms, status, error_code
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    input_tokens, output_tokens, latency_ms, status, error_code, kind
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setObject(1, sessionId?.let(UUID::fromString))
@@ -289,6 +290,7 @@ class JdbcModelStore(private val dataSource: DataSource) : ModelStore {
                 statement.setLong(8, latencyMs)
                 statement.setString(9, status)
                 statement.setString(10, errorCode)
+                statement.setString(11, kind)
                 statement.executeUpdate()
             }
         }

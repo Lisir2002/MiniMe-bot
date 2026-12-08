@@ -9,7 +9,9 @@ class FakeSessionStore : SessionStore {
     private val messages = mutableMapOf<String, MessageRecord>()
     private val eventLog = mutableListOf<StoredEvent>()
     private val checkpoints = mutableMapOf<String, TurnCheckpoint>()
+    private val compactions = mutableMapOf<String, MutableList<SessionCompaction>>()
     private var order = 0L
+    private var messageOrder = 0L
 
     override fun ensureDefaultWorkspace(profileId: String): String = "workspace-$profileId"
 
@@ -77,6 +79,11 @@ class FakeSessionStore : SessionStore {
         sessions[sessionId] = session.copy(modelBindingId = modelBindingId)
     }
 
+    override fun updateCompactionModelBinding(sessionId: String, modelBindingId: String?) {
+        val session = sessions[sessionId] ?: return
+        sessions[sessionId] = session.copy(compactionModelBindingId = modelBindingId)
+    }
+
     override fun updateSessionTitle(sessionId: String, title: String): SessionRecord? {
         val session = sessions[sessionId] ?: return null
         val updated = session.copy(title = title)
@@ -96,6 +103,7 @@ class FakeSessionStore : SessionStore {
         turns.values.filter { it.sessionId == sessionId }.forEach { turns.remove(it.id) }
         messages.values.filter { it.sessionId == sessionId }.forEach { messages.remove(it.id) }
         eventLog.removeAll { it.sessionId == sessionId }
+        compactions.remove(sessionId)
         return existed
     }
 
@@ -155,6 +163,7 @@ class FakeSessionStore : SessionStore {
             content = content,
             contentJson = contentJson,
             createdAt = createdAt,
+            seq = ++messageOrder,
         )
         val turnEvent = StoredEvent(
             id = UUID.randomUUID().toString(),
@@ -249,6 +258,7 @@ class FakeSessionStore : SessionStore {
             content = content,
             contentJson = contentJson,
             createdAt = Instant.now().toString(),
+            seq = ++messageOrder,
         )
         messages[id] = message
         return message
@@ -271,8 +281,47 @@ class FakeSessionStore : SessionStore {
     override fun latestMessages(sessionId: String, limit: Int): List<MessageRecord> {
         return messages.values
             .filter { it.sessionId == sessionId }
-            .sortedBy { it.createdAt }
+            .sortedBy { it.seq }
             .takeLast(limit)
+    }
+
+    override fun allMessages(sessionId: String): List<MessageRecord> =
+        messages.values.filter { it.sessionId == sessionId }.sortedBy { it.seq }
+
+    override fun latestCompaction(sessionId: String): SessionCompaction? =
+        compactions[sessionId]?.lastOrNull()
+
+    override fun insertCompaction(
+        sessionId: String,
+        summary: String,
+        coversMessage: MessageRecord,
+        coveredMessageCount: Int,
+        tokensBefore: Int,
+        tokensAfter: Int,
+        summaryTokens: Int,
+        expectedLatestId: String?,
+    ): SessionCompaction {
+        val list = compactions.getOrPut(sessionId) { mutableListOf() }
+        check(list.lastOrNull()?.id == expectedLatestId) { "Compaction checkpoint changed" }
+        val compaction = SessionCompaction(
+            id = UUID.randomUUID().toString(),
+            sessionId = sessionId,
+            summary = summary,
+            coversMessageId = coversMessage.id,
+            coversSeq = coversMessage.seq,
+            coveredMessageCount = coveredMessageCount,
+            tokensBefore = tokensBefore,
+            tokensAfter = tokensAfter,
+            summaryTokens = summaryTokens,
+            createdAt = Instant.now().toString(),
+        )
+        list += compaction
+        return compaction
+    }
+
+    override fun pruneCompactions(sessionId: String, keep: Int) {
+        val list = compactions[sessionId] ?: return
+        while (list.size > keep) list.removeAt(0)
     }
 
     override fun appendEvent(

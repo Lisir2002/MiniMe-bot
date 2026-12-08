@@ -42,6 +42,11 @@ data class TurnCreatedResponse(
 )
 
 @Serializable
+data class SetSessionCompactionModelBindingRequest(
+    val modelBindingId: String? = null,
+)
+
+@Serializable
 data class SetSessionModelBindingRequest(
     val modelBindingId: String? = null,
 )
@@ -153,6 +158,17 @@ fun Route.sessionRoutes(
                         status = creation.turn.status.name,
                     ),
                 )
+            } catch (error: SessionException) {
+                call.respondSessionError(error)
+            }
+        }
+
+        post("/{id}/compaction-model-binding") {
+            if (!call.requireSessionDevice(pairingService)) return@post
+            val sessionId = call.sessionId() ?: return@post
+            val request = call.receive<SetSessionCompactionModelBindingRequest>()
+            try {
+                call.respond(sessions.setCompactionModelBinding(sessionId, request.modelBindingId))
             } catch (error: SessionException) {
                 call.respondSessionError(error)
             }

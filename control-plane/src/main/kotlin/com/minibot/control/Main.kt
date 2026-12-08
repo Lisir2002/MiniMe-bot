@@ -137,6 +137,13 @@ fun main(args: Array<String>) {
         browsers = browserService,
         imageText = imageTextService,
     )
+    val contextCompactor = com.minibot.control.session.CloudContextCompactor(
+        store = sessionStore,
+        models = modelService,
+        gateway = modelGateway,
+        events = eventStore,
+        thresholdPercent = config.compactionThresholdPercent,
+    )
     val turnScheduler = TurnScheduler(
         store = sessionStore,
         events = eventStore,
@@ -151,6 +158,7 @@ fun main(args: Array<String>) {
             imageText = imageTextService,
             maxModelSteps = config.maxModelSteps,
             memories = memoryService,
+            compactor = contextCompactor,
         ),
     )
     val sessionService = SessionService(

@@ -24,6 +24,8 @@ data class AppConfig(
     val publicUrl: String? = null,
     val domain: String? = null,
     val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
+    /** 上下文压缩触发线：输入预算的百分比，和本地默认 85% 一致。 */
+    val compactionThresholdPercent: Int = DEFAULT_COMPACTION_THRESHOLD_PERCENT,
 ) {
     companion object {
         /**
@@ -32,6 +34,7 @@ data class AppConfig(
          */
         const val DEFAULT_MAX_MODEL_STEPS = 0
         const val MAX_MODEL_STEPS_LIMIT = 1000
+        const val DEFAULT_COMPACTION_THRESHOLD_PERCENT = 85
 
         fun fromEnv(env: Map<String, String> = System.getenv()): AppConfig {
             val dataDir = Paths.get(env["MINIBOT_DATA_DIR"] ?: "/var/lib/minibot")
@@ -63,6 +66,8 @@ data class AppConfig(
                 domain = env["MINIBOT_DOMAIN"]?.trim()?.takeIf { it.isNotBlank() },
                 maxModelSteps = (env["MINIBOT_MAX_MODEL_STEPS"]?.toIntOrNull()
                     ?: DEFAULT_MAX_MODEL_STEPS).coerceIn(0, MAX_MODEL_STEPS_LIMIT),
+                compactionThresholdPercent = (env["MINIBOT_COMPACTION_THRESHOLD_PERCENT"]?.toIntOrNull()
+                    ?: DEFAULT_COMPACTION_THRESHOLD_PERCENT).coerceIn(1, 100),
             )
         }
     }

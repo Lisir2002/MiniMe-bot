@@ -2,6 +2,7 @@ package com.minibot.control.session
 
 import com.minibot.control.container.ImageTextService
 import com.minibot.control.model.ModelCallRequest
+import com.minibot.control.model.ModelCallResult
 import com.minibot.control.model.ModelCapabilities
 import com.minibot.control.model.ModelException
 import com.minibot.control.model.ModelGateway
@@ -10,6 +11,7 @@ import com.minibot.control.model.ModelImage
 import com.minibot.control.container.ContainerFileService
 import com.minibot.control.model.ModelService
 import com.minibot.control.model.ModelToolCall
+import com.minibot.control.model.ModelToolDefinition
 import com.minibot.control.model.ResolvedModelBinding
 import com.minibot.control.tool.ToolCallParser
 import com.minibot.control.tool.ToolCallTextParser
@@ -52,6 +54,7 @@ class RealTurnExecutor(
     private val imageText: ImageTextService? = null,
     private val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
     private val memories: com.minibot.control.tool.CloudMemoryService? = null,
+    private val compactor: CloudContextCompactor? = null,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
     private val logger = LoggerFactory.getLogger(RealTurnExecutor::class.java)
@@ -61,9 +64,16 @@ class RealTurnExecutor(
             ?: throw ModelException("binding_unavailable", "This session has no model binding", 409)
         val binding = models.resolve(bindingId, session.profileId)
         val vision = ModelCapabilities.supportsVision(binding.definition)
+        val toolDefinitions = if (tools != null) ToolCatalog.definitions(session) else emptyList()
         val conversation = buildHistory(session, binding.definition.contextWindow, vision).toMutableList()
 
+        if (isCompressCommand(session)) {
+            executeManualCompaction(turn, session, binding, vision, toolDefinitions)
+            return
+        }
+
         var step = 0
+        var lastInputTokens = 0
         val checkpoint = store.findCheckpoint(turn.id)
         if (checkpoint != null) {
             val payload = runCatching { json.parseToJsonElement(checkpoint.payloadJson).jsonObject }.getOrNull()
@@ -120,36 +130,94 @@ class RealTurnExecutor(
                 turnId = turn.id,
                 messageId = messageId,
             )
+            // 自动压缩：在每次模型调用前检查完整历史。压缩只追加检查点，
+            // 原始消息不删不改；成功后重算本轮要发送的上下文。
+            val compaction = compactor?.compactIfNeeded(
+                session = session,
+                binding = binding,
+                systemPrompt = systemBlock(session, vision),
+                tools = toolDefinitions,
+                force = false,
+                currentInputTokens = lastInputTokens,
+                turnId = turn.id,
+            )
+            if (compaction?.compacted == true) {
+                conversation.clear()
+                conversation.addAll(buildHistory(session, binding.definition.contextWindow, vision))
+                lastInputTokens = 0
+            }
             val request = ModelCallRequest(
                 model = binding.definition.model,
                 messages = conversation,
-                tools = if (tools != null) ToolCatalog.definitions(session) else emptyList(),
+                tools = toolDefinitions,
                 // 输出上限按上下文预算放大：32K 上下文给 8K，长上下文模型最多给 16K。
                 // 默认的 4K 在生成整文件时会中途截断，工具参数只剩半截。
                 maxTokens = (binding.definition.contextWindow / 4).coerceIn(4_096, 16_384),
             )
-            val firstResult = try {
-                gateway.stream(binding = binding, request = request) { delta ->
-                    buffer.append(delta)
-                }
-            } catch (error: Exception) {
-                val modelError = error as? ModelException
-                // 首字超时通常是上下文预填充过重。先去掉旧工具输出再试一次，
-                // 第二次仍超时就把错误抛给用户，不再无限“正在思考”。
-                if (modelError?.code == "first_token_timeout" && buffer.totalText.isEmpty()) {
-                    logger.warn("Model first token timeout, retrying with compact context: session={}", session.id)
-                    conversation.clear()
-                    conversation.addAll(buildHistory(session, binding.definition.contextWindow, vision, compact = true))
-                    try {
-                        gateway.stream(binding = binding, request = request.copy(messages = conversation)) { delta ->
-                            buffer.append(delta)
-                        }
-                    } catch (retryError: Exception) {
-                        buffer.flush()
-                        recordFailedCall(binding, session, turn, retryError)
-                        throw retryError
+            var overflowRecoveryAttempted = false
+            var firstTokenRetryAttempted = false
+            var firstResult: ModelCallResult? = null
+            while (firstResult == null) {
+                try {
+                    firstResult = gateway.stream(binding = binding, request = request.copy(messages = conversation)) { delta ->
+                        buffer.append(delta)
                     }
-                } else {
+                } catch (error: Exception) {
+                    val modelError = error as? ModelException
+                    // 首字超时通常是上下文预填充过重：先真实压缩一次并重算上下文；
+                    // 压缩不了或压缩失败时，退回旧的临时裁剪，保证不再无限“正在思考”。
+                    if (modelError?.code == "first_token_timeout" && buffer.totalText.isEmpty() &&
+                        !firstTokenRetryAttempted
+                    ) {
+                        firstTokenRetryAttempted = true
+                        logger.warn("Model first token timeout, retrying after compaction: session={}", session.id)
+                        val recovered = compactor?.compactIfNeeded(
+                            session = session,
+                            binding = binding,
+                            systemPrompt = systemBlock(session, vision),
+                            tools = toolDefinitions,
+                            force = true,
+                            currentInputTokens = lastInputTokens,
+                            turnId = turn.id,
+                        )?.compacted == true
+                        conversation.clear()
+                        conversation.addAll(
+                            buildHistory(
+                                session,
+                                binding.definition.contextWindow,
+                                vision,
+                                compact = !recovered,
+                            ),
+                        )
+                        lastInputTokens = 0
+                        continue
+                    }
+                    // 上游明确报上下文超限时，强制压缩一次再重试同一轮；只重试一次，
+                    // 避免模型和压缩器互相拉扯把一轮对话无限拖住。
+                    if (modelError?.code == "context_too_long" && !overflowRecoveryAttempted) {
+                        overflowRecoveryAttempted = true
+                        logger.warn("Model context too long, compacting and retrying once: session={}", session.id)
+                        val recovered = compactor?.compactIfNeeded(
+                            session = session,
+                            binding = binding,
+                            systemPrompt = systemBlock(session, vision),
+                            tools = toolDefinitions,
+                            force = true,
+                            currentInputTokens = lastInputTokens,
+                            turnId = turn.id,
+                        )?.compacted == true
+                        conversation.clear()
+                        conversation.addAll(
+                            buildHistory(
+                                session,
+                                binding.definition.contextWindow,
+                                vision,
+                                compact = !recovered,
+                            ),
+                        )
+                        lastInputTokens = 0
+                        continue
+                    }
                     buffer.flush()
                     if (buffer.totalText.isNotEmpty()) {
                         store.updateMessageContent(messageId, buffer.totalText.toString())
@@ -170,7 +238,7 @@ class RealTurnExecutor(
                     throw error
                 }
             }
-            var result = firstResult
+            var result = requireNotNull(firstResult)
 
             // 有些网关会忽略 max_tokens 或按 4K 硬截断。先把已生成内容拼回去，
             // 让模型从中断处续写，最多续三轮；长文件通常一到两轮就能写完。
@@ -211,6 +279,7 @@ class RealTurnExecutor(
             }
             store.updateMessageContent(messageId, result.text)
             val usage = result.usage
+            lastInputTokens = usage.inputTokens ?: 0
             store.updateMessageContentJson(
                 messageId,
                 buildJsonObject {
@@ -547,6 +616,55 @@ class RealTurnExecutor(
         )
     }
 
+    private suspend fun isCompressCommand(session: SessionRecord): Boolean {
+        return store.latestMessages(session.id, 5)
+            .lastOrNull { it.role == "user" }
+            ?.content
+            ?.trim() == "/compress"
+    }
+
+    /** `/compress` 是控制指令，不进入模型上下文，也不产生助手回复；只回一条轻量系统提示。 */
+    private suspend fun executeManualCompaction(
+        turn: TurnRecord,
+        session: SessionRecord,
+        binding: ResolvedModelBinding,
+        vision: Boolean,
+        tools: List<ModelToolDefinition>,
+    ) {
+        val result = compactor?.compactIfNeeded(
+            session = session,
+            binding = binding,
+            systemPrompt = systemBlock(session, vision),
+            tools = tools,
+            force = true,
+            currentInputTokens = 0,
+            turnId = turn.id,
+        )
+        val notice = when {
+            result == null -> "云端上下文压缩未启用"
+            result.compacted -> "上下文已压缩：${result.tokensBefore} → ${result.tokensAfter} tokens"
+            else -> "上下文无需压缩：${result.skippedReason ?: "没有可压缩的历史"}"
+        }
+        events.append(
+            sessionId = session.id,
+            turnId = turn.id,
+            messageId = null,
+            type = "message.completed",
+            payloadJson = buildJsonObject {
+                put("role", "user")
+                put("content", SYSTEM_NOTICE_PREFIX + "\n" + notice)
+            }.toString(),
+        )
+    }
+
+    private suspend fun systemBlock(session: SessionRecord, vision: Boolean): String {
+        val memoryBlock = memories?.systemBlock(session).orEmpty()
+        return buildString {
+            append(CloudPromptService.systemPrompt(session, vision))
+            if (memoryBlock.isNotBlank()) append("\n\n").append(memoryBlock)
+        }
+    }
+
     private suspend fun buildHistory(
         session: SessionRecord,
         contextWindow: Int,
@@ -557,9 +675,22 @@ class RealTurnExecutor(
         // 中文接近 1 字 1 token，混排时按 4 字符 1 token，旧实现会把 32K 模型塞进 58K token。
         val tokenBudget = (contextWindow * CONTEXT_BUDGET_RATIO).toInt().coerceIn(2_000, 240_000)
             .let { if (compact) minOf(it, COMPACT_CONTEXT_TOKENS) else it }
+        val systemBlock = systemBlock(session, vision)
+        val compaction = store.latestCompaction(session.id)
+        val summaryMessages = compaction?.let {
+            listOf(
+                ModelGatewayMessage(role = "user", content = CONTEXT_COMPACTION_MARKER),
+                ModelGatewayMessage(role = "assistant", content = it.summary),
+            )
+        }.orEmpty()
+        val summaryTokens = summaryMessages.sumOf { estimateTokens(it.content) + 12 }
+        val historyBudget = (tokenBudget - estimateTokens(systemBlock) - summaryTokens).coerceAtLeast(2_000)
+        val records = store.allMessages(session.id)
+            .filter { compaction == null || it.seq > compaction.coversSeq }
         val candidates = mutableListOf<ModelGatewayMessage>()
-        for (record in store.latestMessages(session.id, 200)) {
+        for (record in records) {
             if (record.role !in setOf("system", "user", "assistant", "tool")) continue
+            if (record.role == "user" && record.content.trim() == "/compress") continue
             if (record.content.isBlank() && !record.hasToolCalls() && record.role != "tool" && !record.hasAttachments()) continue
             candidates += record.toGatewayMessage(session, vision)
         }
@@ -575,27 +706,24 @@ class RealTurnExecutor(
             }
             val size = estimateTokens(candidate.content) +
                 candidate.toolCalls.sumOf { estimateTokens(it.arguments) } + 16
-            if (selected.isNotEmpty() && used + size > tokenBudget) break
+            if (selected.isNotEmpty() && used + size > historyBudget) break
             selected += candidate
             used += size
             if (candidate.role == "tool") toolMessages++
         }
         val history = selected.asReversed()
-        val memoryBlock = memories?.systemBlock(session).orEmpty()
-        val systemBlock = buildString {
-            append(CloudPromptService.systemPrompt(session, vision))
-            if (memoryBlock.isNotBlank()) append("\n\n").append(memoryBlock)
-        }
         logger.info(
-            "Model context prepared: session={} messages={} estimatedTokens={} budget={} vision={} compact={}",
+            "Model context prepared: session={} messages={} estimatedTokens={} budget={} summary={} vision={} compact={}",
             session.id,
-            history.size,
-            used,
+            history.size + summaryMessages.size,
+            used + summaryTokens,
             tokenBudget,
+            compaction != null,
             vision,
             compact,
         )
-        return listOf(ModelGatewayMessage(role = "system", content = systemBlock)) + history
+        return listOf(ModelGatewayMessage(role = "system", content = systemBlock)) +
+            summaryMessages + history
     }
 
     private suspend fun MessageRecord.toGatewayMessage(
@@ -734,6 +862,8 @@ class RealTurnExecutor(
         const val COMPACT_TOOL_TAIL_CHARS = 2_000
         const val MAX_IMAGE_TEXT_IN_PROMPT = 6_000
         const val COMPACT_CONTEXT_TOKENS = 14_000
+        const val CONTEXT_COMPACTION_MARKER = "What did we do so far?"
+        const val SYSTEM_NOTICE_PREFIX = "[系统通知 - 非用户输入]"
     }
 }
 

@@ -32,6 +32,9 @@ interface SessionStore {
     /** 改写会话绑定的模型；null 表示解除绑定。 */
     fun updateModelBinding(sessionId: String, modelBindingId: String?)
 
+    /** 改写专用压缩模型绑定；null 表示跟随聊天模型。 */
+    fun updateCompactionModelBinding(sessionId: String, modelBindingId: String?)
+
     /** 改写会话标题；返回 null 表示会话不存在。 */
     fun updateSessionTitle(sessionId: String, title: String): SessionRecord?
 
@@ -93,6 +96,30 @@ interface SessionStore {
     fun updateMessageContentJson(messageId: String, contentJson: String): MessageRecord?
 
     fun latestMessages(sessionId: String, limit: Int): List<MessageRecord>
+
+    /** 会话全部消息，按插入顺序正序；压缩与重建模型上下文使用。 */
+    fun allMessages(sessionId: String): List<MessageRecord>
+
+    /** 最新一次成功压缩检查点；没有则为 null。 */
+    fun latestCompaction(sessionId: String): SessionCompaction?
+
+    /**
+     * 追加一个压缩检查点。expectedLatestId 是开始摘要时看到的最新检查点 id，
+     * 提交时不一致说明另一路已经压缩过，本次放弃，避免摘要链错乱。
+     */
+    fun insertCompaction(
+        sessionId: String,
+        summary: String,
+        coversMessage: MessageRecord,
+        coveredMessageCount: Int,
+        tokensBefore: Int,
+        tokensAfter: Int,
+        summaryTokens: Int,
+        expectedLatestId: String?,
+    ): SessionCompaction
+
+    /** 只保留最近 [keep] 个检查点，避免无限增长。 */
+    fun pruneCompactions(sessionId: String, keep: Int)
 
     fun appendEvent(
         sessionId: String,

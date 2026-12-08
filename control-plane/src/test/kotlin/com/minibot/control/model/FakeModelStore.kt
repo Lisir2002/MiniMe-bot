@@ -128,6 +128,7 @@ class FakeModelStore : ModelStore {
         latencyMs: Long,
         status: String,
         errorCode: String?,
+        kind: String,
     ) {
         calls += RecordedModelCall(
             sessionId = sessionId,
@@ -138,6 +139,7 @@ class FakeModelStore : ModelStore {
             inputTokens = inputTokens,
             outputTokens = outputTokens,
             latencyMs = latencyMs,
+            kind = kind,
             status = status,
             errorCode = errorCode,
         )
@@ -155,4 +157,5 @@ data class RecordedModelCall(
     val latencyMs: Long,
     val status: String,
     val errorCode: String?,
+    val kind: String = "chat",
 )

@@ -43,6 +43,8 @@ data class SessionRecord(
     val subagentType: String? = null,
     /** 子代理运行状态：running / completed / failed / stopped。 */
     val subagentState: String? = null,
+    /** 可选的专用压缩模型绑定；为空时跟随当前聊天模型。 */
+    val compactionModelBindingId: String? = null,
 )
 
 @Serializable
@@ -68,6 +70,27 @@ data class MessageRecord(
     val role: String,
     val content: String,
     val contentJson: String,
+    val createdAt: String,
+    /** 会话内单调递增的插入顺序，用于压缩截断与事件回放稳定排序。 */
+    val seq: Long = 0,
+)
+
+/**
+ * 一次成功的上下文压缩检查点。
+ *
+ * 只记录摘要和覆盖到哪条消息，不修改被覆盖的历史；下一轮构造模型上下文时
+ * 取「摘要 + coversSeq 之后的消息」，原始消息仍保留给 UI、搜索和回溯。
+ */
+data class SessionCompaction(
+    val id: String,
+    val sessionId: String,
+    val summary: String,
+    val coversMessageId: String?,
+    val coversSeq: Long,
+    val coveredMessageCount: Int,
+    val tokensBefore: Int,
+    val tokensAfter: Int,
+    val summaryTokens: Int,
     val createdAt: String,
 )
 

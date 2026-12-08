@@ -173,6 +173,7 @@ class ModelService(
         usage: ModelCallUsage?,
         status: String,
         errorCode: String? = null,
+        kind: String = "chat",
     ) {
         store.recordCall(
             sessionId = sessionId,
@@ -185,6 +186,7 @@ class ModelService(
             latencyMs = usage?.latencyMs ?: 0,
             status = status,
             errorCode = errorCode,
+            kind = kind,
         )
     }
 

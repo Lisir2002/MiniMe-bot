@@ -57,5 +57,6 @@ interface ModelStore {
         latencyMs: Long,
         status: String,
         errorCode: String?,
+        kind: String = "chat",
     )
 }

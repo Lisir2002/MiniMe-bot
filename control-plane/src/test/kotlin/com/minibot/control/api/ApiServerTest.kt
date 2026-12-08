@@ -214,6 +214,7 @@ private object NoopSessionOperations : SessionOperations {
     override fun deleteSession(sessionId: String) = unsupported()
     override fun createTurn(sessionId: String, request: CreateTurnRequest): TurnCreation = unsupported()
     override fun setModelBinding(sessionId: String, modelBindingId: String?): SessionRecord = unsupported()
+    override fun setCompactionModelBinding(sessionId: String, modelBindingId: String?): SessionRecord = unsupported()
     override fun cancelTurn(sessionId: String, turnId: String): TurnRecord = unsupported()
     override fun listSubagents(parentSessionId: String): List<SessionRecord> = emptyList()
     override fun stopSubagent(parentSessionId: String, childSessionId: String): SessionRecord = unsupported()
