@@ -24,12 +24,16 @@ class CloudBrowserService(
     private val dataSource: DataSource,
     private val events: EventStore,
     private val timeoutMs: Long = 60_000L,
+    private val server: ServerBrowserClient? = null,
 ) {
     suspend fun execute(
         turn: TurnRecord,
         session: SessionRecord,
         request: BrowserActionRequest,
     ): BrowserExecutionOutcome {
+        // 配了云端 sidecar 就直接在服务端执行，App 可以离线；
+        // 未配置时保留旧的 WebView 桥接，方便老部署平滑升级。
+        server?.let { return it.execute(session, request) }
         val id = UUID.randomUUID().toString()
         val expiresAt = Instant.now().plusMillis(timeoutMs)
         dataSource.connection.use { connection ->

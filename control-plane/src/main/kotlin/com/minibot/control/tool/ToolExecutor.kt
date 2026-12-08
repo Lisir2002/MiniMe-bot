@@ -43,6 +43,7 @@ class DockerToolExecutor(
     private val memories: CloudMemoryService? = null,
     private val subagents: CloudTaskService? = null,
     private val browsers: CloudBrowserService? = null,
+    private val imageText: com.minibot.control.container.ImageTextService? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -181,6 +182,9 @@ class DockerToolExecutor(
             return executeMessageParent(turn, session, request, startedAt)
         }
 
+        if (request.imageView != null) {
+            return executeViewImage(turn, session, request, startedAt)
+        }
         if (request.browser != null) {
             return executeBrowser(turn, session, request, startedAt)
         }
@@ -414,6 +418,51 @@ class DockerToolExecutor(
         }
     }
 
+    private suspend fun executeViewImage(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val view = request.imageView ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = imageText ?: return failedResult(request.callId, startedAt, "image_ocr_unavailable")
+        val workspaceId = session.workspaceId ?: return failedResult(request.callId, startedAt, "workspace_unavailable")
+        val result = service.extract(session.profileId, workspaceId, view.path)
+        if (result.status == "unavailable") {
+            return failedResult(request.callId, startedAt, "image_ocr_unavailable").copy(
+                stderrPreview = result.message.orEmpty(),
+            )
+        }
+        val payload = buildJsonObject {
+            put("path", view.path)
+            put("status", result.status)
+            put("text", result.text)
+            result.message?.let { put("message", it) }
+        }.toString()
+        val toolResult = ToolResult(
+            callId = request.callId,
+            exitCode = if (result.status == "ok") 0 else 1,
+            durationMs = System.currentTimeMillis() - startedAt,
+            stdoutPreview = payload,
+            stderrPreview = if (result.status == "ok") "" else result.message.orEmpty(),
+            truncated = false,
+            outputRef = null,
+            errorCode = when (result.status) {
+                "ok" -> null
+                "empty" -> "image_text_not_found"
+                else -> "image_ocr_failed"
+            },
+        )
+        events.append(
+            sessionId = session.id,
+            turnId = turn.id,
+            messageId = null,
+            type = if (toolResult.errorCode == null) "tool.completed" else "tool.failed",
+            payloadJson = (if (toolResult.errorCode == null) resultPayload(request, toolResult) else failurePayload(request, toolResult)),
+        )
+        return toolResult
+    }
+
     private fun executeWebFetch(
         turn: TurnRecord,
         session: SessionRecord,
@@ -550,7 +599,7 @@ class DockerToolExecutor(
         if (canonical !in SUPPORTED_TOOLS) {
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")
         }
-        if (request.fileEdit == null && request.browser == null &&
+        if (request.fileEdit == null && request.browser == null && request.imageView == null &&
             (request.command.isBlank() || request.command.length > 32_768)
         ) {
             throw ToolException("invalid_command", "Command must be between 1 and 32768 characters")
@@ -625,6 +674,7 @@ class DockerToolExecutor(
             ToolPolicy.FS_WRITE,
             ToolPolicy.FS_EDIT,
             ToolPolicy.WEB_FETCH,
+            ToolPolicy.VIEW_IMAGE,
             ToolPolicy.MEMORY,
             ToolPolicy.TASK,
             ToolPolicy.MESSAGE_PARENT,

@@ -48,7 +48,7 @@ object CloudToolMatrix {
         CloudToolParity("messageParent", CloudToolKind.SUBAGENT, true, null),
         CloudToolParity("terminal", CloudToolKind.EXEC, false, "依赖 App 的持久终端与标签界面"),
         CloudToolParity("sendFile", CloudToolKind.MEDIA, false, "依赖 App 的文件选择与上传"),
-        CloudToolParity("viewImage", CloudToolKind.MEDIA, false, "依赖 App 的图片查看器"),
+        CloudToolParity("viewImage", CloudToolKind.MEDIA, true),
         CloudToolParity("generateImage", CloudToolKind.MEDIA, false, "依赖 App 的生图模型配置"),
         CloudToolParity("manageMcp", CloudToolKind.CONFIG, false, "依赖 App 的 MCP 连接管理"),
         CloudToolParity("browser", CloudToolKind.BROWSER, true),

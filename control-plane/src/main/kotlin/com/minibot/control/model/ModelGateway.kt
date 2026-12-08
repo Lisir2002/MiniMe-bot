@@ -2,6 +2,7 @@ package com.minibot.control.model
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -64,7 +65,9 @@ class ModelGateway(
                     },
                 )
             } catch (error: ModelException) {
-                val retryable = error.status == 429 || error.status in 500..599
+                val retryable = (error.status == 429 || error.status in 500..599) &&
+                    error.code != "first_token_timeout"
+                // 首字超时不做同上下文重试：重试只会让用户继续等，交给上层裁剪上下文后再试。
                 if (!retryable || receivedAny || attempt >= MAX_RETRIES) throw error
                 attempt++
                 delay(RETRY_BASE_MS * (1L shl (attempt - 1)))
@@ -145,7 +148,13 @@ class ModelGateway(
             put("model", request.model)
             put("stream", true)
             put("max_tokens", request.maxTokens)
-            put("messages", buildJsonArray { request.messages.forEach { add(messageJson(it)) } })
+            put(
+                "messages",
+                buildJsonArray {
+                    val includeImages = ModelCapabilities.supportsVision(binding.definition)
+                    request.messages.forEach { add(messageJson(it, includeImages)) }
+                },
+            )
             if (request.tools.isNotEmpty()) {
                 put("tools", buildJsonArray { request.tools.forEach { add(toolJson(it)) } })
                 put("tool_choice", "auto")
@@ -154,7 +163,7 @@ class ModelGateway(
 
         val httpRequest = HttpRequest.newBuilder()
             .uri(URI.create(endpoint(binding.credential.baseUrl)))
-            .timeout(Duration.ofSeconds(30))
+            .timeout(Duration.ofSeconds(120))
             .header("Authorization", "Bearer $secret")
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
@@ -187,9 +196,28 @@ class ModelGateway(
         var cachedInputTokens: Int? = null
         var firstOutputAt: Long? = null
         var finishReason: String? = null
-        response.body().bufferedReader(Charsets.UTF_8).use { reader ->
+        val bodyStream = response.body()
+        var firstTokenTimedOut = false
+        // provider 在长上下文预填充时可能几十秒不吐第一个字节。这里不靠 HttpClient
+        // 的整体超时（它管不到逐行读取），而是单独盯首字；超时后关闭流让 readLine 退出。
+        val watchdog = launch(Dispatchers.IO) {
+            delay(firstTokenTimeoutMs)
+            if (firstOutputAt == null) {
+                firstTokenTimedOut = true
+                runCatching { bodyStream.close() }
+            }
+        }
+        try {
+        bodyStream.bufferedReader(Charsets.UTF_8).use { reader ->
             while (true) {
-                val line = reader.readLine() ?: break
+                val line = runCatching { reader.readLine() }.getOrElse { error ->
+                    if (firstTokenTimedOut) throw ModelException(
+                        "first_token_timeout",
+                        "模型首字超时（${firstTokenTimeoutMs / 1000} 秒）",
+                        504,
+                    )
+                    throw error
+                } ?: break
                 if (!line.startsWith("data:")) continue
                 val payload = line.removePrefix("data:").trim()
                 if (payload.isEmpty()) continue
@@ -228,6 +256,12 @@ class ModelGateway(
                 }
             }
         }
+        } finally {
+            watchdog.cancel()
+        }
+        if (firstTokenTimedOut && firstOutputAt == null) {
+            throw ModelException("first_token_timeout", "模型首字超时（${firstTokenTimeoutMs / 1000} 秒）", 504)
+        }
         val toolCalls = toolBuffers
             .filter { it.name.isNotBlank() }
             .mapIndexed { index, buffer ->
@@ -255,10 +289,10 @@ class ModelGateway(
         )
     }
 
-    private fun messageJson(message: ModelGatewayMessage): JsonObject {
+    private fun messageJson(message: ModelGatewayMessage, includeImages: Boolean): JsonObject {
         return buildJsonObject {
             put("role", message.role)
-            if (message.images.isEmpty()) {
+            if (!includeImages || message.images.isEmpty()) {
                 put("content", message.content)
             } else {
                 // OpenAI 兼容接口的多模态格式：文本块在前，图片块随后。
@@ -344,6 +378,10 @@ class ModelGateway(
         const val MAX_RETRIES = 4
         const val RETRY_BASE_MS = 1_000L
         const val PROBE_TIMEOUT_SECONDS = 15L
+        val firstTokenTimeoutMs: Long = System.getenv("MINIBOT_MODEL_FIRST_TOKEN_TIMEOUT_MS")
+            ?.toLongOrNull()
+            ?.coerceIn(10_000L, 180_000L)
+            ?: 45_000L
         val NON_OPENAI_PROVIDERS = setOf(
             "anthropic",
             "claude",

@@ -179,6 +179,27 @@ class ContainerFileService(
         )
     }
 
+    /** 二进制写盘：截图、导出图片等由控制面生成的产物走这里。 */
+    fun writeBinary(profileId: String, workspaceId: String, path: String, bytes: ByteArray, overwrite: Boolean = true): Long {
+        val root = workspaceRoot(profileId, workspaceId)
+        val target = resolve(root, path)
+        if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("is_a_directory", "Target is a directory: $path", 400)
+        }
+        if (!overwrite && Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            throw fileError("file_exists", "File already exists: $path", 409)
+        }
+        target.parent?.let { Files.createDirectories(it) }
+        Files.write(
+            target,
+            bytes,
+            StandardOpenOption.CREATE,
+            StandardOpenOption.TRUNCATE_EXISTING,
+            StandardOpenOption.WRITE,
+        )
+        return bytes.size.toLong()
+    }
+
     /**
      * 精确字符串替换。所有编辑先在内存里顺序应用，任一处失败都不写盘；
      * 匹配时允许 LF/CRLF 差异，写回沿用文件原有的换行格式。

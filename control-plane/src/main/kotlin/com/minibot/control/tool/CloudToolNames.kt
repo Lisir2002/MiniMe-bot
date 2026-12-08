@@ -14,6 +14,7 @@ object CloudToolNames {
     const val EDIT_FILE = "editFile"
     const val BASH = "Bash"
     const val WEB_FETCH = "webfetch"
+    const val VIEW_IMAGE = "viewImage"
     const val MEMORY = "memory"
     const val TASK = "task"
     const val MESSAGE_PARENT = "messageParent"
@@ -34,6 +35,7 @@ object CloudToolNames {
         "shell.exec" to ToolPolicy.SHELL_EXEC,
         WEB_FETCH to ToolPolicy.WEB_FETCH,
         "web.fetch" to ToolPolicy.WEB_FETCH,
+        VIEW_IMAGE to ToolPolicy.VIEW_IMAGE,
         MEMORY to ToolPolicy.MEMORY,
         TASK to ToolPolicy.TASK,
         MESSAGE_PARENT to ToolPolicy.MESSAGE_PARENT,
@@ -48,6 +50,7 @@ object CloudToolNames {
         ToolPolicy.FS_EDIT to EDIT_FILE,
         ToolPolicy.SHELL_EXEC to BASH,
         ToolPolicy.WEB_FETCH to WEB_FETCH,
+        ToolPolicy.VIEW_IMAGE to VIEW_IMAGE,
         ToolPolicy.MEMORY to MEMORY,
         ToolPolicy.TASK to TASK,
         ToolPolicy.MESSAGE_PARENT to MESSAGE_PARENT,

@@ -34,6 +34,7 @@ internal object CloudToolProjection {
 
     private fun pathOf(tool: String, command: String): String? = when (tool) {
         "editFile" -> command.removePrefix("editFile ").trim().takeIf { it.isNotBlank() }
+        "viewImage" -> command.removePrefix("viewImage ").trim().takeIf { it.isNotBlank() }
         "readFile" -> QUOTED_AFTER_DASH_DASH.find(command)?.groupValues?.get(1)
         "writeFile" -> CAT_TARGET.find(command)?.groupValues?.get(1)
         "list" -> LAST_QUOTED.find(command)?.groupValues?.get(1)

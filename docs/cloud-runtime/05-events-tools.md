@@ -218,28 +218,40 @@ Agent 决定调用工具
 → 结果返回 Agent
 ```
 
-## 8.1 浏览器工具桥接
+## 8.1 浏览器工具（云端 sidecar）
 
-云端容器镜像不安装 Chromium，`browser` 动作由 App 内置的隐藏 WebView 执行：
+云端容器镜像不安装 Chromium。控制面通过 `MINIBOT_BROWSER_URL` 连接常驻的
+`browser-sidecar`，由 sidecar 内的 Chromium + Playwright 执行动作；App 不再参与。
 
 ```text
 Agent 调用 browser
 → ToolExecutor 按本地风险表判定审批
-→ 写 browser_requests(PENDING) 并追加 browser.request 事件
-→ App 连接事件流，读取请求
-→ App 用与本地相同的 BrowserTool/WebManager 执行
-→ App 提交截图到云端工作区
-→ App 回写 POST /api/v1/browser/requests/{requestId}
+→ 控制面 POST sidecar /action
+→ sidecar 在云端 Chromium 中执行
+→ 截图返回 base64，控制面写入当前工作区
 → 控制面返回 ToolResult
 ```
+
+未配置 `MINIBOT_BROWSER_URL` 时保留旧的 `browser_requests + browser.request` App 桥接，
+用于尚未升级 sidecar 的部署。
 
 约束：
 
 - 只接受与本地一致的 22 个动作，参数原样透传，不做第二套语义。
 - 写操作走 `CONFIRM`，只读动作（getText/getHtml/getBackbone/screenshot/console/wait/listTabs）为 `SAFE`。
-- 默认等待 60 秒；超时请求标记 `EXPIRED`，App 断线重连只补未完成请求。
-- 浏览器状态属于 App 进程，云端会话要求 App 在线；App 不在线时工具返回明确超时错误。
-- 截图先落到会话工作区 `.minibot/browser-screenshots/`，结果里的 `filePath` 改写为云端路径。
+- App 可以离线；浏览器状态在云端 sidecar，跨轮次保留标签页和登录态。
+- 截图保存到当前工作区 `.minibot/browser-screenshots/`，结果里的 `path` 是 `/workspace/...` 逻辑路径。
+- sidecar 的 `/view?sessionId=...` 提供实时画面预览；`BROWSER_TOKEN` 可用于内网鉴权。
+
+## 8.2 图片理解（非视觉模型降级）
+
+附件上传成功后，控制面先判断绑定模型是否具备视觉能力：
+
+- `capabilities_json` 含 `vision/image/multimodal/visual`：按 OpenAI 兼容格式发送 `image_url`。
+- 否则不发送图片块，用宿主机 tesseract 把图片转成 OCR 文本注入用户消息，并在系统提示中明确
+  “不要安装 OCR”。
+- 需要重新识别时调用 `viewImage` 工具，由控制面读取工作区图片并执行同一套 OCR。
+- `viewImage` 属于只读工具，不需要审批；宿主机需安装 `tesseract` 与 `chi_sim` 语言包。
 
 ## 9. 执行方式
 

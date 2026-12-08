@@ -1,6 +1,10 @@
 package com.minibot.control.model
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 
 enum class CredentialScope {
     LOCAL_APP,
@@ -59,6 +63,36 @@ data class ModelDefinition(
 )
 
 @Serializable
+/**
+ * 模型能力统一解析。
+ *
+ * capabilities_json 允许两种写法：`["vision","tools"]` 或
+ * `{"vision":true,"tools":true}`。历史数据里后者也存在，所以两边都兼容。
+ * 视觉能力名字在不同渠道不统一，这里集中归一，避免调用点各自判断。
+ */
+object ModelCapabilities {
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val visionNames = setOf("vision", "image", "image_input", "imageinput", "multimodal", "visual")
+
+    fun supportsVision(definition: ModelDefinition): Boolean = parse(definition).any { it in visionNames }
+
+    fun parse(definition: ModelDefinition): Set<String> {
+        val raw = definition.capabilitiesJson.trim()
+        if (raw.isEmpty() || raw == "[]" || raw == "null") return emptySet()
+        val element = runCatching { json.parseToJsonElement(raw) }.getOrNull() ?: return emptySet()
+        return when (element) {
+            is kotlinx.serialization.json.JsonArray -> element.mapNotNull {
+                it.jsonPrimitive.contentOrNull?.trim()?.lowercase()
+            }.filter { it.isNotEmpty() }.toSet()
+            is kotlinx.serialization.json.JsonObject -> element.entries
+                .filter { (_, value) -> value.jsonPrimitive.contentOrNull?.toBooleanStrictOrNull() ?: true }
+                .map { it.key.trim().lowercase() }
+                .toSet()
+            else -> emptySet()
+        }
+    }
+}
+
 data class ModelBinding(
     val id: String,
     val profileId: String,

@@ -52,6 +52,7 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.FS_WRITE -> parseWrite(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.FS_EDIT -> parseEdit(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.WEB_FETCH -> parseWebFetch(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.VIEW_IMAGE -> parseViewImage(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.MEMORY -> parseMemory(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.TASK -> parseTask(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.MESSAGE_PARENT -> parseMessageParent(call, canonical, turn, session, arguments)
@@ -358,6 +359,34 @@ object ToolCallParser {
         )
     }
 
+
+    private fun parseViewImage(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val containerPath = resolvePath(arguments.string("path"), session)
+        val root = workspaceRoot(session)
+        val relative = when {
+            containerPath == root -> throw ToolException("invalid_path", "不能读取工作区根目录")
+            containerPath.startsWith("$root/") -> containerPath.removePrefix("$root/")
+            else -> throw ToolException("invalid_path", "path must stay inside the workspace")
+        }
+        val question = arguments.string("question")?.trim()?.takeIf { it.isNotEmpty() }
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "viewImage $containerPath",
+            cwd = root,
+            timeoutMs = 40_000L,
+            imageView = ImageViewRequest(relative, question),
+        )
+    }
+
     private fun parseWebFetch(
         call: ModelToolCall,
         canonical: String,
@@ -553,6 +582,7 @@ object ToolCallParser {
         elevate: Boolean = false,
         fileEdit: FileEditRequest? = null,
         webFetch: WebFetchRequest? = null,
+        imageView: ImageViewRequest? = null,
         memory: CloudMemoryRequest? = null,
         subagent: SubagentRequest? = null,
         messageParent: String? = null,
@@ -567,6 +597,7 @@ object ToolCallParser {
         elevate = elevate,
         fileEdit = fileEdit,
         webFetch = webFetch,
+        imageView = imageView,
         memory = memory,
         subagent = subagent,
         messageParent = messageParent,

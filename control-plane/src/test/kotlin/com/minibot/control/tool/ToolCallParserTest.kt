@@ -156,7 +156,7 @@ class ToolCallParserTest {
     @Test
     fun `definitions use local container names`() {
         assertEquals(
-            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "browser", "memory", "task", "messageParent"),
+            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "viewImage", "browser", "memory", "task", "messageParent"),
             ToolCatalog.definitions().map { it.name },
         )
     }

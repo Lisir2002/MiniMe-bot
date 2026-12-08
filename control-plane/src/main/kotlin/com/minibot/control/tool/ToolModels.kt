@@ -19,6 +19,12 @@ data class FileEditRequest(
     val edits: List<TextEdit>,
 )
 
+/** viewImage 只接受工作区内的相对路径，OCR 由控制面执行。 */
+data class ImageViewRequest(
+    val path: String,
+    val question: String?,
+)
+
 data class ToolRequest(
     val callId: String,
     val turnId: String,
@@ -33,6 +39,8 @@ data class ToolRequest(
     val fileEdit: FileEditRequest? = null,
     /** 非空时由控制面直接抓取网页，不依赖容器内的 curl。 */
     val webFetch: WebFetchRequest? = null,
+    /** 非空时由控制面把工作区图片转成文字，不依赖 App 或容器 OCR。 */
+    val imageView: ImageViewRequest? = null,
     /** 非空时由控制面直接读写云端长期记忆。 */
     val memory: CloudMemoryRequest? = null,
     /** 非空时由控制面执行子代理生命周期操作。 */

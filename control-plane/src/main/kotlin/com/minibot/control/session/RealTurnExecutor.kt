@@ -1,6 +1,8 @@
 package com.minibot.control.session
 
+import com.minibot.control.container.ImageTextService
 import com.minibot.control.model.ModelCallRequest
+import com.minibot.control.model.ModelCapabilities
 import com.minibot.control.model.ModelException
 import com.minibot.control.model.ModelGateway
 import com.minibot.control.model.ModelGatewayMessage
@@ -47,6 +49,7 @@ class RealTurnExecutor(
     private val gateway: ModelGateway,
     private val tools: ToolExecutor? = null,
     private val containerFiles: ContainerFileService? = null,
+    private val imageText: ImageTextService? = null,
     private val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
     private val memories: com.minibot.control.tool.CloudMemoryService? = null,
 ) : TurnExecutor {
@@ -57,7 +60,8 @@ class RealTurnExecutor(
         val bindingId = session.modelBindingId
             ?: throw ModelException("binding_unavailable", "This session has no model binding", 409)
         val binding = models.resolve(bindingId, session.profileId)
-        val conversation = buildHistory(session, binding.definition.contextWindow).toMutableList()
+        val vision = ModelCapabilities.supportsVision(binding.definition)
+        val conversation = buildHistory(session, binding.definition.contextWindow, vision).toMutableList()
 
         var step = 0
         val checkpoint = store.findCheckpoint(turn.id)
@@ -86,7 +90,7 @@ class RealTurnExecutor(
                     )
                 }
                 conversation.clear()
-                conversation.addAll(buildHistory(session, binding.definition.contextWindow))
+                conversation.addAll(buildHistory(session, binding.definition.contextWindow, vision))
                 store.deleteCheckpoint(turn.id)
                 step = savedStep
             }
@@ -124,31 +128,49 @@ class RealTurnExecutor(
                 // 默认的 4K 在生成整文件时会中途截断，工具参数只剩半截。
                 maxTokens = (binding.definition.contextWindow / 4).coerceIn(4_096, 16_384),
             )
-            var result = try {
+            val firstResult = try {
                 gateway.stream(binding = binding, request = request) { delta ->
                     buffer.append(delta)
                 }
             } catch (error: Exception) {
-                buffer.flush()
-                if (buffer.totalText.isNotEmpty()) {
-                    store.updateMessageContent(messageId, buffer.totalText.toString())
-                }
                 val modelError = error as? ModelException
-                if (modelError?.code == "auth_failed") {
-                    models.markCredentialInvalid(binding.credential.id)
+                // 首字超时通常是上下文预填充过重。先去掉旧工具输出再试一次，
+                // 第二次仍超时就把错误抛给用户，不再无限“正在思考”。
+                if (modelError?.code == "first_token_timeout" && buffer.totalText.isEmpty()) {
+                    logger.warn("Model first token timeout, retrying with compact context: session={}", session.id)
+                    conversation.clear()
+                    conversation.addAll(buildHistory(session, binding.definition.contextWindow, vision, compact = true))
+                    try {
+                        gateway.stream(binding = binding, request = request.copy(messages = conversation)) { delta ->
+                            buffer.append(delta)
+                        }
+                    } catch (retryError: Exception) {
+                        buffer.flush()
+                        recordFailedCall(binding, session, turn, retryError)
+                        throw retryError
+                    }
+                } else {
+                    buffer.flush()
+                    if (buffer.totalText.isNotEmpty()) {
+                        store.updateMessageContent(messageId, buffer.totalText.toString())
+                    }
+                    if (modelError?.code == "auth_failed") {
+                        models.markCredentialInvalid(binding.credential.id)
+                    }
+                    models.recordCall(
+                        sessionId = session.id,
+                        turnId = turn.id,
+                        bindingId = binding.binding.id,
+                        provider = binding.definition.provider,
+                        model = binding.definition.model,
+                        usage = null,
+                        status = "FAILED",
+                        errorCode = modelError?.code ?: "provider_error",
+                    )
+                    throw error
                 }
-                models.recordCall(
-                    sessionId = session.id,
-                    turnId = turn.id,
-                    bindingId = binding.binding.id,
-                    provider = binding.definition.provider,
-                    model = binding.definition.model,
-                    usage = null,
-                    status = "FAILED",
-                    errorCode = modelError?.code ?: "provider_error",
-                )
-                throw error
             }
+            var result = firstResult
 
             // 有些网关会忽略 max_tokens 或按 4K 硬截断。先把已生成内容拼回去，
             // 让模型从中断处续写，最多续三轮；长文件通常一到两轮就能写完。
@@ -503,32 +525,83 @@ class RealTurnExecutor(
         }
     }
 
-    private fun buildHistory(session: SessionRecord, contextWindow: Int): List<ModelGatewayMessage> {
-        val budget = (contextWindow * 3).coerceIn(4_000, 240_000)
-        val candidates = store.latestMessages(session.id, 200)
-            .filter { it.role in setOf("system", "user", "assistant", "tool") }
-            .filter {
-                it.content.isNotBlank() || it.hasToolCalls() || it.role == "tool" || it.hasAttachments()
-            }
-            .map { it.toGatewayMessage(session) }
+    private fun recordFailedCall(
+        binding: ResolvedModelBinding,
+        session: SessionRecord,
+        turn: TurnRecord,
+        error: Exception,
+    ) {
+        val modelError = error as? ModelException
+        if (modelError?.code == "auth_failed") {
+            models.markCredentialInvalid(binding.credential.id)
+        }
+        models.recordCall(
+            sessionId = session.id,
+            turnId = turn.id,
+            bindingId = binding.binding.id,
+            provider = binding.definition.provider,
+            model = binding.definition.model,
+            usage = null,
+            status = "FAILED",
+            errorCode = modelError?.code ?: "provider_error",
+        )
+    }
+
+    private suspend fun buildHistory(
+        session: SessionRecord,
+        contextWindow: Int,
+        vision: Boolean,
+        compact: Boolean = false,
+    ): List<ModelGatewayMessage> {
+        // 上下文预算按 token 估算，不能再用字符数直接乘系数：
+        // 中文接近 1 字 1 token，混排时按 4 字符 1 token，旧实现会把 32K 模型塞进 58K token。
+        val tokenBudget = (contextWindow * CONTEXT_BUDGET_RATIO).toInt().coerceIn(2_000, 240_000)
+            .let { if (compact) minOf(it, COMPACT_CONTEXT_TOKENS) else it }
+        val candidates = mutableListOf<ModelGatewayMessage>()
+        for (record in store.latestMessages(session.id, 200)) {
+            if (record.role !in setOf("system", "user", "assistant", "tool")) continue
+            if (record.content.isBlank() && !record.hasToolCalls() && record.role != "tool" && !record.hasAttachments()) continue
+            candidates += record.toGatewayMessage(session, vision)
+        }
         val selected = mutableListOf<ModelGatewayMessage>()
         var used = 0
+        var toolMessages = 0
         for (message in candidates.asReversed()) {
-            val size = message.content.length + message.toolCalls.sumOf { it.arguments.length } + 16
-            if (selected.isNotEmpty() && used + size > budget) break
-            selected += message
+            var candidate = message
+            // 旧工具输出会长期占满上下文：最近 4 条保留原文，更早的只留头尾，
+            // 让模型仍能看到执行结论，又不为几十轮前的日志反复做预填充。
+            if (candidate.role == "tool" && toolMessages >= KEEP_FULL_TOOL_MESSAGES) {
+                candidate = candidate.copy(content = compactToolContent(candidate.content))
+            }
+            val size = estimateTokens(candidate.content) +
+                candidate.toolCalls.sumOf { estimateTokens(it.arguments) } + 16
+            if (selected.isNotEmpty() && used + size > tokenBudget) break
+            selected += candidate
             used += size
+            if (candidate.role == "tool") toolMessages++
         }
         val history = selected.asReversed()
         val memoryBlock = memories?.systemBlock(session).orEmpty()
         val systemBlock = buildString {
-            append(CloudPromptService.systemPrompt(session))
+            append(CloudPromptService.systemPrompt(session, vision))
             if (memoryBlock.isNotBlank()) append("\n\n").append(memoryBlock)
         }
+        logger.info(
+            "Model context prepared: session={} messages={} estimatedTokens={} budget={} vision={} compact={}",
+            session.id,
+            history.size,
+            used,
+            tokenBudget,
+            vision,
+            compact,
+        )
         return listOf(ModelGatewayMessage(role = "system", content = systemBlock)) + history
     }
 
-    private fun MessageRecord.toGatewayMessage(session: SessionRecord): ModelGatewayMessage {
+    private suspend fun MessageRecord.toGatewayMessage(
+        session: SessionRecord,
+        vision: Boolean,
+    ): ModelGatewayMessage {
         val meta = runCatching { json.parseToJsonElement(contentJson).jsonObject }.getOrNull()
         val calls = meta?.get("toolCalls")?.jsonArray?.map { raw ->
             val item = raw.jsonObject
@@ -552,40 +625,60 @@ class RealTurnExecutor(
         }.orEmpty()
         return ModelGatewayMessage(
             role = role,
-            content = attachAttachmentText(content, attachments, session),
+            content = attachAttachmentText(content, attachments, session, vision),
             toolCallId = toolCallId,
             name = toolName,
             toolCalls = calls,
-            images = loadAttachmentImages(session, attachments),
+            images = loadAttachmentImages(session, attachments, vision),
         )
     }
 
     /** 附件清单写进模型看得到的用户文本里，和本地容器追加的格式一致。 */
-    private fun attachAttachmentText(
+    private suspend fun attachAttachmentText(
         content: String,
         attachments: List<TurnAttachment>,
         session: SessionRecord,
+        vision: Boolean,
     ): String {
         if (attachments.isEmpty()) return content
         val workspaceRoot = session.workspacePath?.trimEnd('/')?.ifBlank { null } ?: "/workspace"
-        val block = buildString {
-            append("附件：")
-            attachments.forEach { attachment ->
-                append("\n- ")
-                append(attachment.name.ifBlank { attachment.path.substringAfterLast('/') })
-                append("：")
-                append("$workspaceRoot/")
-                append(attachment.path.trimStart('/'))
+        val block = StringBuilder()
+        block.append("附件：")
+        attachments.forEach { attachment ->
+            block.append("\n- ")
+            block.append(attachment.name.ifBlank { attachment.path.substringAfterLast('/') })
+            block.append("：")
+            block.append("$workspaceRoot/")
+            block.append(attachment.path.trimStart('/'))
+            if (!vision && attachment.isImage) {
+                val result = imageText?.extract(
+                    profileId = session.profileId,
+                    workspaceId = session.workspaceId.orEmpty(),
+                    path = attachment.path,
+                    sizeBytes = attachment.sizeBytes,
+                )
+                block.append("\n  图片文字：")
+                if (result?.status == "ok" && !result.text.isBlank()) {
+                    block.append(result.text.take(MAX_IMAGE_TEXT_IN_PROMPT))
+                } else {
+                    block.append("（").append(result?.message ?: "未识别到文字").append("）")
+                }
             }
         }
-        return if (content.isBlank()) block else content.trimEnd() + "\n\n" + block
+        if (!vision && attachments.any { it.isImage }) {
+            block.append("\n\n当前模型不具备视觉输入能力，图片已由云端转成上面的文字。")
+            block.append("不要为了看图在容器里安装 OCR、下载模型或修改系统；需要更多细节时调用 viewImage 工具。")
+        }
+        return if (content.isBlank()) block.toString() else content.trimEnd() + "\n\n" + block
     }
 
-    /** 图片附件按工作区里的落盘文件读回，转成内联 data URL 交给模型。 */
+    /** 图片附件按工作区里的落盘文件读回，转成内联 data URL 交给模型；非视觉模型不发送图片块。 */
     private fun loadAttachmentImages(
         session: SessionRecord,
         attachments: List<TurnAttachment>,
+        vision: Boolean,
     ): List<ModelImage> {
+        if (!vision) return emptyList()
         val files = containerFiles ?: return emptyList()
         val workspaceId = session.workspaceId ?: return emptyList()
         return attachments.filter { it.isImage }.mapNotNull { attachment ->
@@ -596,6 +689,30 @@ class RealTurnExecutor(
                 ModelImage(mimeType = mime, base64Data = java.util.Base64.getEncoder().encodeToString(bytes))
             }.getOrNull()
         }
+    }
+
+    /**
+     * 粗略 token 估算：CJK 按 1 字 1 token，其余字符按 4 字符 1 token。
+     * 不追求精确，只用于给上下文预算一个安全上限。
+     */
+    private fun estimateTokens(text: String): Int {
+        var cjk = 0
+        var other = 0
+        text.forEach { ch ->
+            if (ch.code in 0x2E80..0x9FFF || ch.code in 0xF900..0xFAFF || ch.code in 0xFF00..0xFFEF) {
+                cjk++
+            } else {
+                other++
+            }
+        }
+        return cjk + (other + 3) / 4
+    }
+
+    private fun compactToolContent(content: String): String {
+        if (content.length <= COMPACT_TOOL_CONTENT_CHARS) return content
+        val head = content.take(COMPACT_TOOL_HEAD_CHARS)
+        val tail = content.takeLast(COMPACT_TOOL_TAIL_CHARS)
+        return "$head\n...[较早的工具输出中间部分已裁剪，完整内容见 outputRef]...\n$tail"
     }
 
     private fun MessageRecord.hasAttachments(): Boolean {
@@ -610,6 +727,13 @@ class RealTurnExecutor(
 
     private companion object {
         const val DEFAULT_MAX_MODEL_STEPS = 200
+        const val CONTEXT_BUDGET_RATIO = 0.82
+        const val KEEP_FULL_TOOL_MESSAGES = 4
+        const val COMPACT_TOOL_CONTENT_CHARS = 12_000
+        const val COMPACT_TOOL_HEAD_CHARS = 5_000
+        const val COMPACT_TOOL_TAIL_CHARS = 2_000
+        const val MAX_IMAGE_TEXT_IN_PROMPT = 6_000
+        const val COMPACT_CONTEXT_TOKENS = 14_000
     }
 }
 

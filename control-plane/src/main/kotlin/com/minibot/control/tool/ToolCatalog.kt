@@ -177,9 +177,30 @@ object ToolCatalog {
     )
 
 
+
+    private val viewImage = ToolSpec(
+        name = CloudToolNames.VIEW_IMAGE,
+        description = "读取工作区图片并提取其中的文字，由控制面直接执行，不需要安装 OCR 或依赖 App。" +
+            "适合截图、扫描件、带文字的界面图；纯照片没有文字时会返回未识别到文字。",
+        parameters = listOf(
+            ToolParameter(
+                name = "path",
+                type = ParameterType.STRING,
+                description = "图片路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。",
+            ),
+            ToolParameter(
+                name = "question",
+                type = ParameterType.STRING,
+                description = "想从图片里找的内容（可选），例如“错误提示是什么”。",
+                required = false,
+            ),
+        ),
+        additionalProperties = false,
+    )
+
     private val browser = ToolSpec(
         name = CloudToolNames.BROWSER,
-        description = "控制 App 内置浏览器执行自动化操作，支持多标签与后台运行。云端会话通过 App 内的隐藏 WebView 执行，App 需要保持在线。" +
+        description = "控制云端内置浏览器执行自动化操作，支持多标签与后台运行，不依赖 App 在线。" +
             "需查看页面视觉内容时显式调用 action=\"screenshot\"。切换工作区会关闭旧标签；请勿复用旧 tabId 或页面元素引用。",
         parameters = listOf(
             ToolParameter(
@@ -218,7 +239,7 @@ object ToolCatalog {
 
     /** 完整清单用于能力矩阵校验；真实模型请求必须走 [specs] 按会话深度过滤。 */
     fun specs(): List<ToolSpec> = listOf(
-        readFile, list, search, writeFile, editFile, bash, webFetch, browser, MemoryToolSpec.spec,
+        readFile, list, search, writeFile, editFile, bash, webFetch, viewImage, browser, MemoryToolSpec.spec,
         TaskToolSpec.spec, MessageParentToolSpec.spec,
     )
 
@@ -228,9 +249,9 @@ object ToolCatalog {
      */
     fun specs(session: SessionRecord?): List<ToolSpec> {
         return if (session != null && session.subagentDepth > 0) {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, browser, MemoryToolSpec.spec, MessageParentToolSpec.spec)
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, viewImage, browser, MemoryToolSpec.spec, MessageParentToolSpec.spec)
         } else {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, browser, MemoryToolSpec.spec, TaskToolSpec.spec)
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, viewImage, browser, MemoryToolSpec.spec, TaskToolSpec.spec)
         }
     }
 

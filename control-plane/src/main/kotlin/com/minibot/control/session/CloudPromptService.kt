@@ -8,7 +8,7 @@ object CloudPromptService {
     private val mainBase: String by lazy { load("prompts/cloud-main.md") }
     private val subagentBase: String by lazy { load("prompts/cloud-subagent.md") }
 
-    fun systemPrompt(session: SessionRecord): String {
+    fun systemPrompt(session: SessionRecord, vision: Boolean = true): String {
         val workspace = session.workspacePath?.trimEnd('/')?.ifBlank { "/workspace" } ?: "/workspace"
         val date = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
         return if (session.subagentDepth > 0) {
@@ -20,6 +20,7 @@ object CloudPromptService {
                 append("- 路径映射: 逻辑路径 `/workspace` 就是上面的项目根目录，文件工具优先用相对路径").append('\n')
                 append("- 运行环境: 云端容器\n")
                 append("- 当前日期: ").append(date)
+                append(visionBlock(vision))
             }
         } else {
             buildString {
@@ -29,7 +30,17 @@ object CloudPromptService {
                 append("- 路径映射: 逻辑路径 `/workspace` 就是上面的项目根目录，文件工具优先用相对路径").append('\n')
                 append("- 运行环境: 云端容器\n")
                 append("- 当前日期: ").append(date)
+                append(visionBlock(vision))
             }
+        }
+    }
+
+    /** 非视觉模型明确告知图片已转文字，避免模型把“看不到图”当成环境缺少 OCR。 */
+    private fun visionBlock(vision: Boolean): String {
+        if (vision) return ""
+        return buildString {
+            append("\n- 图片输入: 当前模型不支持视觉，系统已把附件图片转成文字")
+            append("\n- 图片处理: 不要安装 tesseract、下载 OCR 模型或修改系统；需要重新识别时调用 viewImage")
         }
     }
 

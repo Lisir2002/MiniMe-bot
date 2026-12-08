@@ -1,4 +1,19 @@
 services:
+  browser:
+    build:
+      context: ./browser-sidecar
+      dockerfile: Dockerfile
+    image: minibot-browser:test
+    container_name: minibot-browser-dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8790:8790"
+    memory: 1500m
+    shm_size: 256m
+    environment:
+      PORT: "8790"
+      # BROWSER_TOKEN: change-me
+
   postgres:
     image: postgres:16
     container_name: minibot-postgres-dev

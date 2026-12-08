@@ -82,6 +82,7 @@ fun main(args: Array<String>) {
     val volumeManager = VolumeManager(config.dataDir)
     val workspaceService = WorkspaceService(database.dataSource, volumeManager)
     val containerFileService = ContainerFileService(workspaceService)
+    val imageTextService = com.minibot.control.container.ImageTextService(containerFileService)
     val containerManager = ContainerManager(
         engine = dockerEngine,
         store = containerStore,
@@ -104,7 +105,22 @@ fun main(args: Array<String>) {
     val eventHub = EventHub()
     val eventStore = EventStore(sessionStore, eventHub)
     val taskService = com.minibot.control.tool.CloudTaskService(sessionStore, eventStore)
-    val browserService = com.minibot.control.tool.CloudBrowserService(database.dataSource, eventStore)
+    val browserBaseUrl = System.getenv("MINIBOT_BROWSER_URL")?.trim().orEmpty()
+    val serverBrowser = if (browserBaseUrl.isBlank()) {
+        null
+    } else {
+        com.minibot.control.tool.ServerBrowserClient(
+            baseUrl = browserBaseUrl,
+            token = System.getenv("MINIBOT_BROWSER_TOKEN")?.trim()?.takeIf { it.isNotEmpty() },
+            files = containerFileService,
+        )
+    }
+    if (serverBrowser != null) logger.info("Cloud browser sidecar enabled: {}", browserBaseUrl)
+    val browserService = com.minibot.control.tool.CloudBrowserService(
+        database.dataSource,
+        eventStore,
+        server = serverBrowser,
+    )
     val approvalService = ApprovalService(
         store = JdbcApprovalStore(database.dataSource),
         events = eventStore,
@@ -119,6 +135,7 @@ fun main(args: Array<String>) {
         memories = memoryService,
         subagents = taskService,
         browsers = browserService,
+        imageText = imageTextService,
     )
     val turnScheduler = TurnScheduler(
         store = sessionStore,
@@ -131,6 +148,7 @@ fun main(args: Array<String>) {
             gateway = modelGateway,
             tools = toolExecutor,
             containerFiles = containerFileService,
+            imageText = imageTextService,
             maxModelSteps = config.maxModelSteps,
             memories = memoryService,
         ),
