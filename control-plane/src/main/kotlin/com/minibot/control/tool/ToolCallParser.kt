@@ -502,7 +502,10 @@ object ToolCallParser {
 
     private fun mapWorkspacePath(path: String, session: SessionRecord): String {
         val root = workspaceRoot(session)
-        val suffix = path.removePrefix(WORKSPACE).trimStart('/')
+        val value = path.trim()
+        // 模型有时直接给真实根路径；已经落在根内就原样返回，避免再拼一层。
+        if (value == root || value.startsWith("$root/")) return value
+        val suffix = value.removePrefix(WORKSPACE).trimStart('/')
         return if (suffix.isBlank()) root else "$root/$suffix"
     }
 

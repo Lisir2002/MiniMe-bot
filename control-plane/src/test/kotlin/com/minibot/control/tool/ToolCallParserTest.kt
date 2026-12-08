@@ -70,6 +70,18 @@ class ToolCallParserTest {
 
         val relative = ToolCallParser.parse(call("readFile", """{"path":"doc2.txt"}"""), turn, scoped)
         assertTrue(relative.command.endsWith("'/workspace/cloud-file/doc2.txt'"))
+
+        val real = ToolCallParser.parse(call("list", """{"args":"-la /workspace/cloud-file"}"""), turn, scoped)
+        assertTrue(real.command.contains("'/workspace/cloud-file'"))
+        assertTrue(!real.command.contains("/workspace/cloud-file/cloud-file"))
+
+        val search = ToolCallParser.parse(
+            call("search", """{"args":"Linux /workspace/cloud-file"}"""),
+            turn,
+            scoped,
+        )
+        assertTrue(search.command.contains("'/workspace/cloud-file'"))
+        assertTrue(!search.command.contains("/workspace/cloud-file/cloud-file"))
     }
 
 
