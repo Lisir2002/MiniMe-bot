@@ -103,6 +103,7 @@ fun Application.apiModule(
     workspaceService: WorkspaceService? = null,
     containerRootFiles: ContainerRootFileService? = null,
     browserRequests: CloudBrowserService? = null,
+    interactions: com.minibot.control.tool.CloudInteractionService? = null,
 ) {
     val shareLinks = containerFiles?.let { ShareLinkService(it) }
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
@@ -167,6 +168,7 @@ fun Application.apiModule(
                 sessions = sessionService,
                 eventHub = eventHub,
                 json = eventJson,
+                interactions = interactions,
             )
 
             route("/sessions/{sessionId}/browser/requests") {

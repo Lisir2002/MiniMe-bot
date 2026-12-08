@@ -191,6 +191,141 @@ object ToolCatalog {
         additionalProperties = false,
     )
 
+    private val askUserQuestion = ToolSpec(
+        name = CloudToolNames.ASK_USER_QUESTION,
+        description = "向用户提出结构化选择题并阻塞等待选择，用于需要用户决策的场景。可一次提 1-4 个问题，每题 2-4 个选项（界面自动追加「其他」）。",
+        parameters = listOf(
+            ToolParameter(
+                name = "questions",
+                type = ParameterType.ARRAY,
+                description = "要问用户的问题列表（1-4 个）。每个问题含 question、header、options 和可选 multiSelect。",
+                schemaExtras = mapOf("minItems" to 1, "maxItems" to 4),
+                itemsSchema = mapOf(
+                    "type" to "object",
+                    "properties" to mapOf(
+                        "question" to mapOf("type" to "string", "description" to "完整问题文本，以问号结尾。"),
+                        "header" to mapOf("type" to "string", "description" to "短标签（不超过 12 字），如「方案」。"),
+                        "options" to mapOf(
+                            "type" to "array",
+                            "description" to "2-4 个预设选项，界面自动追加「其他」。推荐项放第一位并标注「（推荐）」。",
+                            "minItems" to 2,
+                            "maxItems" to 4,
+                            "items" to mapOf(
+                                "type" to "object",
+                                "properties" to mapOf(
+                                    "label" to mapOf("type" to "string", "description" to "选项显示文本，简短 1-5 个词。"),
+                                    "description" to mapOf("type" to "string", "description" to "选项说明，解释利弊。"),
+                                ),
+                                "required" to listOf("label", "description"),
+                                "additionalProperties" to false,
+                            ),
+                        ),
+                        "multiSelect" to mapOf("type" to "boolean", "description" to "是否允许多选，默认 false。"),
+                    ),
+                    "required" to listOf("question", "header", "options"),
+                    "additionalProperties" to false,
+                ),
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val planMode = ToolSpec(
+        name = CloudToolNames.PLAN_MODE,
+        description = "申请进入或退出 PLAN（计划）模式。进入后仅做只读探索与方案设计；退出前先在回复中展示计划正文，再调用本工具提交审查，用户批准后恢复进入前的模式。",
+        parameters = listOf(
+            ToolParameter(
+                name = "action",
+                type = ParameterType.STRING,
+                description = "enter：进入只读规划；exit：提交计划供用户审查。",
+                schemaExtras = mapOf("enum" to listOf("enter", "exit")),
+            ),
+            ToolParameter(
+                name = "reason",
+                type = ParameterType.STRING,
+                description = "切换理由；退出时简述已展示的计划，不能用它代替计划正文。",
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val sendFile = ToolSpec(
+        name = CloudToolNames.SEND_FILE,
+        description = "把已有工作区文件发送到聊天区展示给用户，向模型只返回路径、名称、类型、大小等元数据，不返回文件内容。任一文件不存在则整体失败。",
+        parameters = listOf(
+            ToolParameter(
+                name = "paths",
+                type = ParameterType.ARRAY,
+                description = "要发送的文件路径，支持 /workspace/... 或工作区内相对路径；一次最多 20 个。",
+                schemaExtras = mapOf("minItems" to 1, "maxItems" to 20),
+                itemsSchema = mapOf("type" to "string"),
+            ),
+            ToolParameter(
+                name = "names",
+                type = ParameterType.ARRAY,
+                description = "可选的自定义显示名，与 paths 一一对应。",
+                required = false,
+                itemsSchema = mapOf("type" to "string"),
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val generateImage = ToolSpec(
+        name = CloudToolNames.GENERATE_IMAGE,
+        description = "根据文本描述生成图片并在聊天区展示。图片保存到会话工作区，模型只拿到文件元数据；未指定 output_path 时自动命名。",
+        parameters = listOf(
+            ToolParameter(
+                name = "prompt",
+                type = ParameterType.STRING,
+                description = "图片内容的详细描述（主体、风格、构图、色调、氛围等）。",
+            ),
+            ToolParameter(
+                name = "size",
+                type = ParameterType.STRING,
+                description = "图片尺寸，如 1024x1024（默认）、1024x1536、1536x1024。",
+                required = false,
+            ),
+            ToolParameter(
+                name = "n",
+                type = ParameterType.INTEGER,
+                description = "生成张数，默认 1，最多 4。云端当前每次一张，超过 1 按 1 处理。",
+                required = false,
+                schemaExtras = mapOf("minimum" to 1, "maximum" to 4),
+            ),
+            ToolParameter(
+                name = "output_path",
+                type = ParameterType.STRING,
+                description = "可选保存路径，如 generated-images/cat.jpg；缺省自动生成文件名。",
+                required = false,
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val terminal = ToolSpec(
+        name = CloudToolNames.TERMINAL,
+        description = "启动和管理云端容器内的持续终端会话，适合耗时任务、常驻服务或需要多次输入的交互命令。send/read 默认只返回自上次之后新增的输出；中断前台进程用 key=ctrl+c；read full=true 看完整历史。",
+        parameters = listOf(
+            ToolParameter(
+                name = "action", type = ParameterType.STRING,
+                description = "start=启动；send=发送输入；key=发送快捷键；read=读输出；close=关闭标签。",
+                schemaExtras = mapOf("enum" to listOf("start", "send", "key", "read", "close")),
+            ),
+            ToolParameter(name = "command", type = ParameterType.STRING, description = "start 必填：要运行的 Shell 命令。", required = false),
+            ToolParameter(name = "title", type = ParameterType.STRING, description = "start 可选：标签显示名。", required = false),
+            ToolParameter(name = "notify", type = ParameterType.BOOLEAN, description = "start 可选：会自行结束的任务设为 true，最多等待 30 秒拿退出输出。", required = false),
+            ToolParameter(name = "tab_id", type = ParameterType.STRING, description = "send/key/read/close 的目标标签；read 省略则列出全部标签。", required = false),
+            ToolParameter(name = "tab_ids", type = ParameterType.ARRAY, description = "close 可选：批量关闭的标签 id。", required = false, itemsSchema = mapOf("type" to "string")),
+            ToolParameter(name = "filter", type = ParameterType.STRING, description = "read 可选：按行筛选的正则表达式。", required = false),
+            ToolParameter(name = "full", type = ParameterType.BOOLEAN, description = "read 可选：true 返回完整历史。", required = false),
+            ToolParameter(name = "input", type = ParameterType.STRING, description = "send 必填：要发送的命令或文本。", required = false),
+            ToolParameter(name = "key", type = ParameterType.STRING, description = "key 必填：ctrl+c、ctrl+d、enter、tab、esc、方向键等。", required = false),
+            ToolParameter(name = "submit", type = ParameterType.BOOLEAN, description = "send 可选：末尾追加回车，默认 true。", required = false),
+        ),
+        additionalProperties = false,
+    )
+
     private val todo = ToolSpec(
         name = CloudToolNames.TODO,
         description = "用 items 提交会话任务清单的当前完整快照，替换原清单而非增量更新。传空数组清空清单。",
@@ -288,7 +423,8 @@ object ToolCatalog {
 
     /** 完整清单用于能力矩阵校验；真实模型请求必须走 [specs] 按会话深度过滤。 */
     fun specs(): List<ToolSpec> = listOf(
-        readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo, MemoryToolSpec.spec,
+        readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
+        askUserQuestion, planMode, sendFile, generateImage, terminal, MemoryToolSpec.spec,
         TaskToolSpec.spec, MessageParentToolSpec.spec,
     )
 
@@ -298,9 +434,11 @@ object ToolCatalog {
      */
     fun specs(session: SessionRecord?): List<ToolSpec> {
         return if (session != null && session.subagentDepth > 0) {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo, MemoryToolSpec.spec, MessageParentToolSpec.spec)
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
+        askUserQuestion, planMode, sendFile, generateImage, terminal, MemoryToolSpec.spec, MessageParentToolSpec.spec)
         } else {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo, MemoryToolSpec.spec, TaskToolSpec.spec)
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
+        askUserQuestion, planMode, sendFile, generateImage, terminal, MemoryToolSpec.spec, TaskToolSpec.spec)
         }
     }
 

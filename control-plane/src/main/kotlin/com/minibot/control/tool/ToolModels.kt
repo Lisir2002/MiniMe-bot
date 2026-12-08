@@ -43,6 +43,16 @@ data class ToolRequest(
     val webSearch: WebSearchRequest? = null,
     /** 非空时提交会话待办的完整快照。 */
     val todo: TodoRequest? = null,
+    /** 非空时向用户提出结构化问题并等待回答。 */
+    val askUserQuestion: AskQuestionRequest? = null,
+    /** 非空时切换计划模式。 */
+    val planMode: PlanModeRequest? = null,
+    /** 非空时把工作区文件发送到聊天区。 */
+    val sendFile: SendFileRequest? = null,
+    /** 非空时按提示词生成图片并落盘。 */
+    val generateImage: GenerateImageRequest? = null,
+    /** 非空时操作云端持续终端。 */
+    val terminal: TerminalRequest? = null,
     /** 非空时由控制面把工作区图片转成文字，不依赖 App 或容器 OCR。 */
     val imageView: ImageViewRequest? = null,
     /** 非空时由控制面直接读写云端长期记忆。 */

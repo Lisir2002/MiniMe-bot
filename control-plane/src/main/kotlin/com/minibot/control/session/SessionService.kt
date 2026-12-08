@@ -66,6 +66,7 @@ class SessionService(
     private val approvals: ApprovalService? = null,
     private val turnCanceller: TurnCanceller? = null,
     private val workspaces: WorkspaceService? = null,
+    private val interactions: CloudInteractionStore? = null,
 ) : SessionOperations {
     private val createLocks = ConcurrentHashMap<String, ReentrantLock>()
     override fun createSession(request: CreateSessionRequest): SessionRecord {
@@ -265,6 +266,8 @@ class SessionService(
             container = runCatching { containers.get(session.profileId) }.getOrNull(),
             modelBindingId = session.modelBindingId,
             todos = store.listTodos(sessionId),
+            pendingQuestion = interactions?.pendingQuestion(sessionId),
+            pendingPlanApproval = interactions?.pendingPlanApproval(sessionId),
         )
     }
 

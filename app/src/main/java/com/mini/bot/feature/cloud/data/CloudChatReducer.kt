@@ -222,11 +222,31 @@ class CloudChatReducer {
                         payload.string("stdoutPreview").orEmpty() + payload.string("stderrPreview").orEmpty()
                     },
                     text = exitCode?.let { "exit $it" } ?: item.text,
+                    attachments = parseToolFiles(payload.string("stdoutPreview").orEmpty()),
                 )
             } else {
                 item
             }
         }
+    }
+
+    /** 工具结构化结果里的 files 是工作区文件行，直接复用消息附件渲染。 */
+    private fun parseToolFiles(stdoutPreview: String): List<CloudMessageAttachment> {
+        if (!stdoutPreview.trimStart().startsWith("{")) return emptyList()
+        return runCatching {
+            val root = kotlinx.serialization.json.Json.parseToJsonElement(stdoutPreview)
+                .jsonObject["data"]?.jsonObject ?: return emptyList()
+            (root["files"] as? JsonArray)?.jsonArray?.mapNotNull { raw ->
+                val item = raw.jsonObject
+                CloudMessageAttachment(
+                    name = item.string("name").orEmpty(),
+                    path = item.string("path").orEmpty(),
+                    mimeType = item.string("mime_type").orEmpty(),
+                    sizeBytes = item["size_bytes"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0,
+                    isImage = item["is_image"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true,
+                )
+            }.orEmpty()
+        }.getOrDefault(emptyList())
     }
 
     private fun onApprovalRequested(

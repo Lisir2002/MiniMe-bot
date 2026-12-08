@@ -54,6 +54,10 @@ data class CloudChatState(
     val subagentSessions: Map<String, CloudSessionSummary> = emptyMap(),
     /** 云端会话当前待办；由快照首屏和 todo.updated 事件维护。 */
     val todos: List<CloudTodoItem> = emptyList(),
+    /** 云端结构化提问；App 面板复用本地 AskUserQuestionPanel。 */
+    val pendingQuestion: CloudPendingQuestion? = null,
+    /** 云端计划审查；App 面板复用本地 PlanApprovalPanel。 */
+    val pendingPlanApproval: CloudPendingPlan? = null,
 )
 
 /**
@@ -261,6 +265,8 @@ class CloudChatController(
                 running = true,
                 modelBindingId = snapshot.modelBindingId,
                 todos = snapshot.todos,
+                pendingQuestion = snapshot.pendingQuestion,
+                pendingPlanApproval = snapshot.pendingPlanApproval,
             )
         } else {
             runningTurnId = null
@@ -269,6 +275,8 @@ class CloudChatController(
                 running = false,
                 modelBindingId = snapshot.modelBindingId,
                 todos = snapshot.todos,
+                pendingQuestion = snapshot.pendingQuestion,
+                pendingPlanApproval = snapshot.pendingPlanApproval,
             )
         }
     }
@@ -587,6 +595,24 @@ class CloudChatController(
         }
     }
 
+    fun answerQuestion(questionId: String, answers: List<CloudQuestionAnswer>) {
+        val sessionId = _state.value.session?.id ?: return
+        scope.launch {
+            runCatching { api.answerQuestion(sessionId, questionId, answers) }
+                .onSuccess { _state.value = _state.value.copy(pendingQuestion = null) }
+                .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+        }
+    }
+
+    fun decideCloudPlan(approvalId: String, approve: Boolean) {
+        val sessionId = _state.value.session?.id ?: return
+        scope.launch {
+            runCatching { api.resolveCloudPlan(sessionId, approvalId, approve) }
+                .onSuccess { _state.value = _state.value.copy(pendingPlanApproval = null) }
+                .onFailure { _state.value = _state.value.copy(error = it.describe()) }
+        }
+    }
+
     fun decideApproval(approve: Boolean) {
         val pending = _state.value.pendingApproval ?: return
         scope.launch {
@@ -741,6 +767,10 @@ class CloudChatController(
         )
     }
 
+    private fun currentQuestion(): CloudPendingQuestion? = _state.value.pendingQuestion
+
+    private fun currentPlan(): CloudPendingPlan? = _state.value.pendingPlanApproval
+
     private fun applyEvent(event: CloudEvent) {
         if (event.seq in 1..lastSeq) return
         if (event.seq > lastSeq) lastSeq = event.seq
@@ -791,6 +821,30 @@ class CloudChatController(
         val cards = currentCards().toMutableMap()
         val subSessions = currentSubSessions().toMutableMap()
         applySubagentEvent(cards, subSessions, event)
+        val pendingQuestion = when (event.type) {
+            "question.asked" -> runCatching {
+                val payload = event.payload ?: return@runCatching null
+                CloudPendingQuestion(
+                    id = payload["questionId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    sessionId = payload["sessionId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    questionsJson = payload["questions"]?.toString() ?: "[]",
+                )
+            }.getOrNull() ?: currentQuestion()
+            "question.answered", "question.closed", "turn.completed", "turn.failed", "turn.interrupted" -> null
+            else -> currentQuestion()
+        }
+        val pendingPlan = when (event.type) {
+            "plan.approval.requested" -> runCatching {
+                val payload = event.payload ?: return@runCatching null
+                CloudPendingPlan(
+                    id = payload["approvalId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    sessionId = payload["sessionId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    reason = payload["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                )
+            }.getOrNull() ?: currentPlan()
+            "plan.approval.resolved", "turn.completed", "turn.failed", "turn.interrupted" -> null
+            else -> currentPlan()
+        }
         val current = _state.value
         val todos = if (event.type == TurnEventTypes.TODO_UPDATED) {
             runCatching {
@@ -890,6 +944,7 @@ class CloudChatController(
                 toolName = CloudToolProjection.name(item.toolName.ifBlank { SHELL_TOOL_NAME }),
                 toolArgs = CloudToolProjection.args(item.toolName, item.command),
                 isError = item.status == "FAILED",
+                attachments = item.attachments.map { attachment -> attachment.toAgentAttachment() },
                 origin = MessageOrigin.CLOUD,
             )
             CloudChatItem.Kind.Notice -> AgentUIMessage(

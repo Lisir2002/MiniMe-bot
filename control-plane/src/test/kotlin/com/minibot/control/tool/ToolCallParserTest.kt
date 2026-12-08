@@ -156,7 +156,7 @@ class ToolCallParserTest {
     @Test
     fun `definitions use local container names`() {
         assertEquals(
-            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "websearch", "viewImage", "browser", "todo", "memory", "task", "messageParent"),
+            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "websearch", "viewImage", "browser", "todo", "askUserQuestion", "planMode", "sendFile", "generateImage", "terminal", "memory", "task", "messageParent"),
             ToolCatalog.definitions().map { it.name },
         )
     }
@@ -283,6 +283,76 @@ class ToolCallParserTest {
     fun `unknown tools are rejected`() {
         assertFailsWith<ToolException> {
             ToolCallParser.parse(call("browser.open", "{}"), turn, session)
+        }
+    }
+
+    @Test
+    fun `ask user question accepts one to four questions`() {
+        val request = ToolCallParser.parse(
+            call(
+                "askUserQuestion",
+                """{"questions":[{"question":"选哪个？","header":"方案","options":[{"label":"A","description":"甲"},{"label":"B","description":"乙"}]}]}""",
+            ),
+            turn,
+            session,
+        )
+        assertEquals("askUserQuestion 1 questions", request.command)
+        assertTrue(request.askUserQuestion?.questionsJson.orEmpty().contains("选哪个"))
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(call("askUserQuestion", """{"questions":[]}"""), turn, session)
+        }
+    }
+
+    @Test
+    fun `plan mode requires enter or exit and a reason`() {
+        val request = ToolCallParser.parse(
+            call("planMode", """{"action":"enter","reason":"先设计方案"}"""),
+            turn,
+            session,
+        )
+        assertEquals("enter", request.planMode?.action)
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(call("planMode", """{"action":"jump","reason":"x"}"""), turn, session)
+        }
+    }
+
+    @Test
+    fun `send file and generate image carry structured requests`() {
+        val send = ToolCallParser.parse(
+            call("sendFile", """{"paths":["/workspace/a.txt"],"names":["报告"]}"""),
+            turn,
+            session,
+        )
+        assertEquals(listOf("/workspace/a.txt"), send.sendFile?.paths)
+        assertEquals(listOf("报告"), send.sendFile?.names)
+
+        val image = ToolCallParser.parse(
+            call("generateImage", """{"prompt":"一只猫","size":"1024x1024","n":2,"output_path":"generated/cat.jpg"}"""),
+            turn,
+            session,
+        )
+        assertEquals("一只猫", image.generateImage?.prompt)
+        assertEquals(2, image.generateImage?.n)
+    }
+
+    @Test
+    fun `terminal parses tab actions`() {
+        val start = ToolCallParser.parse(
+            call("terminal", """{"action":"start","command":"python3 -m http.server","title":"服务","notify":true}"""),
+            turn,
+            session,
+        )
+        assertEquals("start", start.terminal?.action)
+        assertEquals(true, start.terminal?.notify)
+
+        val read = ToolCallParser.parse(
+            call("terminal", """{"action":"read","tab_id":"term-1","full":true}"""),
+            turn,
+            session,
+        )
+        assertEquals(true, read.terminal?.full)
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(call("terminal", """{"action":"sleep"}"""), turn, session)
         }
     }
 }

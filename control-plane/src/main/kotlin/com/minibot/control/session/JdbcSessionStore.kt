@@ -136,7 +136,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                 """
                 SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
                        s.title, s.model_binding_id, s.compaction_model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
-                       s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
+                       s.mode, s.mode_before_plan, s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
                 FROM sessions s
                 LEFT JOIN workspaces w ON w.id = s.workspace_id
                 WHERE s.parent_session_id = ?
@@ -248,7 +248,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                 """
                 SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
                        s.title, s.model_binding_id, s.compaction_model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
-                       s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
+                       s.mode, s.mode_before_plan, s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
                 FROM sessions s
                 LEFT JOIN workspaces w ON w.id = s.workspace_id
                 WHERE s.parent_session_id IS NULL
@@ -270,7 +270,7 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                 """
                 SELECT s.id, s.profile_id, s.workspace_id, w.root_path AS workspace_path,
                        s.title, s.model_binding_id, s.compaction_model_binding_id, s.last_seq, s.created_at, s.updated_at, s.pinned,
-                       s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
+                       s.mode, s.mode_before_plan, s.parent_session_id, s.root_session_id, s.subagent_depth, s.subagent_type, s.subagent_state
                 FROM sessions s
                 LEFT JOIN workspaces w ON w.id = s.workspace_id
                 WHERE s.id = ?
@@ -797,6 +797,19 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         }
     }
 
+    override fun updateSessionMode(sessionId: String, mode: String, modeBeforePlan: String?) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "UPDATE sessions SET mode = ?, mode_before_plan = ?, updated_at = now() WHERE id = ?",
+            ).use { statement ->
+                statement.setString(1, mode)
+                statement.setString(2, modeBeforePlan)
+                statement.setObject(3, UUID.fromString(sessionId))
+                statement.executeUpdate()
+            }
+        }
+    }
+
     override fun listTodos(sessionId: String): List<TodoItemRecord> {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
@@ -1174,6 +1187,8 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             createdAt = getTimestamp("created_at").toInstant().toString(),
             updatedAt = getTimestamp("updated_at").toInstant().toString(),
             pinned = getBoolean("pinned"),
+            mode = getString("mode") ?: "BUILD",
+            modeBeforePlan = getString("mode_before_plan"),
             parentSessionId = getObject("parent_session_id")?.toString(),
             rootSessionId = getObject("root_session_id")?.toString(),
             subagentDepth = getInt("subagent_depth"),

@@ -25,6 +25,11 @@ object ToolPolicy {
     const val WEB_FETCH = "web.fetch"
     const val WEB_SEARCH = "web.search"
     const val TODO = "todo"
+    const val ASK_USER_QUESTION = "askUserQuestion"
+    const val PLAN_MODE = "planMode"
+    const val SEND_FILE = "sendFile"
+    const val GENERATE_IMAGE = "generateImage"
+    const val TERMINAL = "terminal"
     const val VIEW_IMAGE = "viewImage"
     const val MEMORY = "memory"
     const val TASK = "task"
@@ -32,8 +37,8 @@ object ToolPolicy {
     const val BROWSER = "browser"
 
     fun classOf(tool: String): ToolClass = when (tool) {
-        FS_READ, FS_LIST, FS_SEARCH, WEB_FETCH, WEB_SEARCH, VIEW_IMAGE -> ToolClass.READ
-        FS_WRITE, FS_EDIT, MEMORY, TASK, MESSAGE_PARENT, BROWSER, TODO -> ToolClass.WRITE
+        FS_READ, FS_LIST, FS_SEARCH, WEB_FETCH, WEB_SEARCH, VIEW_IMAGE, ASK_USER_QUESTION -> ToolClass.READ
+        FS_WRITE, FS_EDIT, MEMORY, TASK, MESSAGE_PARENT, BROWSER, TODO, PLAN_MODE, SEND_FILE, GENERATE_IMAGE -> ToolClass.WRITE
         else -> ToolClass.EXEC
     }
 

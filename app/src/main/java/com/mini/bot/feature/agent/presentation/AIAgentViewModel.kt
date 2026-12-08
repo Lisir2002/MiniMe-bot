@@ -93,6 +93,9 @@ import com.mini.bot.feature.agent.presentation.component.toPendingAttachment
 import com.mini.bot.feature.agent.domain.tool.mode.PlanApprovalManager
 import com.mini.bot.feature.agent.domain.tool.mode.PlanApprovalRequest
 import com.mini.bot.feature.agent.domain.tool.question.AskUserQuestionManager
+import com.mini.bot.feature.agent.domain.tool.question.PendingUserQuestion
+import com.mini.bot.feature.agent.domain.tool.question.QuestionItem
+import com.mini.bot.feature.agent.domain.tool.question.QuestionOption
 import com.mini.bot.feature.agent.domain.tool.question.UserQuestionAnswer
 import com.mini.bot.feature.agent.domain.session.AgentChatRequest
 import com.mini.bot.feature.agent.domain.session.AgentChatRequestBus
@@ -115,6 +118,7 @@ import com.mini.bot.feature.agent.presentation.AgentAttachment
 import com.mini.bot.feature.agent.presentation.notification.AgentLiveNotificationManager
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager
 import com.mini.bot.feature.cloud.data.CloudChatController
+import com.mini.bot.feature.cloud.data.CloudQuestionAnswer
 import com.mini.bot.feature.cloud.data.CloudContainer
 import com.mini.bot.feature.cloud.data.cloudModelFailureText
 import com.mini.bot.feature.cloud.data.CloudChatState
@@ -163,6 +167,9 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.File
 import java.io.OutputStream
 import java.nio.file.FileAlreadyExistsException
@@ -1727,12 +1734,13 @@ class AIAgentViewModel @Inject constructor(
 
     /** 当前展示的计划审批面板所属会话标题（多会话并行时供面板标注归属，避免批错会话）。 */
     val pendingPlanApprovalSessionTitle: StateFlow<String> = combine(
-        planApprovalManager.pendingApproval,
+        combine(planApprovalManager.pendingApproval, cloudChat.state) { local, cloud ->
+            local?.sessionId ?: cloud.pendingPlanApproval?.sessionId
+        },
         sessions,
         subSessionsByParent
-    ) { req, roots, subs ->
-        val sid = req?.sessionId.orEmpty()
-        if (sid.isBlank()) return@combine ""
+    ) { sid, roots, subs ->
+        if (sid.isNullOrBlank()) return@combine ""
         val title = roots.firstOrNull { it.id == sid }?.title
             ?: subs.values.asSequence().flatten().firstOrNull { it.id == sid }?.title
         title.orEmpty()
@@ -1741,24 +1749,37 @@ class AIAgentViewModel @Inject constructor(
     /** 正在等待用户授权的会话 id 集合，供侧边栏会话行点亮橙色指示灯。 */
     val awaitingPermissionSessionIds: StateFlow<Set<String>> = toolPermissionManager.awaitingSessionIds
 
-    val pendingUserQuestion = askUserQuestionManager.pendingQuestion
+    val pendingUserQuestion: StateFlow<PendingUserQuestion?> = combine(
+        askUserQuestionManager.pendingQuestion,
+        cloudChat.state
+    ) { local, cloud ->
+        if (local != null) local else cloud.pendingQuestion?.toLocalQuestion()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val queuedRequests: StateFlow<List<QueuedRequest>> = combine(_currentSessionId, agentRunManager.queuedRequests) { id, queues ->
         if (id == null) emptyList() else queues[id] ?: emptyList()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val pendingPlanApproval: StateFlow<PlanApprovalRequest?> = planApprovalManager.pendingApproval
+    val pendingPlanApproval: StateFlow<PlanApprovalRequest?> = combine(
+        planApprovalManager.pendingApproval,
+        cloudChat.state
+    ) { local, cloud ->
+        if (local != null) local else cloud.pendingPlanApproval?.let {
+            PlanApprovalRequest(reason = it.reason, sessionId = it.sessionId, id = it.id)
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** 当前正阻塞等待用户审批的会话 id 集合（工具授权 / 提问 / 退出计划审批）。 */
     val approvalSessionIds: StateFlow<Set<String>> = combine(
         awaitingPermissionSessionIds,
         askUserQuestionManager.pendingQuestion,
-        planApprovalManager.pendingApproval
-    ) { awaiting, question, plan ->
+        planApprovalManager.pendingApproval,
+        cloudChat.state
+    ) { awaiting, question, plan, cloud ->
         buildSet {
             addAll(awaiting)
-            question?.sessionId?.takeIf { it.isNotBlank() }?.let { add(it) }
-            plan?.sessionId?.takeIf { it.isNotBlank() }?.let { add(it) }
+            (question?.sessionId ?: cloud.pendingQuestion?.sessionId)?.takeIf { it.isNotBlank() }?.let { add(it) }
+            (plan?.sessionId ?: cloud.pendingPlanApproval?.sessionId)?.takeIf { it.isNotBlank() }?.let { add(it) }
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
 
@@ -2026,6 +2047,13 @@ class AIAgentViewModel @Inject constructor(
     }
 
     fun resolveUserQuestion(id: String, answer: UserQuestionAnswer) {
+        val cloud = cloudChat.state.value.pendingQuestion
+        if (cloud != null && cloud.id == id) {
+            cloudChat.answerQuestion(id, answer.answers.map {
+                CloudQuestionAnswer(it.question, it.selected, it.customText)
+            })
+            return
+        }
         askUserQuestionManager.resolve(id, answer)
     }
 
@@ -2308,11 +2336,19 @@ class AIAgentViewModel @Inject constructor(
      * 过期 id（已被通知路径解决）在 Manager 侧是 no-op。
      */
     fun approvePlanAndBuild(id: String) {
+        if (cloudChat.state.value.pendingPlanApproval?.id == id) {
+            cloudChat.decideCloudPlan(id, approve = true)
+            return
+        }
         planApprovalManager.resolve(id, PlanApprovalChoice.APPROVE)
     }
 
     /** 用户选择继续反馈，唤醒 workflow 回滚到 PLAN 模式。绑定请求 id，理由同 [approvePlanAndBuild]。 */
     fun refinePlan(id: String) {
+        if (cloudChat.state.value.pendingPlanApproval?.id == id) {
+            cloudChat.decideCloudPlan(id, approve = false)
+            return
+        }
         planApprovalManager.resolve(id, PlanApprovalChoice.REFINE)
     }
 
@@ -3603,4 +3639,28 @@ private fun com.mini.bot.feature.cloud.data.CloudTodoItem.toTodoItem(sessionId: 
         createdAt = 0L,
         updatedAt = 0L,
     )
+}
+
+
+/** 云端问题 JSON 与本地面板模型之间只做一次结构转换，避免面板分叉。 */
+private fun com.mini.bot.feature.cloud.data.CloudPendingQuestion.toLocalQuestion(): PendingUserQuestion? {
+    val parsed = runCatching {
+        Json.parseToJsonElement(questionsJson).jsonArray
+    }.getOrNull() ?: return null
+    val items = parsed.mapNotNull { raw ->
+        val obj = raw as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+        val question = obj["question"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val header = obj["header"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val options = (obj["options"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { opt ->
+            val o = opt as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+            QuestionOption(
+                label = o["label"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                description = o["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+        }.orEmpty()
+        val multi = obj["multiSelect"]?.jsonPrimitive?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        QuestionItem(question = question, header = header, options = options, multiSelect = multi)
+    }
+    if (items.isEmpty()) return null
+    return PendingUserQuestion(id = id, questions = items, sessionId = sessionId)
 }

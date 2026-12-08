@@ -45,6 +45,10 @@ data class SessionRecord(
     val subagentState: String? = null,
     /** 可选的专用压缩模型绑定；为空时跟随当前聊天模型。 */
     val compactionModelBindingId: String? = null,
+    /** 云端会话模式：BUILD / PLAN。 */
+    val mode: String = "BUILD",
+    /** 进入 PLAN 前的模式，退出获批后恢复。 */
+    val modeBeforePlan: String? = null,
 )
 
 @Serializable
@@ -143,6 +147,22 @@ data class SessionSnapshot(
     val container: ContainerSummary?,
     val modelBindingId: String?,
     val todos: List<TodoItemRecord> = emptyList(),
+    val pendingQuestion: PendingQuestionRecord? = null,
+    val pendingPlanApproval: PendingPlanApprovalRecord? = null,
+)
+
+@Serializable
+data class PendingQuestionRecord(
+    val id: String,
+    val sessionId: String,
+    val questionsJson: String,
+)
+
+@Serializable
+data class PendingPlanApprovalRecord(
+    val id: String,
+    val sessionId: String,
+    val reason: String,
 )
 
 @Serializable
@@ -218,6 +238,10 @@ data class SessionSummary(
     val subagentType: String? = null,
     /** 子代理运行状态：running / completed / failed / stopped。 */
     val subagentState: String? = null,
+    /** 云端会话模式：BUILD / PLAN。 */
+    val mode: String = "BUILD",
+    /** 进入 PLAN 前的模式，退出获批后恢复。 */
+    val modeBeforePlan: String? = null,
 )
 
 fun SessionRecord.toSummary(): SessionSummary = SessionSummary(

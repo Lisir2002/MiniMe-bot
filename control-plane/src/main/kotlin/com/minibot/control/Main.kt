@@ -122,6 +122,14 @@ fun main(args: Array<String>) {
         server = serverBrowser,
     )
     val todoService = com.minibot.control.tool.CloudTodoService(sessionStore)
+    val interactionStore = com.minibot.control.session.CloudInteractionStore(database.dataSource)
+    val mediaService = com.minibot.control.tool.CloudMediaService(containerFileService)
+    val terminalService = com.minibot.control.tool.CloudTerminalService(dockerEngine, containerManager)
+    val interactionService = com.minibot.control.tool.CloudInteractionService(
+        store = interactionStore,
+        sessions = sessionStore,
+        events = eventStore,
+    )
     val approvalService = ApprovalService(
         store = JdbcApprovalStore(database.dataSource),
         events = eventStore,
@@ -138,6 +146,9 @@ fun main(args: Array<String>) {
         browsers = browserService,
         imageText = imageTextService,
         todos = todoService,
+        interactions = interactionService,
+        media = mediaService,
+        terminals = terminalService,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,
@@ -172,6 +183,7 @@ fun main(args: Array<String>) {
         approvals = approvalService,
         turnCanceller = turnScheduler,
         workspaces = workspaceService,
+        interactions = interactionStore,
     )
     taskService.attach(sessionService)
     turnScheduler.onTurnFinished = { session, turn, status ->
@@ -234,6 +246,7 @@ fun main(args: Array<String>) {
             workspaceService = workspaceService,
             containerRootFiles = ContainerRootFileService(dockerEngine, containerManager),
             browserRequests = browserService,
+            interactions = interactionService,
         )
     }.start(wait = true)
 }

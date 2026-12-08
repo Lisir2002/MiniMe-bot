@@ -132,7 +132,36 @@ data class CloudSnapshot(
     val currentTurn: CloudTurnRef? = null,
     val queue: List<CloudTurnRef> = emptyList(),
     val todos: List<CloudTodoItem> = emptyList(),
+    val pendingQuestion: CloudPendingQuestion? = null,
+    val pendingPlanApproval: CloudPendingPlan? = null,
 )
+
+@Serializable
+data class CloudPendingQuestion(
+    val id: String = "",
+    val sessionId: String = "",
+    val questionsJson: String = "[]",
+)
+
+@Serializable
+data class CloudPendingPlan(
+    val id: String = "",
+    val sessionId: String = "",
+    val reason: String = "",
+)
+
+@Serializable
+data class CloudQuestionAnswer(
+    val question: String,
+    val selected: List<String> = emptyList(),
+    val customText: String? = null,
+)
+
+@Serializable
+private data class CloudAnswerBody(val answers: List<CloudQuestionAnswer>)
+
+@Serializable
+private data class CloudPlanDecisionBody(val approve: Boolean)
 
 @Serializable
 data class CloudTodoItem(
@@ -734,6 +763,20 @@ class CloudSessionApi(context: Context) {
             CloudApprovalDecisionBody(decision = if (approve) "approve" else "reject"),
         )
         postJson("/api/v1/turns/$turnId/approvals/$approvalId", body)
+    }
+
+    suspend fun answerQuestion(sessionId: String, questionId: String, answers: List<CloudQuestionAnswer>) {
+        postJson(
+            "/api/v1/sessions/$sessionId/questions/$questionId/answer",
+            json.encodeToString(CloudAnswerBody.serializer(), CloudAnswerBody(answers)),
+        )
+    }
+
+    suspend fun resolveCloudPlan(sessionId: String, approvalId: String, approve: Boolean) {
+        postJson(
+            "/api/v1/sessions/$sessionId/plan/$approvalId",
+            json.encodeToString(CloudPlanDecisionBody.serializer(), CloudPlanDecisionBody(approve)),
+        )
     }
 
     /** 订阅会话事件流；调用方按 seq 去重，断开后可用 afterSeq 续读。 */

@@ -153,6 +153,16 @@ class DockerJavaEngine(
         }
     }
 
+    override fun openInteractiveExec(
+        containerId: String,
+        cwd: String?,
+        onOutput: (stream: String, chunk: ByteArray) -> Unit,
+    ): InteractiveExec = try {
+        client.openInteractiveExec(containerId, cwd, onOutput)
+    } catch (error: Exception) {
+        throw DockerEngineException("Failed to open interactive exec in $containerId", error)
+    }
+
     override fun close() {
         client.close()
     }

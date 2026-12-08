@@ -16,6 +16,10 @@ class FakeSessionStore : SessionStore {
 
     override fun ensureDefaultWorkspace(profileId: String): String = "workspace-$profileId"
 
+    override fun updateSessionMode(sessionId: String, mode: String, modeBeforePlan: String?) {
+        sessions[sessionId]?.let { sessions[sessionId] = it.copy(mode = mode, modeBeforePlan = modeBeforePlan) }
+    }
+
     override fun createSession(
         profileId: String,
         workspaceId: String?,

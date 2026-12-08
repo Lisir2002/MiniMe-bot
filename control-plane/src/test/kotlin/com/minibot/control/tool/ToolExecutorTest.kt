@@ -167,6 +167,13 @@ private class FakeDockerEngine : DockerEngine {
         return DockerExecResult(0, 10, false)
     }
 
+    override fun openInteractiveExec(
+        containerId: String,
+        cwd: String?,
+        onOutput: (stream: String, chunk: ByteArray) -> Unit,
+    ): com.minibot.control.container.InteractiveExec =
+        throw UnsupportedOperationException("interactive exec not used in this test")
+
     override fun pullImage(imageRef: String) = Unit
     override fun createContainer(spec: CreateContainerSpec): String = "container-1"
     override fun startContainer(containerId: String) = Unit

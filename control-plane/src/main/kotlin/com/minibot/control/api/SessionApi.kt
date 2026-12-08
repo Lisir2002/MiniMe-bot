@@ -68,6 +68,7 @@ fun Route.sessionRoutes(
     sessions: SessionOperations,
     eventHub: EventHub,
     json: Json,
+    interactions: com.minibot.control.tool.CloudInteractionService? = null,
 ) {
     route("/sessions") {
         get {
@@ -97,6 +98,54 @@ fun Route.sessionRoutes(
             } catch (error: SessionException) {
                 call.respondSessionError(error)
             }
+        }
+
+        post("/{id}/questions/{questionId}/answer") {
+            if (!call.requireSessionDevice(pairingService)) return@post
+            val service = interactions
+            if (service == null) {
+                call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("interaction_disabled", "Interaction service is not configured"))
+                return@post
+            }
+            val sessionId = call.sessionId() ?: return@post
+            val questionId = call.parameters["questionId"]?.takeIf { it.isNotBlank() }
+            if (questionId == null) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_question", "questionId is required"))
+                return@post
+            }
+            val body = call.receive<com.minibot.control.tool.QuestionAnswerBody>()
+            if (body.answers.isEmpty()) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_answer", "answers is required"))
+                return@post
+            }
+            val answered = service.answerQuestion(sessionId, questionId, body.answers)
+            if (!answered) {
+                call.respond(HttpStatusCode.Conflict, ErrorResponse("question_closed", "Question is no longer waiting"))
+                return@post
+            }
+            call.respond(HttpStatusCode.NoContent)
+        }
+
+        post("/{id}/plan/{approvalId}") {
+            if (!call.requireSessionDevice(pairingService)) return@post
+            val service = interactions
+            if (service == null) {
+                call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("interaction_disabled", "Interaction service is not configured"))
+                return@post
+            }
+            val sessionId = call.sessionId() ?: return@post
+            val approvalId = call.parameters["approvalId"]?.takeIf { it.isNotBlank() }
+            if (approvalId == null) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_approval", "approvalId is required"))
+                return@post
+            }
+            val body = call.receive<com.minibot.control.tool.PlanDecisionBody>()
+            val resolved = service.resolvePlan(sessionId, approvalId, body.approve)
+            if (!resolved) {
+                call.respond(HttpStatusCode.Conflict, ErrorResponse("plan_closed", "Plan approval is no longer waiting"))
+                return@post
+            }
+            call.respond(HttpStatusCode.NoContent)
         }
 
         delete("/{id}") {

@@ -46,6 +46,9 @@ class DockerToolExecutor(
     private val imageText: com.minibot.control.container.ImageTextService? = null,
     private val webSearchService: WebSearchService = WebSearchService(),
     private val todos: CloudTodoService? = null,
+    private val interactions: CloudInteractionService? = null,
+    private val media: CloudMediaService? = null,
+    private val terminals: CloudTerminalService? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -73,11 +76,28 @@ class DockerToolExecutor(
         // 只有 shell 命令需要按内容判风险；文件读写走内核里的固定分类，
         // 读操作永远不会因为文件名里带 sudo 之类的词就被要求审批。
         val canonical = CloudToolNames.canonical(request.tool) ?: request.tool
+        val effectiveMode = interactions?.currentMode(session.id) ?: session.mode
+        if (effectiveMode == "PLAN" &&
+            canonical !in setOf(ToolPolicy.ASK_USER_QUESTION, ToolPolicy.PLAN_MODE) &&
+            ToolPolicy.classOf(canonical) != ToolClass.READ
+        ) {
+            val denied = failedResult(request.callId, startedAt, "mode_denied")
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, denied),
+            )
+            return denied
+        }
         val risk = if (
             (canonical == ToolPolicy.MEMORY && request.memory?.action in setOf("read", "list")) ||
             (canonical == ToolPolicy.TASK && request.subagent?.action in setOf("read", "list", "send")) ||
             canonical == ToolPolicy.MESSAGE_PARENT ||
             canonical == ToolPolicy.TODO ||
+            canonical == ToolPolicy.ASK_USER_QUESTION ||
+            (canonical == ToolPolicy.TERMINAL && request.terminal?.action == "read") ||
             (canonical == ToolPolicy.BROWSER && request.browser?.action in BROWSER_READ_ONLY_ACTIONS)
         ) {
             ToolRisk.SAFE
@@ -175,6 +195,26 @@ class DockerToolExecutor(
                 approvalPending = pending,
                 approvalId = approvalId ?: createdApproval?.id,
             )
+        }
+
+        if (request.askUserQuestion != null) {
+            return executeAsk(turn, session, request, startedAt)
+        }
+
+        if (request.planMode != null) {
+            return executePlanMode(turn, session, request, startedAt)
+        }
+
+        if (request.sendFile != null) {
+            return executeSendFile(turn, session, request, startedAt)
+        }
+
+        if (request.generateImage != null) {
+            return executeGenerateImage(turn, session, request, startedAt)
+        }
+
+        if (request.terminal != null) {
+            return executeTerminal(turn, session, request, startedAt)
         }
 
         if (request.subagent != null) {
@@ -292,6 +332,174 @@ class DockerToolExecutor(
         } finally {
             output?.close()
             semaphore.release()
+        }
+    }
+
+    private fun executeTerminal(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val terminal = request.terminal ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = terminals ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val outcome = service.execute(session, terminal)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = outcome.text.take(32_768),
+                stderrPreview = "",
+                truncated = outcome.text.length > 32_768,
+                outputRef = null,
+                data = outcome.data,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        } catch (error: Exception) {
+            val result = failedResult(request.callId, startedAt, "terminal_failed")
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        }
+    }
+
+    private fun executeSendFile(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val send = request.sendFile ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = media ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val outcome = service.sendFiles(session, send)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = outcome.text.take(24_576),
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+                data = outcome.data,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        } catch (error: Exception) {
+            val result = failedResult(request.callId, startedAt, "send_file_failed")
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        }
+    }
+
+    private fun executeGenerateImage(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val image = request.generateImage ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = media ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val outcome = service.generateImage(session, image)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = outcome.text.take(24_576),
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+                data = outcome.data,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        } catch (error: Exception) {
+            val result = failedResult(request.callId, startedAt, "image_generation_failed")
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        }
+    }
+
+    private suspend fun executeAsk(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val ask = request.askUserQuestion ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = interactions ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val outcome = service.ask(session, turn.id, ask)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = outcome.text.take(24_576),
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        }
+    }
+
+    private suspend fun executePlanMode(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val plan = request.planMode ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = interactions ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val text = if (plan.action == "enter") {
+                service.enterPlan(session, turn.id, plan)
+                "已进入 PLAN 模式：只做只读探索和方案设计，写文件、改文件与命令会被拒绝。"
+            } else {
+                service.exitPlan(session, turn.id, plan)
+            }
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = text,
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
         }
     }
 
@@ -677,6 +885,7 @@ class DockerToolExecutor(
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")
         }
         if (request.fileEdit == null && request.browser == null && request.imageView == null &&
+            request.askUserQuestion == null && request.planMode == null && request.terminal == null &&
             (request.command.isBlank() || request.command.length > 32_768)
         ) {
             throw ToolException("invalid_command", "Command must be between 1 and 32768 characters")
@@ -761,6 +970,11 @@ class DockerToolExecutor(
             ToolPolicy.WEB_FETCH,
             ToolPolicy.WEB_SEARCH,
             ToolPolicy.TODO,
+            ToolPolicy.ASK_USER_QUESTION,
+            ToolPolicy.PLAN_MODE,
+            ToolPolicy.SEND_FILE,
+            ToolPolicy.GENERATE_IMAGE,
+            ToolPolicy.TERMINAL,
             ToolPolicy.VIEW_IMAGE,
             ToolPolicy.MEMORY,
             ToolPolicy.TASK,

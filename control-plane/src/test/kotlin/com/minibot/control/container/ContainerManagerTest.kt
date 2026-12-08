@@ -111,6 +111,13 @@ private class FakeDockerEngine : DockerEngine {
     private val states = mutableMapOf<String, DockerContainerState>()
     private var nextId = 1
 
+    override fun openInteractiveExec(
+        containerId: String,
+        cwd: String?,
+        onOutput: (stream: String, chunk: ByteArray) -> Unit,
+    ): com.minibot.control.container.InteractiveExec =
+        throw UnsupportedOperationException("interactive exec not used in this test")
+
     override fun pullImage(imageRef: String) {
         pulledImages += imageRef
     }

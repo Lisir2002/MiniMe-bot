@@ -121,6 +121,9 @@ interface SessionStore {
     /** 只保留最近 [keep] 个检查点，避免无限增长。 */
     fun pruneCompactions(sessionId: String, keep: Int)
 
+    /** 改写会话模式与进入 PLAN 前的模式。 */
+    fun updateSessionMode(sessionId: String, mode: String, modeBeforePlan: String?)
+
     /** 会话当前待办，按 position 正序。 */
     fun listTodos(sessionId: String): List<TodoItemRecord>
 

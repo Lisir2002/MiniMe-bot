@@ -21,6 +21,11 @@ object CloudToolNames {
     const val BROWSER = "browser"
     const val WEB_SEARCH = "websearch"
     const val TODO = "todo"
+    const val ASK_USER_QUESTION = "askUserQuestion"
+    const val PLAN_MODE = "planMode"
+    const val SEND_FILE = "sendFile"
+    const val GENERATE_IMAGE = "generateImage"
+    const val TERMINAL = "terminal"
 
     private val aliases = mapOf(
         READ_FILE to ToolPolicy.FS_READ,
@@ -45,6 +50,11 @@ object CloudToolNames {
         WEB_SEARCH to ToolPolicy.WEB_SEARCH,
         "web.search" to ToolPolicy.WEB_SEARCH,
         TODO to ToolPolicy.TODO,
+        ASK_USER_QUESTION to ToolPolicy.ASK_USER_QUESTION,
+        PLAN_MODE to ToolPolicy.PLAN_MODE,
+        SEND_FILE to ToolPolicy.SEND_FILE,
+        GENERATE_IMAGE to ToolPolicy.GENERATE_IMAGE,
+        TERMINAL to ToolPolicy.TERMINAL,
     )
 
     private val displayNames = mapOf(
@@ -62,6 +72,11 @@ object CloudToolNames {
         ToolPolicy.BROWSER to BROWSER,
         ToolPolicy.WEB_SEARCH to WEB_SEARCH,
         ToolPolicy.TODO to TODO,
+        ToolPolicy.ASK_USER_QUESTION to ASK_USER_QUESTION,
+        ToolPolicy.PLAN_MODE to PLAN_MODE,
+        ToolPolicy.SEND_FILE to SEND_FILE,
+        ToolPolicy.GENERATE_IMAGE to GENERATE_IMAGE,
+        ToolPolicy.TERMINAL to TERMINAL,
     )
 
     /** 模型名或旧别名 -> 共享内核里的规范 id；未知工具返回 null。 */

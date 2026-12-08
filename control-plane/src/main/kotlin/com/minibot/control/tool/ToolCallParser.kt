@@ -54,6 +54,11 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.WEB_FETCH -> parseWebFetch(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.WEB_SEARCH -> parseWebSearch(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.TODO -> parseTodo(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.ASK_USER_QUESTION -> parseAskUserQuestion(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.PLAN_MODE -> parsePlanMode(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.SEND_FILE -> parseSendFile(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.GENERATE_IMAGE -> parseGenerateImage(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.TERMINAL -> parseTerminal(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.VIEW_IMAGE -> parseViewImage(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.MEMORY -> parseMemory(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.TASK -> parseTask(call, canonical, turn, session, arguments)
@@ -284,6 +289,132 @@ object ToolCallParser {
             cwd = workspaceRoot(session),
             timeoutMs = 30_000L,
         ).copy(todo = TodoRequest(items.toString()))
+    }
+
+    private fun parseAskUserQuestion(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val questions = arguments["questions"] as? JsonArray
+            ?: throw ToolException("invalid_arguments", "questions 必须是数组")
+        if (questions.isEmpty() || questions.size > 4) {
+            throw ToolException("invalid_arguments", "一次需要 1-4 个问题")
+        }
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "askUserQuestion ${questions.size} questions",
+            cwd = workspaceRoot(session),
+            timeoutMs = 620_000L,
+        ).copy(askUserQuestion = AskQuestionRequest(questions.toString()))
+    }
+
+    private fun parsePlanMode(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val action = arguments.string("action")?.trim()?.lowercase()
+            ?: throw ToolException("invalid_arguments", "action is required")
+        if (action !in setOf("enter", "exit")) {
+            throw ToolException("invalid_arguments", "action 只能是 enter/exit")
+        }
+        val reason = arguments.string("reason")?.trim()
+            ?: throw ToolException("invalid_arguments", "reason is required")
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "planMode $action",
+            cwd = workspaceRoot(session),
+            timeoutMs = 620_000L,
+        ).copy(planMode = PlanModeRequest(action, reason))
+    }
+
+    private fun parseSendFile(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val rawPaths = arguments["paths"] as? JsonArray
+            ?: throw ToolException("invalid_arguments", "paths 必须是数组")
+        val paths = rawPaths.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+        if (paths.isEmpty()) throw ToolException("invalid_arguments", "paths 不能为空")
+        val names = (arguments["names"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+            .orEmpty()
+        return request(
+            call = call, canonical = canonical, turn = turn, session = session,
+            command = "sendFile ${paths.size} files", cwd = workspaceRoot(session), timeoutMs = 60_000L,
+        ).copy(sendFile = SendFileRequest(paths, names))
+    }
+
+    private fun parseGenerateImage(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val prompt = arguments.string("prompt")?.trim()
+            ?: throw ToolException("invalid_arguments", "prompt is required")
+        val n = arguments.string("n")?.toIntOrNull()?.coerceIn(1, 4) ?: 1
+        val size = arguments.string("size")?.trim()?.takeIf { it.isNotEmpty() } ?: "1024x1024"
+        val output = arguments.string("output_path")?.trim()?.takeIf { it.isNotEmpty() }
+        return request(
+            call = call, canonical = canonical, turn = turn, session = session,
+            command = "generateImage ${prompt.take(120)}", cwd = workspaceRoot(session), timeoutMs = 120_000L,
+        ).copy(generateImage = GenerateImageRequest(prompt, size, n, output))
+    }
+
+    private fun parseTerminal(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val action = arguments.string("action")?.trim()?.lowercase()
+            ?: throw ToolException("invalid_arguments", "action is required")
+        if (action !in setOf("start", "send", "key", "read", "close")) {
+            throw ToolException("invalid_arguments", "action 只能是 start/send/key/read/close")
+        }
+        val command = arguments.string("command")?.trim()?.takeIf { it.isNotEmpty() }
+        val input = arguments.string("input")
+        val key = arguments.string("key")
+        val request = request(
+            call = call, canonical = canonical, turn = turn, session = session,
+            command = "terminal $action ${command ?: input ?: key ?: ""}".take(8000),
+            cwd = workspaceRoot(session), timeoutMs = 30_000L,
+        )
+        return request.copy(
+            terminal = TerminalRequest(
+                action = action,
+                command = command,
+                title = arguments.string("title"),
+                notify = arguments.string("notify")?.toBooleanStrictOrNull() == true,
+                tabId = arguments.string("tab_id"),
+                tabIds = (arguments["tab_ids"] as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                    .orEmpty(),
+                filter = arguments.string("filter"),
+                full = arguments.string("full")?.toBooleanStrictOrNull() == true,
+                input = input,
+                key = key,
+                submit = arguments.string("submit")?.toBooleanStrictOrNull() ?: true,
+                elevate = arguments.string("elevate")?.toBooleanStrictOrNull() == true,
+            ),
+        )
     }
 
     private fun parseTask(

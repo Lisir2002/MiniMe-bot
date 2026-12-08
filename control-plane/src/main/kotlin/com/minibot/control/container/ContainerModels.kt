@@ -124,4 +124,11 @@ interface DockerEngine {
         timeoutMs: Long,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult
+
+    /** 打开一个持续交互的容器内 shell，供云端 terminal 使用。 */
+    fun openInteractiveExec(
+        containerId: String,
+        cwd: String?,
+        onOutput: (stream: String, chunk: ByteArray) -> Unit,
+    ): InteractiveExec
 }
