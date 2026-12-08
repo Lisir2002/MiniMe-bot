@@ -142,6 +142,17 @@ data class SessionSnapshot(
     val pendingApprovals: List<String>,
     val container: ContainerSummary?,
     val modelBindingId: String?,
+    val todos: List<TodoItemRecord> = emptyList(),
+)
+
+@Serializable
+data class TodoItemRecord(
+    val id: String,
+    val subject: String,
+    val description: String = "",
+    val status: String = "pending",
+    val priority: Int = 0,
+    val order: Int = 0,
 )
 
 @Serializable

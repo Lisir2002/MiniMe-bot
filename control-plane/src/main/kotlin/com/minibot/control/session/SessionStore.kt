@@ -121,6 +121,12 @@ interface SessionStore {
     /** 只保留最近 [keep] 个检查点，避免无限增长。 */
     fun pruneCompactions(sessionId: String, keep: Int)
 
+    /** 会话当前待办，按 position 正序。 */
+    fun listTodos(sessionId: String): List<TodoItemRecord>
+
+    /** 用完整快照替换会话待办；同一 subject 保留原 id。 */
+    fun replaceTodos(sessionId: String, items: List<TodoDraft>): List<TodoItemRecord>
+
     fun appendEvent(
         sessionId: String,
         turnId: String?,

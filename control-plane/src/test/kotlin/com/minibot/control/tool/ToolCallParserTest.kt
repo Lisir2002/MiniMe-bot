@@ -156,9 +156,38 @@ class ToolCallParserTest {
     @Test
     fun `definitions use local container names`() {
         assertEquals(
-            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "viewImage", "browser", "memory", "task", "messageParent"),
+            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "websearch", "viewImage", "browser", "todo", "memory", "task", "messageParent"),
             ToolCatalog.definitions().map { it.name },
         )
+    }
+
+    @Test
+    fun `websearch parses query without container dependency`() {
+        val request = ToolCallParser.parse(
+            call("websearch", """{"query":"MiniMe 云端搜索"}"""),
+            turn,
+            session,
+        )
+        assertEquals("websearch", request.tool)
+        assertEquals("MiniMe 云端搜索", request.webSearch?.query)
+        assertTrue(request.webSearch != null)
+    }
+
+    @Test
+    fun `todo parses complete snapshot`() {
+        val request = ToolCallParser.parse(
+            call(
+                "todo",
+                """{"items":[{"subject":"分析项目结构","status":"completed"},{"subject":"补齐测试","priority":2}]}""",
+            ),
+            turn,
+            session,
+        )
+        assertEquals("todo", request.tool)
+        assertTrue(request.todo?.itemsJson?.contains("分析项目结构") == true)
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(call("todo", """{"items":"not-array"}"""), turn, session)
+        }
     }
 
     @Test

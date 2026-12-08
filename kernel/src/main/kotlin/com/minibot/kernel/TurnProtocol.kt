@@ -51,6 +51,7 @@ object TurnEventTypes {
 
     /** 上下文压缩进度；只用于观测，不改变聊天记录的可见内容。 */
     const val CONTEXT_COMPACTION_STARTED = "context.compaction.started"
+    const val TODO_UPDATED = "todo.updated"
     const val CONTEXT_COMPACTION_FINISHED = "context.compaction.finished"
     const val CONTEXT_COMPACTION_FAILED = "context.compaction.failed"
 }

@@ -277,12 +277,20 @@ class AIAgentViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val currentSessionTodoItems: StateFlow<List<TodoItem>> = _currentSessionId
-        .flatMapLatest { id ->
-            if (id.isNullOrBlank()) flowOf(emptyList())
-            else todoItemDao.getBySession(id).map { entities -> entities.map { it.toDomain() } }
+    val currentSessionTodoItems: StateFlow<List<TodoItem>> = combine(
+        _currentSessionId,
+        cloudChat.state,
+    ) { id, cloud ->
+        Triple(id, cloud.session?.id == id, cloud.todos)
+    }.flatMapLatest { (id, isCloud, cloudTodos) ->
+        if (id.isNullOrBlank()) {
+            flowOf(emptyList())
+        } else if (isCloud) {
+            flowOf(cloudTodos.map { it.toTodoItem(id) })
+        } else {
+            todoItemDao.getBySession(id).map { entities -> entities.map { it.toDomain() } }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val agentStates: StateFlow<Map<String, AgentUIState>> = agentRunManager.agentStates
 
@@ -3576,4 +3584,23 @@ internal fun resolveStartupSessionId(
     startupSessionMode == StartupSessionMode.RECENT_SESSION -> savedSessionId ?: recentSessionId
     emptyRecentSessionId != null -> emptyRecentSessionId
     else -> null
+}
+
+
+/** 云端待办转成本地同一个 TodoItem，底部待办条和卡片无需分支。 */
+private fun com.mini.bot.feature.cloud.data.CloudTodoItem.toTodoItem(sessionId: String): TodoItem {
+    val parsedStatus = runCatching {
+        com.mini.bot.feature.agent.domain.model.TodoStatus.valueOf(status.uppercase())
+    }.getOrDefault(com.mini.bot.feature.agent.domain.model.TodoStatus.PENDING)
+    return TodoItem(
+        id = id,
+        sessionId = sessionId,
+        subject = subject,
+        description = description,
+        status = parsedStatus,
+        priority = priority,
+        order = order,
+        createdAt = 0L,
+        updatedAt = 0L,
+    )
 }

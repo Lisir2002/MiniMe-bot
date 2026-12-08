@@ -27,6 +27,8 @@ data class CloudChatCache(
     /** 会话的模型绑定，冷启动切工作区时可复用，避免新会话没有可用模型。 */
     val modelBindingId: String? = null,
     val pendingApproval: CloudPendingApproval? = null,
+    /** 云端会话待办快照；切回会话时先显示，再由快照/事件刷新。 */
+    val todos: List<CloudTodoItem> = emptyList(),
     /** 缓存写入时刻，用于跨会话清理和排查。 */
     val updatedAt: Long = 0,
 )

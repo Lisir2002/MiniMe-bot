@@ -131,6 +131,17 @@ data class CloudSnapshot(
     val modelBindingId: String? = null,
     val currentTurn: CloudTurnRef? = null,
     val queue: List<CloudTurnRef> = emptyList(),
+    val todos: List<CloudTodoItem> = emptyList(),
+)
+
+@Serializable
+data class CloudTodoItem(
+    val id: String = "",
+    val subject: String = "",
+    val description: String = "",
+    val status: String = "pending",
+    val priority: Int = 0,
+    val order: Int = 0,
 )
 
 /** 快照里只关心轮次的标识和状态，正文仍由事件流补齐。 */

@@ -44,6 +44,8 @@ class DockerToolExecutor(
     private val subagents: CloudTaskService? = null,
     private val browsers: CloudBrowserService? = null,
     private val imageText: com.minibot.control.container.ImageTextService? = null,
+    private val webSearchService: WebSearchService = WebSearchService(),
+    private val todos: CloudTodoService? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -75,6 +77,7 @@ class DockerToolExecutor(
             (canonical == ToolPolicy.MEMORY && request.memory?.action in setOf("read", "list")) ||
             (canonical == ToolPolicy.TASK && request.subagent?.action in setOf("read", "list", "send")) ||
             canonical == ToolPolicy.MESSAGE_PARENT ||
+            canonical == ToolPolicy.TODO ||
             (canonical == ToolPolicy.BROWSER && request.browser?.action in BROWSER_READ_ONLY_ACTIONS)
         ) {
             ToolRisk.SAFE
@@ -193,6 +196,14 @@ class DockerToolExecutor(
             return executeMemory(turn, session, request, startedAt)
         }
 
+        if (request.webSearch != null) {
+            return executeWebSearch(turn, session, request, startedAt)
+        }
+
+        if (request.todo != null) {
+            return executeTodo(turn, session, request, startedAt)
+        }
+
         if (request.webFetch != null) {
             return executeWebFetch(turn, session, request, startedAt)
         }
@@ -307,6 +318,72 @@ class DockerToolExecutor(
             result
         } catch (error: ToolException) {
             val result = failedResult(request.callId, startedAt, error.code)
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        }
+    }
+
+    private fun executeWebSearch(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val search = request.webSearch ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        return try {
+            val outcome = webSearchService.search(search)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = outcome.text.take(24_576),
+                stderrPreview = "",
+                truncated = outcome.text.length > 24_576,
+                outputRef = null,
+                data = outcome.data,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+                .copy(stderrPreview = error.message.orEmpty())
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        }
+    }
+
+    private fun executeTodo(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val todo = request.todo ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = todos ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
+        return try {
+            val outcome = service.replace(session.id, todo)
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = outcome.data,
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+                data = outcome.data,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "todo.updated",
+                payloadJson = outcome.data,
+            )
+            result
+        } catch (error: ToolException) {
+            val result = failedResult(request.callId, startedAt, error.code)
+                .copy(stderrPreview = error.message.orEmpty())
             events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
             result
         }
@@ -660,7 +737,15 @@ class DockerToolExecutor(
             put("timedOut", result.timedOut)
             put("truncated", result.truncated)
             put("outputRef", result.outputRef ?: "")
-            put("stdoutPreview", result.stdoutPreview.take(32_768))
+            put(
+                "stdoutPreview",
+                result.data?.let { data ->
+                    buildJsonObject {
+                        put("status", "success")
+                        put("data", kotlinx.serialization.json.Json.parseToJsonElement(data))
+                    }.toString()
+                } ?: result.stdoutPreview.take(32_768),
+            )
             put("stderrPreview", result.stderrPreview.take(16_384))
         }.toString()
     }
@@ -674,6 +759,8 @@ class DockerToolExecutor(
             ToolPolicy.FS_WRITE,
             ToolPolicy.FS_EDIT,
             ToolPolicy.WEB_FETCH,
+            ToolPolicy.WEB_SEARCH,
+            ToolPolicy.TODO,
             ToolPolicy.VIEW_IMAGE,
             ToolPolicy.MEMORY,
             ToolPolicy.TASK,

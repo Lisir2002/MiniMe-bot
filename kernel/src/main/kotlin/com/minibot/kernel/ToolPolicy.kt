@@ -23,6 +23,8 @@ object ToolPolicy {
     const val FS_EDIT = "fs.edit"
     const val SHELL_EXEC = "shell.exec"
     const val WEB_FETCH = "web.fetch"
+    const val WEB_SEARCH = "web.search"
+    const val TODO = "todo"
     const val VIEW_IMAGE = "viewImage"
     const val MEMORY = "memory"
     const val TASK = "task"
@@ -30,8 +32,8 @@ object ToolPolicy {
     const val BROWSER = "browser"
 
     fun classOf(tool: String): ToolClass = when (tool) {
-        FS_READ, FS_LIST, FS_SEARCH, WEB_FETCH, VIEW_IMAGE -> ToolClass.READ
-        FS_WRITE, FS_EDIT, MEMORY, TASK, MESSAGE_PARENT, BROWSER -> ToolClass.WRITE
+        FS_READ, FS_LIST, FS_SEARCH, WEB_FETCH, WEB_SEARCH, VIEW_IMAGE -> ToolClass.READ
+        FS_WRITE, FS_EDIT, MEMORY, TASK, MESSAGE_PARENT, BROWSER, TODO -> ToolClass.WRITE
         else -> ToolClass.EXEC
     }
 

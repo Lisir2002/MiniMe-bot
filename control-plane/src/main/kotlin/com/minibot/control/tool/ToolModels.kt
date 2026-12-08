@@ -39,6 +39,10 @@ data class ToolRequest(
     val fileEdit: FileEditRequest? = null,
     /** 非空时由控制面直接抓取网页，不依赖容器内的 curl。 */
     val webFetch: WebFetchRequest? = null,
+    /** 非空时由控制面直接联网搜索，不依赖 App 或容器。 */
+    val webSearch: WebSearchRequest? = null,
+    /** 非空时提交会话待办的完整快照。 */
+    val todo: TodoRequest? = null,
     /** 非空时由控制面把工作区图片转成文字，不依赖 App 或容器 OCR。 */
     val imageView: ImageViewRequest? = null,
     /** 非空时由控制面直接读写云端长期记忆。 */
@@ -62,6 +66,8 @@ data class ToolResult(
     val timedOut: Boolean = false,
     val denied: Boolean = false,
     val errorCode: String? = null,
+    /** 发给 App 的结构化结果；用于复用本地待办、搜索卡片。 */
+    val data: String? = null,
     val approvalPending: Boolean = false,
     val approvalId: String? = null,
 )

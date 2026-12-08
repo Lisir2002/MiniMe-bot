@@ -52,6 +52,8 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.FS_WRITE -> parseWrite(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.FS_EDIT -> parseEdit(call, canonical, arguments, turn, session)
             com.minibot.kernel.ToolPolicy.WEB_FETCH -> parseWebFetch(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.WEB_SEARCH -> parseWebSearch(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.TODO -> parseTodo(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.VIEW_IMAGE -> parseViewImage(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.MEMORY -> parseMemory(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.TASK -> parseTask(call, canonical, turn, session, arguments)
@@ -240,6 +242,48 @@ object ToolCallParser {
             timeoutMs = 60_000L,
             fileEdit = FileEditRequest(relative, edits),
         )
+    }
+
+    private fun parseWebSearch(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val query = arguments.string("query")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: arguments.string("objective")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw ToolException("invalid_arguments", "query is required")
+        if (query.length > 4_000) throw ToolException("invalid_arguments", "query is too long")
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "websearch $query",
+            cwd = workspaceRoot(session),
+            timeoutMs = 45_000L,
+        ).copy(webSearch = WebSearchRequest(query))
+    }
+
+    private fun parseTodo(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val items = arguments["items"] as? JsonArray
+            ?: throw ToolException("invalid_arguments", "items 必须是数组")
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "todo ${items.size} items",
+            cwd = workspaceRoot(session),
+            timeoutMs = 30_000L,
+        ).copy(todo = TodoRequest(items.toString()))
     }
 
     private fun parseTask(

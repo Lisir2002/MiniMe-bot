@@ -797,6 +797,82 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         }
     }
 
+    override fun listTodos(sessionId: String): List<TodoItemRecord> {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                SELECT id, subject, description, status, priority, position
+                FROM session_todos
+                WHERE session_id = ?
+                ORDER BY position ASC, created_at ASC
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(sessionId))
+                statement.executeQuery().use { result ->
+                    val items = mutableListOf<TodoItemRecord>()
+                    while (result.next()) items += result.toTodo()
+                    return items
+                }
+            }
+        }
+    }
+
+    override fun replaceTodos(sessionId: String, items: List<TodoDraft>): List<TodoItemRecord> {
+        dataSource.connection.use { connection ->
+            connection.autoCommit = false
+            try {
+                val oldIds = mutableMapOf<String, String>()
+                connection.prepareStatement(
+                    "SELECT id, subject FROM session_todos WHERE session_id = ?",
+                ).use { statement ->
+                    statement.setObject(1, UUID.fromString(sessionId))
+                    statement.executeQuery().use { result ->
+                        while (result.next()) {
+                            oldIds[normalizeSubject(result.getString(2))] = result.getObject(1).toString()
+                        }
+                    }
+                }
+                connection.prepareStatement("DELETE FROM session_todos WHERE session_id = ?").use { statement ->
+                    statement.setObject(1, UUID.fromString(sessionId))
+                    statement.executeUpdate()
+                }
+                val records = items.mapIndexed { index, item ->
+                    val id = oldIds[normalizeSubject(item.subject)] ?: UUID.randomUUID().toString()
+                    connection.prepareStatement(
+                        """
+                        INSERT INTO session_todos (id, session_id, subject, description, status, priority, position)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """.trimIndent(),
+                    ).use { statement ->
+                        statement.setObject(1, UUID.fromString(id))
+                        statement.setObject(2, UUID.fromString(sessionId))
+                        statement.setString(3, item.subject.trim())
+                        statement.setString(4, item.description)
+                        statement.setString(5, item.status)
+                        statement.setInt(6, item.priority)
+                        statement.setInt(7, index)
+                        statement.executeUpdate()
+                    }
+                    TodoItemRecord(
+                        id = id,
+                        subject = item.subject.trim(),
+                        description = item.description,
+                        status = item.status,
+                        priority = item.priority,
+                        order = index,
+                    )
+                }
+                connection.commit()
+                return records
+            } catch (error: Exception) {
+                connection.rollback()
+                throw error
+            } finally {
+                connection.autoCommit = true
+            }
+        }
+    }
+
     override fun appendEvent(
         sessionId: String,
         turnId: String?,
@@ -1073,6 +1149,17 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
             createdAt = Instant.now().toString(),
         )
     }
+
+    private fun normalizeSubject(subject: String): String = subject.trim().lowercase()
+
+    private fun ResultSet.toTodo(): TodoItemRecord = TodoItemRecord(
+        id = getObject("id").toString(),
+        subject = getString("subject"),
+        description = getString("description") ?: "",
+        status = getString("status") ?: "pending",
+        priority = getInt("priority"),
+        order = getInt("position"),
+    )
 
     private fun ResultSet.toSession(): SessionRecord {
         return SessionRecord(

@@ -178,6 +178,55 @@ object ToolCatalog {
 
 
 
+    private val webSearch = ToolSpec(
+        name = CloudToolNames.WEB_SEARCH,
+        description = "通过互联网搜索获取实时信息。由控制面直接调用搜索服务，不需要 App 或容器在线。",
+        parameters = listOf(
+            ToolParameter(
+                name = "query",
+                type = ParameterType.STRING,
+                description = "搜索关键字。请提炼准确、易于搜索的短语。",
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val todo = ToolSpec(
+        name = CloudToolNames.TODO,
+        description = "用 items 提交会话任务清单的当前完整快照，替换原清单而非增量更新。传空数组清空清单。",
+        parameters = listOf(
+            ToolParameter(
+                name = "items",
+                type = ParameterType.ARRAY,
+                description = "当前完整待办列表，须包含所有要保留的条目；未列出的条目会被移除。每项为含 subject 的对象，可选 description、status、priority。传空数组清空清单。",
+                itemsSchema = mapOf(
+                    "type" to "object",
+                    "properties" to mapOf(
+                        "subject" to mapOf(
+                            "type" to "string",
+                            "description" to "简短的待办标题（祈使句，如「分析项目结构」）",
+                        ),
+                        "description" to mapOf(
+                            "type" to "string",
+                            "description" to "详细说明（可选）",
+                        ),
+                        "status" to mapOf(
+                            "type" to "string",
+                            "enum" to listOf("pending", "in_progress", "completed"),
+                            "description" to "状态，默认 pending。",
+                        ),
+                        "priority" to mapOf(
+                            "type" to "integer",
+                            "description" to "优先级，0=普通，越大越优先",
+                        ),
+                    ),
+                    "required" to listOf("subject"),
+                ),
+            ),
+        ),
+        additionalProperties = false,
+    )
+
     private val viewImage = ToolSpec(
         name = CloudToolNames.VIEW_IMAGE,
         description = "读取工作区图片并提取其中的文字，由控制面直接执行，不需要安装 OCR 或依赖 App。" +
@@ -239,7 +288,7 @@ object ToolCatalog {
 
     /** 完整清单用于能力矩阵校验；真实模型请求必须走 [specs] 按会话深度过滤。 */
     fun specs(): List<ToolSpec> = listOf(
-        readFile, list, search, writeFile, editFile, bash, webFetch, viewImage, browser, MemoryToolSpec.spec,
+        readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo, MemoryToolSpec.spec,
         TaskToolSpec.spec, MessageParentToolSpec.spec,
     )
 
@@ -249,9 +298,9 @@ object ToolCatalog {
      */
     fun specs(session: SessionRecord?): List<ToolSpec> {
         return if (session != null && session.subagentDepth > 0) {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, viewImage, browser, MemoryToolSpec.spec, MessageParentToolSpec.spec)
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo, MemoryToolSpec.spec, MessageParentToolSpec.spec)
         } else {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, viewImage, browser, MemoryToolSpec.spec, TaskToolSpec.spec)
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo, MemoryToolSpec.spec, TaskToolSpec.spec)
         }
     }
 

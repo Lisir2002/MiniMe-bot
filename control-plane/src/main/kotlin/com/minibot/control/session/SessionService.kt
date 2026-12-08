@@ -264,6 +264,7 @@ class SessionService(
                 .orEmpty(),
             container = runCatching { containers.get(session.profileId) }.getOrNull(),
             modelBindingId = session.modelBindingId,
+            todos = store.listTodos(sessionId),
         )
     }
 

@@ -575,7 +575,12 @@ class RealTurnExecutor(
             put("timedOut", result.timedOut)
             put("denied", result.denied)
             put("errorCode", result.errorCode ?: "")
+            put("status", if (result.errorCode == null && !result.denied) "success" else "error")
             put("outputRef", result.outputRef ?: "")
+            result.data?.let { data ->
+                runCatching { json.parseToJsonElement(data) }.getOrNull()
+                    ?.let { put("data", it) }
+            }
             put("stdout", result.stdoutPreview.take(24_576))
             put("stderr", result.stderrPreview.take(8_192))
             put("truncated", result.truncated)

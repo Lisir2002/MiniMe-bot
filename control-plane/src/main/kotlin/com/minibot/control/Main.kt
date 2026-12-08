@@ -121,6 +121,7 @@ fun main(args: Array<String>) {
         eventStore,
         server = serverBrowser,
     )
+    val todoService = com.minibot.control.tool.CloudTodoService(sessionStore)
     val approvalService = ApprovalService(
         store = JdbcApprovalStore(database.dataSource),
         events = eventStore,
@@ -136,6 +137,7 @@ fun main(args: Array<String>) {
         subagents = taskService,
         browsers = browserService,
         imageText = imageTextService,
+        todos = todoService,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,

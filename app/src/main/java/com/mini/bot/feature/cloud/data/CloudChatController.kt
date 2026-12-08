@@ -52,6 +52,8 @@ data class CloudChatState(
     val subAgentCards: Map<String, SubAgentCardState> = emptyMap(),
     /** 子会话摘要，供卡片点击直接打开子会话。 */
     val subagentSessions: Map<String, CloudSessionSummary> = emptyMap(),
+    /** 云端会话当前待办；由快照首屏和 todo.updated 事件维护。 */
+    val todos: List<CloudTodoItem> = emptyList(),
 )
 
 /**
@@ -258,6 +260,7 @@ class CloudChatController(
                 session = snapshot.session,
                 running = true,
                 modelBindingId = snapshot.modelBindingId,
+                todos = snapshot.todos,
             )
         } else {
             runningTurnId = null
@@ -265,6 +268,7 @@ class CloudChatController(
                 session = snapshot.session,
                 running = false,
                 modelBindingId = snapshot.modelBindingId,
+                todos = snapshot.todos,
             )
         }
     }
@@ -287,6 +291,7 @@ class CloudChatController(
             running = cache.running,
             modelBindingId = cache.modelBindingId,
             pendingApproval = cache.pendingApproval,
+            todos = cache.todos,
         )
     }
 
@@ -475,6 +480,7 @@ class CloudChatController(
             runningTurnId = runningTurnId,
             modelBindingId = _state.value.modelBindingId,
             pendingApproval = _state.value.pendingApproval,
+            todos = _state.value.todos,
             updatedAt = System.currentTimeMillis(),
         )
     }
@@ -786,7 +792,27 @@ class CloudChatController(
         val subSessions = currentSubSessions().toMutableMap()
         applySubagentEvent(cards, subSessions, event)
         val current = _state.value
+        val todos = if (event.type == TurnEventTypes.TODO_UPDATED) {
+            runCatching {
+                json.parseToJsonElement(event.payload.toString()).jsonObject.let { payload ->
+                    payload["items"]?.jsonArray?.map { raw ->
+                        val obj = raw.jsonObject
+                        CloudTodoItem(
+                            id = obj["id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            subject = obj["subject"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            description = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                            status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "pending",
+                            priority = obj["priority"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+                            order = obj["order"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+                        )
+                    }.orEmpty()
+                }
+            }.getOrNull() ?: current.todos
+        } else {
+            current.todos
+        }
         _state.value = current.copy(
+            todos = todos,
             subAgentCards = cards.toMap(),
             subagentSessions = subSessions.toMap(),
             session = if (!renamedTitle.isNullOrBlank() && current.session != null) {

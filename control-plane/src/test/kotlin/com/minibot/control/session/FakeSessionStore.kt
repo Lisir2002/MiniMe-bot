@@ -10,6 +10,7 @@ class FakeSessionStore : SessionStore {
     private val eventLog = mutableListOf<StoredEvent>()
     private val checkpoints = mutableMapOf<String, TurnCheckpoint>()
     private val compactions = mutableMapOf<String, MutableList<SessionCompaction>>()
+    private val todos = mutableMapOf<String, MutableList<TodoItemRecord>>()
     private var order = 0L
     private var messageOrder = 0L
 
@@ -408,6 +409,26 @@ class FakeSessionStore : SessionStore {
             if (count < 2) return@mapNotNull null
             updateTurnStatus(turn.id, TurnStatus.INTERRUPTED)
         }
+    }
+
+    override fun listTodos(sessionId: String): List<TodoItemRecord> =
+        todos[sessionId].orEmpty().toList()
+
+    override fun replaceTodos(sessionId: String, items: List<TodoDraft>): List<TodoItemRecord> {
+        val oldIds = todos[sessionId].orEmpty()
+            .associate { it.subject.trim().lowercase() to it.id }
+        val records = items.mapIndexed { index, item ->
+            TodoItemRecord(
+                id = oldIds[item.subject.trim().lowercase()] ?: UUID.randomUUID().toString(),
+                subject = item.subject.trim(),
+                description = item.description,
+                status = item.status,
+                priority = item.priority,
+                order = index,
+            )
+        }
+        todos[sessionId] = records.toMutableList()
+        return records
     }
 
     private companion object {
