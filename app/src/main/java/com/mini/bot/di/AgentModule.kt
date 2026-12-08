@@ -96,6 +96,9 @@ import com.mini.bot.feature.agent.domain.tool.goal.GoalStatusTool
 import com.mini.bot.feature.agent.domain.tool.search.WebFetchTool
 import com.mini.bot.feature.agent.domain.tool.search.WebSearchTool
 import com.mini.bot.feature.agent.domain.tool.browser.BrowserTool
+import com.mini.bot.feature.agent.domain.tool.browser.BrowserManager
+import com.mini.bot.feature.agent.domain.tool.browser.BrowserWorkspaceState
+import com.mini.bot.feature.workspace.domain.PathHomeResolver
 import com.mini.bot.feature.agent.domain.workflow.ContextCompactor
 import com.mini.bot.feature.agent.domain.workflow.StatefulAgentWorkflow
 import com.mini.bot.feature.settings.data.repository.CompactionModelSettingsRepository
@@ -330,6 +333,24 @@ object AgentModule {
     @Provides
     @Singleton
     fun provideCommandEngine(delegate: DelegatingCommandEngine): CommandEngine = delegate
+
+    @Provides
+    @Singleton
+    @Named("cloudBrowserManager")
+    fun provideCloudBrowserManager(
+        @ApplicationContext context: Context,
+        fileAccess: FileAccessProvider,
+        pathHomeResolver: PathHomeResolver,
+    ): BrowserManager = BrowserManager(context, fileAccess, pathHomeResolver, BrowserWorkspaceState())
+
+    @Provides
+    @Singleton
+    @Named("cloudBrowserTool")
+    fun provideCloudBrowserTool(
+        @Named("cloudBrowserManager") browserManager: BrowserManager,
+        fileAccess: FileAccessProvider,
+        @ApplicationContext context: Context,
+    ): BrowserTool = BrowserTool(browserManager, fileAccess, context)
 
     @Provides
     @Singleton

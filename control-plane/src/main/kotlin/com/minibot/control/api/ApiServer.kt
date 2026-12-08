@@ -24,6 +24,8 @@ import com.minibot.control.model.ModelGateway
 import com.minibot.control.model.ModelService
 import com.minibot.control.session.EventHub
 import com.minibot.control.tool.ApprovalService
+import com.minibot.control.tool.BrowserRequestResponse
+import com.minibot.control.tool.CloudBrowserService
 import com.minibot.control.session.SessionOperations
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -100,6 +102,7 @@ fun Application.apiModule(
     containerFiles: ContainerFileService? = null,
     workspaceService: WorkspaceService? = null,
     containerRootFiles: ContainerRootFileService? = null,
+    browserRequests: CloudBrowserService? = null,
 ) {
     val shareLinks = containerFiles?.let { ShareLinkService(it) }
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
@@ -165,6 +168,65 @@ fun Application.apiModule(
                 eventHub = eventHub,
                 json = eventJson,
             )
+
+            route("/sessions/{sessionId}/browser/requests") {
+                get {
+                    if (!call.requireDevice(pairingService)) return@get
+                    val service = browserRequests
+                    if (service == null) {
+                        call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("browser_disabled", "Browser bridge is not configured"))
+                        return@get
+                    }
+                    val sessionId = call.parameters["sessionId"].orEmpty()
+                    call.respond(service.listPending(sessionId))
+                }
+                get("/{requestId}") {
+                    if (!call.requireDevice(pairingService)) return@get
+                    val service = browserRequests
+                    if (service == null) {
+                        call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("browser_disabled", "Browser bridge is not configured"))
+                        return@get
+                    }
+                    val sessionId = call.parameters["sessionId"].orEmpty()
+                    val requestId = call.parameters["requestId"].orEmpty()
+                    val record = service.find(requestId)
+                    if (record == null || record.sessionId != sessionId) {
+                        call.respond(HttpStatusCode.NotFound, ErrorResponse("browser_request_not_found", "Browser request not found"))
+                        return@get
+                    }
+                    call.respond(record)
+                }
+            }
+
+            post("/browser/requests/{requestId}") {
+                if (!call.requireDevice(pairingService)) return@post
+                val service = browserRequests
+                if (service == null) {
+                    call.respond(HttpStatusCode.ServiceUnavailable, ErrorResponse("browser_disabled", "Browser bridge is not configured"))
+                    return@post
+                }
+                val requestId = call.parameters["requestId"].orEmpty()
+                val record = service.find(requestId)
+                if (record == null) {
+                    call.respond(HttpStatusCode.NotFound, ErrorResponse("browser_request_not_found", "Browser request not found"))
+                    return@post
+                }
+                if (record.status != "PENDING") {
+                    call.respond(HttpStatusCode.Conflict, ErrorResponse("browser_request_closed", "Browser request is already ${record.status.lowercase()}"))
+                    return@post
+                }
+                if (runCatching { java.time.Instant.parse(record.expiresAt).isBefore(java.time.Instant.now()) }.getOrDefault(true)) {
+                    call.respond(HttpStatusCode.Gone, ErrorResponse("browser_request_expired", "Browser request has expired"))
+                    return@post
+                }
+                val response = call.receive<BrowserRequestResponse>()
+                val updated = service.complete(requestId, response)
+                    ?: run {
+                        call.respond(HttpStatusCode.Conflict, ErrorResponse("browser_request_closed", "Browser request could not be completed"))
+                        return@post
+                    }
+                call.respond(updated)
+            }
 
             post("/pair/claim") {
                 val request = call.receive<PairClaimRequest>()
@@ -383,7 +445,10 @@ fun Application.apiModule(
                     val deleteSessions = call.request.queryParameters["deleteSessions"]
                         ?.toBooleanStrictOrNull()
                         ?: false
-                    workspaces.delete(profileId, workspaceId, deleteSessions)
+                    // 删除会同步清理整棵工作区目录与会话树，必须离开 Ktor 事件循环线程。
+                    withContext(Dispatchers.IO) {
+                        workspaces.delete(profileId, workspaceId, deleteSessions)
+                    }
                     call.respond(HttpStatusCode.NoContent)
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)

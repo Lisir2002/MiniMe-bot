@@ -176,9 +176,49 @@ object ToolCatalog {
         additionalProperties = false,
     )
 
+
+    private val browser = ToolSpec(
+        name = CloudToolNames.BROWSER,
+        description = "控制 App 内置浏览器执行自动化操作，支持多标签与后台运行。云端会话通过 App 内的隐藏 WebView 执行，App 需要保持在线。" +
+            "需查看页面视觉内容时显式调用 action=\"screenshot\"。切换工作区会关闭旧标签；请勿复用旧 tabId 或页面元素引用。",
+        parameters = listOf(
+            ToolParameter(
+                name = "action",
+                type = ParameterType.STRING,
+                description = "操作类型。navigate=导航 URL; evaluate=执行 JS; click/fill/hover/press=交互(兼容 React); select=下拉选择; getText/getHtml=提取内容; getBackbone=无障碍树(role/name/ref); screenshot=截图; console=控制台日志; wait=等待条件; scroll=滚动; dialog=处理网页 confirm/prompt; back/forward/reload=导航控制; newTab/closeTab/selectTab/listTabs=标签页管理",
+                enum = listOf(
+                    "navigate", "evaluate", "click", "fill", "select", "hover", "press",
+                    "getText", "getHtml", "getBackbone", "screenshot", "console",
+                    "wait", "scroll", "dialog", "back", "forward", "reload",
+                    "newTab", "closeTab", "selectTab", "listTabs",
+                ),
+            ),
+            ToolParameter("tabId", ParameterType.STRING, "目标标签页 ID（如 tab-1），缺省时作用于当前激活的标签页", false),
+            ToolParameter("path", ParameterType.STRING, "screenshot: 截图保存路径（可选，缺省保存在当前云端工作区 .minibot/browser-screenshots/）", false),
+            ToolParameter("url", ParameterType.STRING, "navigate/newTab: URL。支持 http(s)；无协议头时优先 https，失败回退 http；不像网址的输入则用内置搜索引擎（Bing）搜索", false),
+            ToolParameter("script", ParameterType.STRING, "evaluate: JS 代码（支持 Promise/async）", false),
+            ToolParameter(
+                name = "selector",
+                type = ParameterType.STRING,
+                description = "click/fill/hover/getText/getHtml/scroll/wait: 选择器。支持 ref=e22（getBackbone 返回的引用）/ text=登录 / text*=登录 / role=button[name=\"登录\"] / xpath=//a / CSS",
+                required = false,
+            ),
+            ToolParameter("value", ParameterType.STRING, "fill/select: 要填入的值或要选中的 option（value 或可见文本）", false),
+            ToolParameter("accept", ParameterType.BOOLEAN, "dialog: 是否接受对话框（true=确定，false=取消），默认 true", false),
+            ToolParameter("text", ParameterType.STRING, "dialog: prompt 输入内容（accept=true 时生效）", false),
+            ToolParameter("level", ParameterType.STRING, "console: 日志级别过滤（log/warning/error/debug）", false),
+            ToolParameter("clear", ParameterType.BOOLEAN, "console: 取完后是否清空日志，默认 false", false),
+            ToolParameter("key", ParameterType.STRING, "press: 键名（Enter/Escape/Tab/ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Backspace/Delete/空格/普通字符）", false),
+            ToolParameter("condition", ParameterType.STRING, "wait: 等待条件。text=登录(精确匹配) / text*=登录(包含匹配) / selector=#result(CSS存在) / domStable(DOM稳定)", false),
+            ToolParameter("timeout", ParameterType.INTEGER, "wait: 超时毫秒，默认 10000", false),
+            ToolParameter("maxDepth", ParameterType.INTEGER, "getBackbone: 无障碍树最大深度，默认 15", false),
+        ),
+        additionalProperties = false,
+    )
+
     /** 完整清单用于能力矩阵校验；真实模型请求必须走 [specs] 按会话深度过滤。 */
     fun specs(): List<ToolSpec> = listOf(
-        readFile, list, search, writeFile, editFile, bash, webFetch, MemoryToolSpec.spec,
+        readFile, list, search, writeFile, editFile, bash, webFetch, browser, MemoryToolSpec.spec,
         TaskToolSpec.spec, MessageParentToolSpec.spec,
     )
 
@@ -188,9 +228,9 @@ object ToolCatalog {
      */
     fun specs(session: SessionRecord?): List<ToolSpec> {
         return if (session != null && session.subagentDepth > 0) {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, MemoryToolSpec.spec, MessageParentToolSpec.spec)
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, browser, MemoryToolSpec.spec, MessageParentToolSpec.spec)
         } else {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, MemoryToolSpec.spec, TaskToolSpec.spec)
+            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, browser, MemoryToolSpec.spec, TaskToolSpec.spec)
         }
     }
 

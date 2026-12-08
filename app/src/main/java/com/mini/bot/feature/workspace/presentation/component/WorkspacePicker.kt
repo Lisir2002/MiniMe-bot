@@ -212,7 +212,9 @@ fun CloudWorkspaceSelectionHost(
             onSelect = { item -> workspaces.firstOrNull { it.id == item.id }?.let(onSelect) },
             onCreate = onCreate,
             onDelete = { item ->
+                // 删除确认后立刻收起面板，让请求结果和 Toast 不被弹层挡住。
                 workspaces.firstOrNull { it.id == item.id }?.let(onDelete)
+                onDismiss()
             },
             onRename = { item ->
                 workspaces.firstOrNull { it.id == item.id }?.let { renameTarget = it }

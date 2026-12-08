@@ -86,6 +86,27 @@ class ToolCallParserTest {
 
 
     @Test
+    fun `browser keeps action and raw arguments for the app bridge`() {
+        val request = ToolCallParser.parse(
+            call("browser", """{"action":"navigate","url":"https://example.com"}"""),
+            turn,
+            session.copy(workspacePath = "/workspace/cloud-file"),
+        )
+        assertEquals("browser", request.tool)
+        assertEquals("browser navigate https://example.com", request.command)
+        assertEquals("navigate", request.browser?.action)
+        assertTrue(request.browser?.argumentsJson?.contains("example.com") == true)
+        assertEquals("/workspace/cloud-file", request.cwd)
+    }
+
+    @Test
+    fun `browser rejects unknown actions`() {
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(call("browser", """{"action":"rm -rf"}"""), turn, session)
+        }
+    }
+
+    @Test
     fun `memory parses shared local parameters`() {
         val request = ToolCallParser.parse(
             call(
@@ -135,7 +156,7 @@ class ToolCallParserTest {
     @Test
     fun `definitions use local container names`() {
         assertEquals(
-            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "memory", "task", "messageParent"),
+            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "browser", "memory", "task", "messageParent"),
             ToolCatalog.definitions().map { it.name },
         )
     }

@@ -1191,10 +1191,13 @@ fun AIChatPanel(
         }
         val selected = selectedAttachments(uris, pendingAttachments.size)
         val targetSessionId = currentSessionId
+        // 必须在上传协程启动前就置位：否则用户点完图片立即发送时，sendMessage 读到的还是 0，
+        // 消息会在附件落盘前带着空 attachments 发出去（文件小上传快，图片大更容易撞上）。
+        if (selected.isEmpty()) return
+        uploadingCount += selected.size
         scope.launch {
             var successCount = 0
             val failures = mutableListOf<String>()
-            uploadingCount = selected.size
             try {
                 selected.forEach { uri ->
                     runCatching {
@@ -1214,7 +1217,7 @@ fun AIChatPanel(
                     }
                 }
             } finally {
-                uploadingCount = 0
+                uploadingCount = (uploadingCount - selected.size).coerceAtLeast(0)
             }
             // 结果提示：全失败展示首个错误；有文件被上限截断或上传失败时用 partial 文案；全成功用 success 文案。
             val skipped = uris.size - selected.size
@@ -1491,8 +1494,16 @@ fun AIChatPanel(
         }.collect { calibrateToAnchor() }
     }
 
-    val sendMessage: () -> Unit = {
+    val sendMessage: () -> Unit = send@ {
         val text = inputText.trim()
+        if (uploadingCount > 0) {
+            Toast.makeText(
+                context,
+                context.getString(R.string.chat_attachment_uploading, uploadingCount),
+                Toast.LENGTH_SHORT,
+            ).show()
+            return@send
+        }
         if (text.isNotEmpty() || pendingAttachments.isNotEmpty()) {
             val attachments = pendingAttachments
             val modelSupportsVision = activeModelMetadata?.supportsVision == true
@@ -2008,6 +2019,11 @@ fun AIChatPanel(
                     viewModel.renameCloudWorkspace(workspace, name)
                 },
                 onDeleteCloudWorkspace = { workspace ->
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.cloud_workspace_deleting, workspace.name),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                     viewModel.deleteCloudWorkspace(workspace) { ok, error ->
                         val text = if (ok) {
                             context.getString(R.string.cloud_workspace_deleted, workspace.name)

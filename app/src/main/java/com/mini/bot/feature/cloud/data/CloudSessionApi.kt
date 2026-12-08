@@ -95,6 +95,33 @@ data class CloudSessionSummary(
         )
 }
 
+
+@Serializable
+data class CloudBrowserRequest(
+    val id: String,
+    val sessionId: String = "",
+    val turnId: String = "",
+    val profileId: String = "",
+    val workspaceId: String? = null,
+    val workspacePath: String? = null,
+    val action: String = "",
+    val argumentsJson: String = "",
+    val status: String = "PENDING",
+    val resultJson: String? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+    val expiresAt: String = "",
+    val createdAt: String = "",
+)
+
+@Serializable
+data class CloudBrowserResult(
+    val status: String,
+    val data: String? = null,
+    val errorCode: String? = null,
+    val errorMessage: String? = null,
+)
+
 @Serializable
 data class CloudSnapshot(
     val session: CloudSessionSummary,
@@ -646,6 +673,26 @@ class CloudSessionApi(context: Context) {
 
     suspend fun stopSubagent(parentSessionId: String, childId: String) {
         postJson("/api/v1/sessions/$parentSessionId/subagents/$childId/stop", "{}")
+    }
+
+    suspend fun pendingBrowserRequests(sessionId: String): List<CloudBrowserRequest> =
+        json.decodeFromString(
+            kotlinx.serialization.builtins.ListSerializer(CloudBrowserRequest.serializer()),
+            getJson("/api/v1/sessions/$sessionId/browser/requests"),
+        )
+
+    suspend fun browserRequest(sessionId: String, requestId: String): CloudBrowserRequest =
+        json.decodeFromString(
+            CloudBrowserRequest.serializer(),
+            getJson("/api/v1/sessions/$sessionId/browser/requests/$requestId"),
+        )
+
+    suspend fun respondBrowserRequest(requestId: String, result: CloudBrowserResult): CloudBrowserRequest {
+        val body = json.encodeToString(CloudBrowserResult.serializer(), result)
+        return json.decodeFromString(
+            CloudBrowserRequest.serializer(),
+            postJson("/api/v1/browser/requests/$requestId", body),
+        )
     }
 
     suspend fun cancelTurn(sessionId: String, turnId: String) {

@@ -64,6 +64,7 @@ data class CloudChatState(
 class CloudChatController(
     context: Context,
     private val scope: CoroutineScope,
+    private val browserBridge: CloudBrowserBridge? = null,
 ) {
     private val api = CloudSessionApi(context)
     private val reducer = CloudChatReducer()
@@ -174,6 +175,7 @@ class CloudChatController(
                     rebuildFromEvents(history.getOrThrow())
                     fullyLoaded = true
             loadSubagents(session)
+                    loadPendingBrowserRequests(session)
                     _state.value = _state.value.copy(messages = items.toUiMessages(), loading = false)
                 } else {
                     _state.value = _state.value.copy(
@@ -618,6 +620,32 @@ class CloudChatController(
         }
     }
 
+    private suspend fun loadPendingBrowserRequests(session: CloudSessionSummary) {
+        val bridge = browserBridge ?: return
+        val pending = runCatching { api.pendingBrowserRequests(session.id) }.getOrDefault(emptyList())
+        if (_state.value.session?.id != session.id) return
+        pending.forEach { request ->
+            scope.launch { bridge.handle(request) }
+        }
+    }
+
+    private fun CloudEvent.toBrowserRequest(): CloudBrowserRequest? {
+        val payload = payload ?: return null
+        val id = payload.textValue("requestId") ?: return null
+        return CloudBrowserRequest(
+            id = id,
+            sessionId = payload.textValue("sessionId").orEmpty(),
+            turnId = payload.textValue("turnId").orEmpty(),
+            profileId = payload.textValue("profileId").orEmpty(),
+            workspaceId = payload.textValue("workspaceId")?.takeIf { it.isNotBlank() },
+            workspacePath = payload.textValue("workspacePath")?.takeIf { it.isNotBlank() },
+            action = payload.textValue("action").orEmpty(),
+            // 事件里的 arguments 是对象，控制面记录则把它序列化成字段串；桥接层统一按字段串解析。
+            argumentsJson = payload["arguments"]?.toString().orEmpty().ifBlank { "{}" },
+            expiresAt = payload.textValue("expiresAt").orEmpty(),
+        )
+    }
+
     private fun currentCards(): Map<String, SubAgentCardState> =
         _state.value.subAgentCards
 
@@ -710,6 +738,10 @@ class CloudChatController(
     private fun applyEvent(event: CloudEvent) {
         if (event.seq in 1..lastSeq) return
         if (event.seq > lastSeq) lastSeq = event.seq
+        if (event.type == BROWSER_REQUEST_EVENT) {
+            val request = event.toBrowserRequest()
+            if (request != null) scope.launch { browserBridge?.handle(request) }
+        }
         items = reducer.apply(items, event)
         val pending = items.lastOrNull {
             it.kind == CloudChatItem.Kind.Approval && it.status == "PENDING"
@@ -862,6 +894,7 @@ class CloudChatController(
     private fun Throwable.describe(): String = message?.takeIf { it.isNotBlank() } ?: javaClass.simpleName
 
     private companion object {
+        const val BROWSER_REQUEST_EVENT = "browser.request"
         val SUBAGENT_EVENT_TYPES = setOf(
             "subagent.spawned", "subagent.state", "subagent.completed", "subagent.failed",
             "subagent.stopped", "subagent.message", "subagent.deleted",

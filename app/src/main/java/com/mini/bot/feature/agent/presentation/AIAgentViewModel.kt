@@ -214,6 +214,7 @@ class AIAgentViewModel @Inject constructor(
     private val externalSessionStore: ExternalSessionStore,
     private val externalSessionService: ExternalSessionService,
     private val providerRepository: com.mini.bot.feature.settings.domain.repository.AIProviderRepository,
+    private val cloudBrowserBridge: com.mini.bot.feature.cloud.data.CloudBrowserBridge,
     @param:ApplicationContext private val context: Context
 ) : ViewModel(), SlashCommandContext {
 
@@ -221,7 +222,7 @@ class AIAgentViewModel @Inject constructor(
     private val _currentSessionId = MutableStateFlow<String?>(null)
 
     /** 云端会话数据源；打开云端会话后聊天页改读它的消息流，本地逻辑不受影响。 */
-    private val cloudChat by lazy { CloudChatController(context, viewModelScope) }
+    private val cloudChat by lazy { CloudChatController(context, viewModelScope, cloudBrowserBridge) }
 
     val cloudState: StateFlow<CloudChatState> get() = cloudChat.state
 

@@ -17,6 +17,7 @@ object CloudToolNames {
     const val MEMORY = "memory"
     const val TASK = "task"
     const val MESSAGE_PARENT = "messageParent"
+    const val BROWSER = "browser"
 
     private val aliases = mapOf(
         READ_FILE to ToolPolicy.FS_READ,
@@ -36,6 +37,7 @@ object CloudToolNames {
         MEMORY to ToolPolicy.MEMORY,
         TASK to ToolPolicy.TASK,
         MESSAGE_PARENT to ToolPolicy.MESSAGE_PARENT,
+        BROWSER to ToolPolicy.BROWSER,
     )
 
     private val displayNames = mapOf(
@@ -49,6 +51,7 @@ object CloudToolNames {
         ToolPolicy.MEMORY to MEMORY,
         ToolPolicy.TASK to TASK,
         ToolPolicy.MESSAGE_PARENT to MESSAGE_PARENT,
+        ToolPolicy.BROWSER to BROWSER,
     )
 
     /** 模型名或旧别名 -> 共享内核里的规范 id；未知工具返回 null。 */

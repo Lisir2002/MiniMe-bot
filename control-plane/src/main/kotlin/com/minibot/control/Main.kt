@@ -104,6 +104,7 @@ fun main(args: Array<String>) {
     val eventHub = EventHub()
     val eventStore = EventStore(sessionStore, eventHub)
     val taskService = com.minibot.control.tool.CloudTaskService(sessionStore, eventStore)
+    val browserService = com.minibot.control.tool.CloudBrowserService(database.dataSource, eventStore)
     val approvalService = ApprovalService(
         store = JdbcApprovalStore(database.dataSource),
         events = eventStore,
@@ -117,6 +118,7 @@ fun main(args: Array<String>) {
         dataDir = config.dataDir,
         memories = memoryService,
         subagents = taskService,
+        browsers = browserService,
     )
     val turnScheduler = TurnScheduler(
         store = sessionStore,
@@ -203,6 +205,7 @@ fun main(args: Array<String>) {
             containerFiles = containerFileService,
             workspaceService = workspaceService,
             containerRootFiles = ContainerRootFileService(dockerEngine, containerManager),
+            browserRequests = browserService,
         )
     }.start(wait = true)
 }

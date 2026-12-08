@@ -404,6 +404,10 @@ class BrowserManager @Inject constructor(
     private fun currentWorkspaceToken(): BrowserWorkspaceToken =
         workspace.token.value ?: throw StaleBrowserWorkspaceException()
 
+    /** 云端桥接执行 BrowserTool 时使用的标签页空间 token；与本地浏览器互不影响。 */
+    internal fun currentBrowserToken(): BrowserWorkspaceToken =
+        workspace.token.value ?: BrowserWorkspaceToken()
+
     /** 由 Activity 前后台生命周期回调同步状态：退后台且无自动化任务时暂停所有 WebView 管线。 */
     fun setAppForeground(foreground: Boolean) {
         if (appForeground == foreground) return
@@ -1053,6 +1057,11 @@ class BrowserManager @Inject constructor(
 
         // 前端面板关闭后，按前后台与自动化状态整理 hiddenHost，避免离屏页持续占硬件层
         updateContainerView()
+    }
+
+    /** 云端会话切换工作区时清掉上一组标签，避免云端 WebView 跨会话复用页面状态。 */
+    suspend fun resetTabs() = withContext(Dispatchers.Main) {
+        clearWorkspaceTabs()
     }
 
     private fun clearWorkspaceTabs() {

@@ -26,10 +26,11 @@ object ToolPolicy {
     const val MEMORY = "memory"
     const val TASK = "task"
     const val MESSAGE_PARENT = "messageParent"
+    const val BROWSER = "browser"
 
     fun classOf(tool: String): ToolClass = when (tool) {
         FS_READ, FS_LIST, FS_SEARCH, WEB_FETCH -> ToolClass.READ
-        FS_WRITE, FS_EDIT, MEMORY, TASK, MESSAGE_PARENT -> ToolClass.WRITE
+        FS_WRITE, FS_EDIT, MEMORY, TASK, MESSAGE_PARENT, BROWSER -> ToolClass.WRITE
         else -> ToolClass.EXEC
     }
 

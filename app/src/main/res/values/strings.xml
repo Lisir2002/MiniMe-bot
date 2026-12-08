@@ -1975,6 +1975,7 @@
     <string name="workspace_new_internal">新建内部工作区</string>
     <string name="workspace_empty_hint">暂无工作区，点击「%1$s」创建一个</string>
     <string name="workspace_delete">删除工作区</string>
+    <string name="cloud_workspace_deleting">正在删除云端工作区「%1$s」…</string>
     <string name="cloud_workspace_deleted">已删除云端工作区「%1$s」</string>
     <string name="cloud_workspace_delete_failed">删除云端工作区失败：%1$s</string>
     <string name="workspace_delete_confirm">确定删除「%1$s」？该目录下的所有文件及该工作区的聊天记录都将被删除，且无法恢复。</string>

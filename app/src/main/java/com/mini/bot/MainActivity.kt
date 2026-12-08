@@ -220,6 +220,10 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var browserManager: com.mini.bot.feature.agent.domain.tool.browser.BrowserManager
 
+    @Inject
+    @javax.inject.Named("cloudBrowserManager")
+    lateinit var cloudBrowserManager: com.mini.bot.feature.agent.domain.tool.browser.BrowserManager
+
     private var lastStoppedElapsedMs: Long = 0L
     private val touchLockActiveFlow = MutableStateFlow(false)
     private var savedScreenBrightness: Float? = null
@@ -271,6 +275,15 @@ class MainActivity : ComponentActivity() {
         }
         findViewById<android.view.ViewGroup>(android.R.id.content)?.addView(hiddenHost)
         browserManager.attachHiddenHost(hiddenHost)
+
+        // 云端 browser 工具由 App 的第二个隐藏 WebView 管理器执行，和本地标签页互不干扰。
+        val cloudHiddenHost = android.widget.FrameLayout(this).apply {
+            layoutParams = android.view.ViewGroup.LayoutParams(1, 1)
+            alpha = 0.001f
+            translationX = -10000f
+        }
+        findViewById<android.view.ViewGroup>(android.R.id.content)?.addView(cloudHiddenHost)
+        cloudBrowserManager.attachHiddenHost(cloudHiddenHost)
         // 监听语言偏好变化，更新 Application/Activity locale 后重建。
         lifecycleScope.launch {
             languageSettings.languageFlow.drop(1).distinctUntilChanged().collect { tag ->
@@ -516,6 +529,7 @@ class MainActivity : ComponentActivity() {
                 "mem=${AIEditorApp.collectMemorySummary(this)}"
         )
         browserManager.detachHiddenHost()
+        cloudBrowserManager.detachHiddenHost()
         PluginWebViewCache.clear()
         super.onDestroy()
     }

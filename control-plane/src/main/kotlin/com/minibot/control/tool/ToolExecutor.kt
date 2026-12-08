@@ -42,6 +42,7 @@ class DockerToolExecutor(
     private val webFetchService: WebFetchService = WebFetchService(),
     private val memories: CloudMemoryService? = null,
     private val subagents: CloudTaskService? = null,
+    private val browsers: CloudBrowserService? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -72,7 +73,8 @@ class DockerToolExecutor(
         val risk = if (
             (canonical == ToolPolicy.MEMORY && request.memory?.action in setOf("read", "list")) ||
             (canonical == ToolPolicy.TASK && request.subagent?.action in setOf("read", "list", "send")) ||
-            canonical == ToolPolicy.MESSAGE_PARENT
+            canonical == ToolPolicy.MESSAGE_PARENT ||
+            (canonical == ToolPolicy.BROWSER && request.browser?.action in BROWSER_READ_ONLY_ACTIONS)
         ) {
             ToolRisk.SAFE
         } else {
@@ -177,6 +179,10 @@ class DockerToolExecutor(
 
         if (request.messageParent != null) {
             return executeMessageParent(turn, session, request, startedAt)
+        }
+
+        if (request.browser != null) {
+            return executeBrowser(turn, session, request, startedAt)
         }
 
         if (request.memory != null) {
@@ -325,6 +331,44 @@ class DockerToolExecutor(
             result
         } catch (error: ToolException) {
             val result = failedResult(request.callId, startedAt, error.code)
+            events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+            result
+        }
+    }
+
+    private suspend fun executeBrowser(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val action = request.browser ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = browsers ?: return failedResult(request.callId, startedAt, "browser_bridge_unavailable")
+        return try {
+            val outcome = service.execute(turn, session, action)
+            if (outcome.data == null) {
+                val result = failedResult(request.callId, startedAt, outcome.errorCode ?: "browser_failed").copy(
+                    timedOut = outcome.timedOut,
+                    stderrPreview = outcome.errorMessage.orEmpty(),
+                )
+                events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
+                return result
+            }
+            val result = ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = outcome.data.take(32_768),
+                stderrPreview = "",
+                truncated = outcome.data.length > 32_768,
+                outputRef = null,
+            )
+            events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
+            result
+        } catch (error: Exception) {
+            val result = failedResult(request.callId, startedAt, "browser_bridge_failed").copy(
+                stderrPreview = error.message.orEmpty(),
+            )
             events.append(session.id, turn.id, null, "tool.failed", failurePayload(request, result))
             result
         }
@@ -506,7 +550,9 @@ class DockerToolExecutor(
         if (canonical !in SUPPORTED_TOOLS) {
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")
         }
-        if (request.fileEdit == null && (request.command.isBlank() || request.command.length > 32_768)) {
+        if (request.fileEdit == null && request.browser == null &&
+            (request.command.isBlank() || request.command.length > 32_768)
+        ) {
             throw ToolException("invalid_command", "Command must be between 1 and 32768 characters")
         }
         request.fileEdit?.let { edit ->
@@ -582,9 +628,14 @@ class DockerToolExecutor(
             ToolPolicy.MEMORY,
             ToolPolicy.TASK,
             ToolPolicy.MESSAGE_PARENT,
+            ToolPolicy.BROWSER,
         )
     }
 }
+
+private val BROWSER_READ_ONLY_ACTIONS = setOf(
+    "getText", "getHtml", "getBackbone", "screenshot", "console", "wait", "listTabs",
+)
 
 class ShellRiskClassifier {
     companion object {

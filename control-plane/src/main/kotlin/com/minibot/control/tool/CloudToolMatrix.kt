@@ -51,7 +51,7 @@ object CloudToolMatrix {
         CloudToolParity("viewImage", CloudToolKind.MEDIA, false, "依赖 App 的图片查看器"),
         CloudToolParity("generateImage", CloudToolKind.MEDIA, false, "依赖 App 的生图模型配置"),
         CloudToolParity("manageMcp", CloudToolKind.CONFIG, false, "依赖 App 的 MCP 连接管理"),
-        CloudToolParity("browser", CloudToolKind.BROWSER, false, "依赖 App 内置 WebView"),
+        CloudToolParity("browser", CloudToolKind.BROWSER, true),
         CloudToolParity("Shizuku", CloudToolKind.ANDROID, false, "依赖 Android 宿主与 Shizuku 授权"),
     )
 

@@ -218,6 +218,29 @@ Agent 决定调用工具
 → 结果返回 Agent
 ```
 
+## 8.1 浏览器工具桥接
+
+云端容器镜像不安装 Chromium，`browser` 动作由 App 内置的隐藏 WebView 执行：
+
+```text
+Agent 调用 browser
+→ ToolExecutor 按本地风险表判定审批
+→ 写 browser_requests(PENDING) 并追加 browser.request 事件
+→ App 连接事件流，读取请求
+→ App 用与本地相同的 BrowserTool/WebManager 执行
+→ App 提交截图到云端工作区
+→ App 回写 POST /api/v1/browser/requests/{requestId}
+→ 控制面返回 ToolResult
+```
+
+约束：
+
+- 只接受与本地一致的 22 个动作，参数原样透传，不做第二套语义。
+- 写操作走 `CONFIRM`，只读动作（getText/getHtml/getBackbone/screenshot/console/wait/listTabs）为 `SAFE`。
+- 默认等待 60 秒；超时请求标记 `EXPIRED`，App 断线重连只补未完成请求。
+- 浏览器状态属于 App 进程，云端会话要求 App 在线；App 不在线时工具返回明确超时错误。
+- 截图先落到会话工作区 `.minibot/browser-screenshots/`，结果里的 `filePath` 改写为云端路径。
+
 ## 9. 执行方式
 
 第一版用 Docker Engine API：

@@ -31,6 +31,13 @@ object ToolCallParser {
     private const val DEFAULT_TIMEOUT_SECONDS = 120
     private const val MAX_TIMEOUT_SECONDS = 1800
     private const val HEREDOC = "MINIBOT_EOF"
+    private const val BROWSER_TIMEOUT_MS = 90_000L
+    private val BROWSER_ACTIONS = setOf(
+        "navigate", "evaluate", "click", "fill", "select", "hover", "press",
+        "getText", "getHtml", "getBackbone", "screenshot", "console",
+        "wait", "scroll", "dialog", "back", "forward", "reload",
+        "newTab", "closeTab", "selectTab", "listTabs",
+    )
 
     fun parse(call: ModelToolCall, turn: TurnRecord, session: SessionRecord): ToolRequest {
         val canonical = CloudToolNames.canonical(call.name)
@@ -48,8 +55,34 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.MEMORY -> parseMemory(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.TASK -> parseTask(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.MESSAGE_PARENT -> parseMessageParent(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.BROWSER -> parseBrowser(call, canonical, arguments, turn, session)
             else -> throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
         }
+    }
+
+    private fun parseBrowser(
+        call: ModelToolCall,
+        canonical: String,
+        arguments: Map<String, JsonElement>,
+        turn: TurnRecord,
+        session: SessionRecord,
+    ): ToolRequest {
+        val action = arguments["action"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?: throw ToolException("invalid_arguments", "action is required")
+        if (action !in BROWSER_ACTIONS) {
+            throw ToolException("invalid_browser_action", "Unsupported browser action: $action")
+        }
+        val argsJson = JsonObject(arguments).toString()
+        val requestArgs = BrowserActionRequest(action, argsJson)
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = requestArgs.summary(),
+            cwd = workspaceRoot(session),
+            timeoutMs = BROWSER_TIMEOUT_MS,
+        ).copy(browser = requestArgs)
     }
 
     private fun parseBash(

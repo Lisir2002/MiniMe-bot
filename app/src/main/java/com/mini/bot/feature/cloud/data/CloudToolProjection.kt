@@ -25,6 +25,10 @@ internal object CloudToolProjection {
         return buildJsonObject {
             if (path != null) put("path", path)
             put("command", command)
+            // 浏览器工具卡和本地一样按动作分开展示，而不是只显示一整行摘要。
+            if (name(rawTool) == "browser") {
+                put("action", command.removePrefix("browser ").trim().substringBefore(' '))
+            }
         }.toString()
     }
 

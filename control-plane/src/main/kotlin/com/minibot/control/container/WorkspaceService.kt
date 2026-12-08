@@ -9,6 +9,7 @@ import java.sql.ResultSet
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import javax.sql.DataSource
 
 @Serializable
@@ -47,6 +48,10 @@ class WorkspaceService(
 ) {
     private val initialized = ConcurrentHashMap.newKeySet<String>()
     private val locks = ConcurrentHashMap<String, Any>()
+    /** 目录清理可能包含成千上万个文件，放到后台线程，避免删除接口把 Ktor 线程和 App 请求拖到来不及响应。 */
+    private val cleanupExecutor = Executors.newSingleThreadExecutor { runner ->
+        Thread(runner, "workspace-cleanup").apply { isDaemon = true }
+    }
 
     fun list(profileId: String): List<WorkspaceRecord> {
         initialize(profileId)
@@ -183,9 +188,17 @@ class WorkspaceService(
                 connection.autoCommit = true
             }
         }
-        runCatching {
-            if (Files.exists(dir)) {
-                Files.walk(dir).use { paths ->
+        if (!Files.exists(dir)) return
+        // 先把目录改名为同一目录下的墓碑名，接口立刻返回；新工作区即使复用原路径也不会被误删。
+        val tombstone = dir.resolveSibling("${dir.fileName}.deleting-${UUID.randomUUID()}")
+        val moved = runCatching {
+            Files.move(dir, tombstone, StandardCopyOption.ATOMIC_MOVE)
+        }.isSuccess
+        // 改名失败时宁可留下旧目录，也不要在后台按原路径删除，避免新工作区复用路径时被误删。
+        if (!moved) return
+        cleanupExecutor.execute {
+            runCatching {
+                Files.walk(tombstone).use { paths ->
                     paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
                 }
             }

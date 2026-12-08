@@ -168,6 +168,9 @@ POST /api/v1/sessions
 GET  /api/v1/sessions/{id}/snapshot
 POST /api/v1/sessions/{id}/turns
 POST /api/v1/sessions/{id}/turns/{turnId}/cancel
+GET  /api/v1/sessions/{id}/browser/requests
+GET  /api/v1/sessions/{id}/browser/requests/{requestId}
+POST /api/v1/browser/requests/{requestId}
 POST /api/v1/sessions/{id}/model-binding
 GET  /api/v1/sessions/{id}/events?afterSeq=123
 GET  /api/v1/sessions/{id}/stream?afterSeq=123
