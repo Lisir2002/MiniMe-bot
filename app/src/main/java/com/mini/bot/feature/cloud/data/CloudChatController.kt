@@ -341,11 +341,40 @@ class CloudChatController(
         val pending = items.lastOrNull {
             it.kind == CloudChatItem.Kind.Approval && it.status == "PENDING"
         }
+        // 历史回放也要还原挂起的人机交互，否则断线补齐后只看到工具卡，没有可点的面板。
+        var replayedQuestion: CloudPendingQuestion? = null
+        var replayedPlan: CloudPendingPlan? = null
+        events.sortedBy { it.seq }.forEach { event ->
+            when (event.type) {
+                "question.asked" -> runCatching {
+                    val payload = event.payload ?: return@runCatching
+                    replayedQuestion = CloudPendingQuestion(
+                        id = payload["questionId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        sessionId = payload["sessionId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        questionsJson = payload["questions"]?.toString() ?: "[]",
+                    )
+                }
+                "question.answered", "question.closed", "turn.completed", "turn.failed", "turn.interrupted" ->
+                    replayedQuestion = null
+                "plan.approval.requested" -> runCatching {
+                    val payload = event.payload ?: return@runCatching
+                    replayedPlan = CloudPendingPlan(
+                        id = payload["approvalId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        sessionId = payload["sessionId"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        reason = payload["reason"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    )
+                }
+                "plan.approval.resolved", "turn.completed", "turn.failed", "turn.interrupted" ->
+                    replayedPlan = null
+            }
+        }
         _state.value = _state.value.copy(
             messages = items.toUiMessages(),
             running = running,
             subAgentCards = cards.toMap(),
             subagentSessions = sessions.toMap(),
+            pendingQuestion = replayedQuestion,
+            pendingPlanApproval = replayedPlan,
             pendingApproval = pending?.let {
                 CloudPendingApproval(
                     turnId = it.turnId,
@@ -889,6 +918,8 @@ class CloudChatController(
             messages = items.toUiMessages(),
             running = running,
             connected = true,
+            pendingQuestion = pendingQuestion,
+            pendingPlanApproval = pendingPlan,
             pendingApproval = pending?.let {
                 CloudPendingApproval(
                     turnId = it.turnId.ifBlank { event.turnId.orEmpty() },

@@ -288,7 +288,12 @@ class AIAgentViewModel @Inject constructor(
         _currentSessionId,
         cloudChat.state,
     ) { id, cloud ->
-        Triple(id, cloud.session?.id == id, cloud.todos)
+        // 云端会话不写入本地 currentSessionId，不能靠 id 相等判断；以当前云会话是否存在为准。
+        if (cloud.session != null) {
+            Triple(cloud.session.id, true, cloud.todos)
+        } else {
+            Triple(id, false, emptyList())
+        }
     }.flatMapLatest { (id, isCloud, cloudTodos) ->
         if (id.isNullOrBlank()) {
             flowOf(emptyList())
@@ -1759,7 +1764,8 @@ class AIAgentViewModel @Inject constructor(
         askUserQuestionManager.pendingQuestion,
         cloudChat.state
     ) { local, cloud ->
-        if (local != null) local else cloud.pendingQuestion?.toLocalQuestion()
+        // 云端会话只看服务端待答项，避免把另一个本地会话的挂起问题显示到云会话上。
+        if (cloud.session != null) cloud.pendingQuestion?.toLocalQuestion() else local
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     val queuedRequests: StateFlow<List<QueuedRequest>> = combine(_currentSessionId, agentRunManager.queuedRequests) { id, queues ->
@@ -1770,8 +1776,13 @@ class AIAgentViewModel @Inject constructor(
         planApprovalManager.pendingApproval,
         cloudChat.state
     ) { local, cloud ->
-        if (local != null) local else cloud.pendingPlanApproval?.let {
-            PlanApprovalRequest(reason = it.reason, sessionId = it.sessionId, id = it.id)
+        // 与提问一致：云会话期间只展示服务端计划审批，本地挂起项只属于本地会话。
+        if (cloud.session != null) {
+            cloud.pendingPlanApproval?.let {
+                PlanApprovalRequest(reason = it.reason, sessionId = it.sessionId, id = it.id)
+            }
+        } else {
+            local
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 

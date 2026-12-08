@@ -99,6 +99,8 @@ import com.mini.bot.feature.onboarding.presentation.onboardingTarget
 import com.mini.bot.feature.plugin.domain.PluginUiEntry
 import com.mini.bot.feature.plugin.presentation.PluginTipBanner
 import com.mini.bot.feature.settings.presentation.SettingsViewModel
+import com.mini.bot.feature.settings.domain.model.AIProviderConfig
+import com.mini.bot.feature.settings.domain.model.ProviderType
 import com.mini.bot.feature.settings.domain.model.DashboardContext
 import com.mini.bot.feature.settings.domain.model.ProviderDashboardState
 import com.mini.bot.feature.settings.domain.model.modelMetadataKey
@@ -816,7 +818,23 @@ fun AIChatPanel(
         } else {
             null
         }
-        bound ?: cloudMatched ?: defaultFallbackProvider
+        // 服务端绑定的模型可能来自只在云端存在的提供商；本地没有对应条目时仍要显示模型名，
+        // 否则会话实际能正常对话，标题却写「未选择模型」。这个占位只用于展示，不参与请求。
+        val cloudPlaceholder = activeCloudSession?.model
+            ?.takeIf { it.isNotBlank() }
+            ?.let { model ->
+                AIProviderConfig(
+                    id = "cloud:$model",
+                    name = "云端模型",
+                    type = ProviderType.OPENAI,
+                    apiKey = "",
+                    baseUrl = "",
+                    defaultModel = model,
+                    models = listOf(model),
+                    selectedModel = model,
+                )
+            }
+        bound ?: cloudMatched ?: cloudPlaceholder ?: defaultFallbackProvider
     }
     val currentWorkspace = workspaceViewModel?.current?.collectAsStateWithLifecycle()?.value
     val projectRoot = currentWorkspace?.path ?: ""
@@ -2134,7 +2152,8 @@ fun AIChatPanel(
                     argsPreview = approval.command
                 )
             }
-            val permissionRequest = pendingPermission ?: cloudPermission
+            // 云会话期间只展示服务端审批；本地审批属于另一个本地会话，不能抢占云面板。
+            val permissionRequest = if (activeCloudSession != null) cloudPermission else pendingPermission ?: cloudPermission
             val permissionForPanel = rememberLastNonNull(permissionRequest)
             var permissionPanelHeightPx by remember { mutableStateOf(0) }
             AnimatedVisibility(
@@ -2155,10 +2174,10 @@ fun AIChatPanel(
                     ToolPermissionPanel(
                         request = request,
                         onChoice = { choice ->
-                            if (pendingPermission != null) {
-                                viewModel.resolveToolPermission(request.id, choice)
-                            } else {
+                            if (activeCloudSession != null || pendingPermission == null) {
                                 viewModel.resolveCloudApproval(choice != PermissionChoice.REJECT)
+                            } else {
+                                viewModel.resolveToolPermission(request.id, choice)
                             }
                         },
                         sessionTitle = pendingPermissionSessionTitle,
