@@ -55,6 +55,7 @@ class RealTurnExecutor(
     private val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
     private val memories: com.minibot.control.tool.CloudMemoryService? = null,
     private val compactor: CloudContextCompactor? = null,
+    private val prompts: CloudPromptService = CloudPromptService(),
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
     private val logger = LoggerFactory.getLogger(RealTurnExecutor::class.java)
@@ -662,13 +663,8 @@ class RealTurnExecutor(
         )
     }
 
-    private suspend fun systemBlock(session: SessionRecord, vision: Boolean): String {
-        val memoryBlock = memories?.systemBlock(session).orEmpty()
-        return buildString {
-            append(CloudPromptService.systemPrompt(session, vision))
-            if (memoryBlock.isNotBlank()) append("\n\n").append(memoryBlock)
-        }
-    }
+    private suspend fun systemBlock(session: SessionRecord, vision: Boolean): String =
+        prompts.systemPrompt(session, vision)
 
     private suspend fun buildHistory(
         session: SessionRecord,

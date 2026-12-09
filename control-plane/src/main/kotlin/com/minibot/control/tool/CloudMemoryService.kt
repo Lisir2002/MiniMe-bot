@@ -46,6 +46,20 @@ class CloudMemoryService(
             .sortedWith(compareBy<CloudMemorySummary> { it.scope != "project" }.thenBy { it.name.lowercase() })
     }
 
+    data class SystemBlocks(val global: String?, val project: String?)
+
+    /** 按本地提示词的两个记忆分组输出：全局（本工作区通用）与项目。 */
+    fun systemBlocks(session: SessionRecord): SystemBlocks {
+        val memories = list(session.profileId, session.workspaceId)
+        val global = memories.filter { it.scope == "global" }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString("\n") { "- ${it.name}：${it.description}" }
+        val project = memories.filter { it.scope == "project" }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString("\n") { "- ${it.name}：${it.description}" }
+        return SystemBlocks(global, project)
+    }
+
     fun systemBlock(session: SessionRecord): String {
         val memories = list(session.profileId, session.workspaceId)
         if (memories.isEmpty()) return ""

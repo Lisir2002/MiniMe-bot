@@ -43,6 +43,7 @@ class CloudContextCompactor(
     private val gateway: ModelGateway,
     private val events: EventStore,
     private val thresholdPercent: Int = 85,
+    private val prompts: CloudPromptService = CloudPromptService(),
 ) {
     private val logger = LoggerFactory.getLogger(CloudContextCompactor::class.java)
     private val json = Json { ignoreUnknownKeys = true }
@@ -214,7 +215,7 @@ class CloudContextCompactor(
         previousSummary: String?,
         turnId: String?,
     ): String {
-        val prompt = CloudPromptService.compactionPrompt()
+        val prompt = prompts.compactionPrompt(session)
         val context = binding.definition.contextWindow.takeIf { it > 0 } ?: 128_000
         val outputLimit = min(MAX_SUMMARY_OUTPUT_TOKENS, (context / 10).coerceAtLeast(1_024))
         val inputBudget = (context - outputLimit).coerceAtLeast(1)

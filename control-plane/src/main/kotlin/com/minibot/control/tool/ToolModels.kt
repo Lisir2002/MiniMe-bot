@@ -61,6 +61,8 @@ data class ToolRequest(
     val subagent: SubagentRequest? = null,
     /** 子代理向父会话发消息。 */
     val messageParent: String? = null,
+    /** 非空时读取云端技能正文。 */
+    val skillName: String? = null,
     /** 非空时由 App 内置 WebView 执行浏览器动作。 */
     val browser: BrowserActionRequest? = null,
 )

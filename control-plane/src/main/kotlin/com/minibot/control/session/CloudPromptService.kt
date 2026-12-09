@@ -1,51 +1,108 @@
 package com.minibot.control.session
 
+import com.minibot.control.tool.CloudMemoryService
+import com.minibot.control.tool.CloudSkillService
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-/** 云端系统提示词：主代理与子代理共享同一份基线文件，避免子代理退化成普通聊天窗口。 */
-object CloudPromptService {
-    private val mainBase: String by lazy { load("prompts/cloud-main.md") }
-    private val subagentBase: String by lazy { load("prompts/cloud-subagent.md") }
-    private val compactSummary: String by lazy { load("prompts/cloud-compact-summary.md") }
+/**
+ * 云端系统提示词：静态规则与 App 的 `assets/prompts` 同源，动态部分按云端真实能力注入。
+ *
+ * 与本地的差异只在运行时：路径统一为 `/workspace`，Android 宿主工具、目标循环和 MCP
+ * 连接管理不存在时从提示词中剔除，避免模型按本地说明调用云端没有的工具。
+ */
+class CloudPromptService(
+    private val catalog: CloudPromptCatalog = CloudPromptCatalog(),
+    private val skills: CloudSkillService? = null,
+    private val memories: CloudMemoryService? = null,
+) {
+    private val mainPreamble: String by lazy { load("prompts/cloud-main.md") }
+    private val cloudOnlyNote = """
+        ## 云端运行边界
+        - 你运行在云端工作区容器，项目根固定为 `/workspace`；不要假设能访问用户手机本地文件或宿主 Android 系统。
+        - 云端不提供 Android 宿主工具、目标循环和 MCP 连接管理；涉及这些能力的本地说明不适用于当前环境。
+        - 云端技能由控制面扫描 profile 与工作区的 `skills/` 目录；需要正文时调用 `loadSkill`。
+        - 云端容器以 root 身份运行，删除、覆盖、系统包安装等操作仍按谨慎执行规则处理，不能因为工具自动批准就跳过确认。
+    """.trimIndent()
 
     fun systemPrompt(session: SessionRecord, vision: Boolean = true): String {
-        val workspace = session.workspacePath?.trimEnd('/')?.ifBlank { "/workspace" } ?: "/workspace"
-        val date = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
-        return if (session.subagentDepth > 0) {
-            buildString {
-                append(subagentBase.trim())
-                append("\n\n## 当前上下文\n")
-                append("- 子代理名称: ").append(session.subagentType?.ifBlank { "通用子代理" } ?: "通用子代理").append('\n')
-                append("- 项目根目录: ").append(workspace).append('\n')
-                append("- 路径映射: 逻辑路径 `/workspace` 就是上面的项目根目录，文件工具优先用相对路径").append('\n')
-                append("- 运行环境: 云端容器\n")
-                append("- 当前日期: ").append(date)
-                append(visionBlock(vision))
-            }
-        } else {
-            buildString {
-                append(mainBase.trim())
-                append("\n\n## 当前上下文\n")
-                append("- 项目根目录: ").append(workspace).append('\n')
-                append("- 路径映射: 逻辑路径 `/workspace` 就是上面的项目根目录，文件工具优先用相对路径").append('\n')
-                append("- 运行环境: 云端容器\n")
-                append("- 当前日期: ").append(date)
-                append(visionBlock(vision))
-            }
-        }
+        val base = if (session.subagentDepth > 0) subagentPrompt(session) else mainPrompt(session)
+        val adapted = CloudPromptAdapter.adapt(base)
+        val modeBlock = if (session.mode == "PLAN") planBlock(session) else ""
+        return buildString {
+            append(adapted.trim())
+            append("\n\n").append(cloudOnlyNote)
+            if (modeBlock.isNotBlank()) append("\n\n").append(modeBlock.trim())
+            if (!vision) append("\n\n").append(visionBlock())
+        }.trim()
     }
 
-    /** 压缩摘要提示词；和本地 compact-summary 同源语义，去掉 Markdown 注释后使用。 */
-    fun compactionPrompt(): String = compactSummary.replace(Regex("(?s)^\\s*<!--.*?-->\\s*"), "")
+    fun compactionPrompt(session: SessionRecord? = null): String =
+        catalog.renderCompaction(session)
+            .replace(Regex("(?s)^\\s*<!--.*?-->\\s*"), "")
+            .trim()
 
-    /** 非视觉模型明确告知图片已转文字，避免模型把“看不到图”当成环境缺少 OCR。 */
-    private fun visionBlock(vision: Boolean): String {
-        if (vision) return ""
-        return buildString {
-            append("\n- 图片输入: 当前模型不支持视觉，系统已把附件图片转成文字")
-            append("\n- 图片处理: 不要安装 tesseract、下载 OCR 模型或修改系统；需要重新识别时调用 viewImage")
-        }
+    private fun mainPrompt(session: SessionRecord): String {
+        val static = catalog.renderMain(session)
+        val memory = memories?.systemBlocks(session)
+        val rules = catalog.rules(session)
+        val skillsBlock = skills?.systemBlock(session).orEmpty().ifBlank { "（暂无技能）" }
+        val values = mapOf(
+            "MINIBOT_SKILLS" to skillsBlock,
+            "MINIBOT_SUBAGENTS" to "- 通用子代理：由 `task` 派发，拥有独立上下文和云端完整工具集；简单或紧密耦合的任务自行完成。",
+            "MINIBOT_MEMORY_GLOBAL" to (memory?.global ?: "（暂无）"),
+            "MINIBOT_MEMORY_PROJECT" to (memory?.project ?: "（暂无）"),
+            "MINIBOT_PROJECT_RULES_GLOBAL" to (rules.first ?: "（无）"),
+            "MINIBOT_PROJECT_RULES_PROJECT" to (rules.second ?: "（无）"),
+            "MINIBOT_WORKSPACE" to "/workspace",
+            "MINIBOT_ENVIRONMENT" to "云端工作区容器（root，工作区隔离）",
+            "MINIBOT_DATE" to LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE),
+            "MINIBOT_GOAL" to "",
+        )
+        val rendered = replace(static, values)
+        return listOf(mainPreamble.trim(), rendered.trim())
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+    }
+
+    private fun subagentPrompt(session: SessionRecord): String {
+        val base = catalog.renderAgent("agent/subagent-base.md", session)
+        val context = catalog.renderAgent("agent/subagent-context.md", session)
+        val values = mapOf(
+            "MINIBOT_SUBAGENT_NAME" to (session.subagentType?.ifBlank { "通用子代理" } ?: "通用子代理"),
+            "MINIBOT_WORKSPACE" to "/workspace",
+            "MINIBOT_ENVIRONMENT" to "云端工作区容器（root，工作区隔离）",
+            "MINIBOT_DATE" to LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE),
+        )
+        return listOf(base.trim(), replace(context, values).trim())
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+    }
+
+    private fun planBlock(session: SessionRecord): String {
+        val raw = catalog.renderAgent("agent/plan-mode.md", session)
+        if (raw.isBlank()) return ""
+        val cleaned = raw.lines()
+            .filterNot {
+                it.startsWith("【Mini-AIBOT 运行模式") ||
+                    it.startsWith("[来源：Mini-AIBOT]") ||
+                    it.trim() == "<!-- PLAN模式：只读规划下的约束与工作流（随用户消息注入，不进 system） -->"
+            }
+            .joinToString("\n")
+            .trim()
+        return "## 当前模式：PLAN\n" + CloudPromptAdapter.adapt(cleaned)
+    }
+
+    private fun replace(text: String, values: Map<String, String>): String {
+        var out = text
+        values.forEach { (key, value) -> out = out.replace("{{$key}}", value) }
+        return out
+    }
+
+    private fun visionBlock(): String = buildString {
+        append("## 图片输入\n")
+        append("- 当前模型不支持视觉，系统已把附件图片转成文字。")
+        append("\n- 不要安装 tesseract、下载 OCR 模型或修改系统；需要重新识别时调用 viewImage。")
     }
 
     private fun load(path: String): String =

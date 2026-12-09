@@ -52,6 +52,7 @@ class DockerToolExecutor(
     private val terminals: CloudTerminalService? = null,
     private val workspaces: WorkspaceService? = null,
     private val workspaceContainers: com.minibot.control.container.WorkspaceContainerManager? = null,
+    private val skills: CloudSkillService? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -237,6 +238,10 @@ class DockerToolExecutor(
 
         if (request.memory != null) {
             return executeMemory(turn, session, request, startedAt)
+        }
+
+        if (request.skillName != null) {
+            return executeSkill(turn, session, request, startedAt)
         }
 
         if (request.webSearch != null) {
@@ -675,6 +680,42 @@ class DockerToolExecutor(
         }
     }
 
+    private fun executeSkill(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val name = request.skillName ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = skills ?: return failedResult(request.callId, startedAt, "skill_runtime_unavailable")
+        val text = service.loadInstructions(session, name)
+            ?: return failedResult(request.callId, startedAt, "skill_not_found").copy(
+                stderrPreview = "未找到技能：$name。可用技能：" +
+                    service.list(session).joinToString(", ") { it.name }.ifBlank { "（无）" },
+            )
+        val result = ToolResult(
+            callId = request.callId,
+            exitCode = 0,
+            durationMs = System.currentTimeMillis() - startedAt,
+            stdoutPreview = text,
+            stderrPreview = "",
+            truncated = false,
+            outputRef = null,
+            data = buildJsonObject {
+                put("skill", name)
+                put("content", text)
+            }.toString(),
+        )
+        events.append(
+            sessionId = session.id,
+            turnId = turn.id,
+            messageId = null,
+            type = "tool.completed",
+            payloadJson = resultPayload(request, result),
+        )
+        return result
+    }
+
     private fun executeMemory(
         turn: TurnRecord,
         session: SessionRecord,
@@ -992,6 +1033,7 @@ class DockerToolExecutor(
             ToolPolicy.TASK,
             ToolPolicy.MESSAGE_PARENT,
             ToolPolicy.BROWSER,
+            ToolPolicy.LOAD_SKILL,
         )
     }
 }

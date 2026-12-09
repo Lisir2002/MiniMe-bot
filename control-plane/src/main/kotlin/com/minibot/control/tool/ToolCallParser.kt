@@ -61,6 +61,7 @@ object ToolCallParser {
             com.minibot.kernel.ToolPolicy.TERMINAL -> parseTerminal(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.VIEW_IMAGE -> parseViewImage(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.MEMORY -> parseMemory(call, canonical, turn, session, arguments)
+            com.minibot.kernel.ToolPolicy.LOAD_SKILL -> parseLoadSkill(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.TASK -> parseTask(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.MESSAGE_PARENT -> parseMessageParent(call, canonical, turn, session, arguments)
             com.minibot.kernel.ToolPolicy.BROWSER -> parseBrowser(call, canonical, arguments, turn, session)
@@ -492,6 +493,27 @@ object ToolCallParser {
         timeoutMs = 30_000L,
         messageParent = arguments.string("message").orEmpty(),
     )
+
+    private fun parseLoadSkill(
+        call: ModelToolCall,
+        canonical: String,
+        turn: TurnRecord,
+        session: SessionRecord,
+        arguments: Map<String, JsonElement>,
+    ): ToolRequest {
+        val name = arguments.string("skill_name")?.trim()
+            ?: throw ToolException("invalid_arguments", "skill_name is required")
+        if (name.isBlank()) throw ToolException("invalid_arguments", "skill_name is required")
+        return request(
+            call = call,
+            canonical = canonical,
+            turn = turn,
+            session = session,
+            command = "loadSkill ${name.take(120)}",
+            cwd = workspaceRoot(session),
+            timeoutMs = 60_000L,
+        ).copy(skillName = name)
+    }
 
     private fun parseMemory(
         call: ModelToolCall,

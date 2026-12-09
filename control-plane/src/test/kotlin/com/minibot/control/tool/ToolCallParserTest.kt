@@ -156,9 +156,21 @@ class ToolCallParserTest {
     @Test
     fun `definitions use local container names`() {
         assertEquals(
-            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "websearch", "viewImage", "browser", "todo", "askUserQuestion", "planMode", "sendFile", "generateImage", "terminal", "memory", "task", "messageParent"),
+            listOf("readFile", "list", "search", "writeFile", "editFile", "Bash", "webfetch", "websearch", "viewImage", "browser", "todo", "askUserQuestion", "planMode", "sendFile", "generateImage", "terminal", "loadSkill", "memory", "task", "messageParent"),
             ToolCatalog.definitions().map { it.name },
         )
+    }
+
+    @Test
+    fun `loadSkill parses skill name`() {
+        val request = ToolCallParser.parse(
+            call("loadSkill", """{"skill_name":"demo"}"""),
+            turn,
+            session,
+        )
+        assertEquals("loadSkill", request.tool)
+        assertEquals("demo", request.skillName)
+        assertTrue(request.command.startsWith("loadSkill "))
     }
 
     @Test

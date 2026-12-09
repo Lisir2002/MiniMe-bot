@@ -35,9 +35,10 @@ object ToolPolicy {
     const val TASK = "task"
     const val MESSAGE_PARENT = "messageParent"
     const val BROWSER = "browser"
+    const val LOAD_SKILL = "loadSkill"
 
     fun classOf(tool: String): ToolClass = when (tool) {
-        FS_READ, FS_LIST, FS_SEARCH, WEB_FETCH, WEB_SEARCH, VIEW_IMAGE, ASK_USER_QUESTION -> ToolClass.READ
+        FS_READ, FS_LIST, FS_SEARCH, WEB_FETCH, WEB_SEARCH, VIEW_IMAGE, ASK_USER_QUESTION, LOAD_SKILL -> ToolClass.READ
         FS_WRITE, FS_EDIT, MEMORY, TASK, MESSAGE_PARENT, BROWSER, TODO, PLAN_MODE, SEND_FILE, GENERATE_IMAGE -> ToolClass.WRITE
         else -> ToolClass.EXEC
     }

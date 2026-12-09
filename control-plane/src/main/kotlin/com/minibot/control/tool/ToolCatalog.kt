@@ -326,6 +326,19 @@ object ToolCatalog {
         additionalProperties = false,
     )
 
+    private val loadSkill = ToolSpec(
+        name = CloudToolNames.LOAD_SKILL,
+        description = "加载指定技能的完整指令正文。当系统提示「可用技能」清单中的技能适用于当前任务时使用。",
+        parameters = listOf(
+            ToolParameter(
+                name = "skill_name",
+                type = ParameterType.STRING,
+                description = "要加载的技能名称（与系统提示「可用技能」清单中的名称一致）。",
+            ),
+        ),
+        additionalProperties = false,
+    )
+
     private val todo = ToolSpec(
         name = CloudToolNames.TODO,
         description = "用 items 提交会话任务清单的当前完整快照，替换原清单而非增量更新。传空数组清空清单。",
@@ -424,7 +437,7 @@ object ToolCatalog {
     /** 完整清单用于能力矩阵校验；真实模型请求必须走 [specs] 按会话深度过滤。 */
     fun specs(): List<ToolSpec> = listOf(
         readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
-        askUserQuestion, planMode, sendFile, generateImage, terminal, MemoryToolSpec.spec,
+        askUserQuestion, planMode, sendFile, generateImage, terminal, loadSkill, MemoryToolSpec.spec,
         TaskToolSpec.spec, MessageParentToolSpec.spec,
     )
 
@@ -435,10 +448,10 @@ object ToolCatalog {
     fun specs(session: SessionRecord?): List<ToolSpec> {
         return if (session != null && session.subagentDepth > 0) {
             listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
-        askUserQuestion, planMode, sendFile, generateImage, terminal, MemoryToolSpec.spec, MessageParentToolSpec.spec)
+        askUserQuestion, planMode, sendFile, generateImage, terminal, loadSkill, MemoryToolSpec.spec, MessageParentToolSpec.spec)
         } else {
             listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
-        askUserQuestion, planMode, sendFile, generateImage, terminal, MemoryToolSpec.spec, TaskToolSpec.spec)
+        askUserQuestion, planMode, sendFile, generateImage, terminal, loadSkill, MemoryToolSpec.spec, TaskToolSpec.spec)
         }
     }
 

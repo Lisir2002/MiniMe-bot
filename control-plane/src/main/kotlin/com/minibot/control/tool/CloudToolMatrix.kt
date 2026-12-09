@@ -38,7 +38,7 @@ object CloudToolMatrix {
         CloudToolParity(CloudToolNames.BASH, CloudToolKind.EXEC, true),
         CloudToolParity(CloudToolNames.WEB_SEARCH, CloudToolKind.NETWORK, true),
         CloudToolParity(CloudToolNames.WEB_FETCH, CloudToolKind.NETWORK, true),
-        CloudToolParity("loadSkill", CloudToolKind.CONFIG, false, "云端尚无技能目录与会话级技能清单"),
+        CloudToolParity(CloudToolNames.LOAD_SKILL, CloudToolKind.CONFIG, true),
         CloudToolParity(CloudToolNames.MEMORY, CloudToolKind.SESSION_STATE, true),
         CloudToolParity(CloudToolNames.TODO, CloudToolKind.SESSION_STATE, true),
         CloudToolParity("askUserQuestion", CloudToolKind.INTERACTION, true),

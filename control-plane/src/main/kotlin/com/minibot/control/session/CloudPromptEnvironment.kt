@@ -1,0 +1,38 @@
+package com.minibot.control.session
+
+import com.minibot.control.container.VolumeManager
+import com.minibot.control.container.WorkspaceService
+import org.slf4j.LoggerFactory
+import java.nio.file.Path
+
+/** 云端提示词需要读取的 profile 配置目录与当前工作区宿主目录。 */
+interface CloudPromptEnvironment {
+    fun profileHome(session: SessionRecord): Path?
+    fun workspaceRoot(session: SessionRecord): Path?
+}
+
+/**
+ * 从控制面的卷布局解析目录：profile home 承载全局规则/技能/自定义提示词，
+ * 工作区宿主目录承载项目级 AGENTS.md、.minibot/skills 与项目级提示词覆盖。
+ */
+class ContainerPromptEnvironment(
+    private val volumes: VolumeManager,
+    private val workspaces: WorkspaceService,
+) : CloudPromptEnvironment {
+    private val logger = LoggerFactory.getLogger(ContainerPromptEnvironment::class.java)
+
+    override fun profileHome(session: SessionRecord): Path? = runCatching {
+        Path.of(volumes.ensure(session.profileId).minibotHome)
+    }.onFailure {
+        logger.warn("读取 profile 配置目录失败: profile={}", session.profileId, it)
+    }.getOrNull()
+
+    override fun workspaceRoot(session: SessionRecord): Path? = runCatching {
+        val workspaceId = session.workspaceId
+            ?: workspaces.ensureDefault(session.profileId).id
+        val record = workspaces.resolve(session.profileId, workspaceId)
+        workspaces.hostDir(session.profileId, record)
+    }.onFailure {
+        logger.warn("读取工作区宿主目录失败: session={}", session.id, it)
+    }.getOrNull()
+}

@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "control-plane/**"
+      - "app/src/main/assets/prompts/**"
       - ".github/workflows/control-plane-ci.yml"
   pull_request:
     paths:

@@ -36,6 +36,7 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
+    implementation("org.yaml:snakeyaml:2.2")
 
     implementation("com.zaxxer:HikariCP:5.1.0")
     implementation("org.postgresql:postgresql:42.7.4")
@@ -56,4 +57,12 @@ kotlin.sourceSets["main"].kotlin.srcDir("../kernel/src/main/kotlin")
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// 云端提示词直接取本地 App 的内置片段，避免同一套规则在两端各维护一份。
+tasks.processResources {
+    from("../app/src/main/assets/prompts") {
+        into("prompts/local")
+        include("**/*.md")
+    }
 }

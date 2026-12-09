@@ -26,6 +26,7 @@ object CloudToolNames {
     const val SEND_FILE = "sendFile"
     const val GENERATE_IMAGE = "generateImage"
     const val TERMINAL = "terminal"
+    const val LOAD_SKILL = "loadSkill"
 
     private val aliases = mapOf(
         READ_FILE to ToolPolicy.FS_READ,
@@ -55,6 +56,7 @@ object CloudToolNames {
         SEND_FILE to ToolPolicy.SEND_FILE,
         GENERATE_IMAGE to ToolPolicy.GENERATE_IMAGE,
         TERMINAL to ToolPolicy.TERMINAL,
+        LOAD_SKILL to ToolPolicy.LOAD_SKILL,
     )
 
     private val displayNames = mapOf(
@@ -77,6 +79,7 @@ object CloudToolNames {
         ToolPolicy.SEND_FILE to SEND_FILE,
         ToolPolicy.GENERATE_IMAGE to GENERATE_IMAGE,
         ToolPolicy.TERMINAL to TERMINAL,
+        ToolPolicy.LOAD_SKILL to LOAD_SKILL,
     )
 
     /** 模型名或旧别名 -> 共享内核里的规范 id；未知工具返回 null。 */

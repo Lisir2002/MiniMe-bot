@@ -136,6 +136,16 @@ fun main(args: Array<String>) {
         workspaceService,
         workspaceContainers,
     )
+    val promptEnvironment = com.minibot.control.session.ContainerPromptEnvironment(
+        volumes = volumeManager,
+        workspaces = workspaceService,
+    )
+    val cloudSkills = com.minibot.control.tool.CloudSkillService(promptEnvironment)
+    val cloudPromptService = com.minibot.control.session.CloudPromptService(
+        catalog = com.minibot.control.session.CloudPromptCatalog(promptEnvironment),
+        skills = cloudSkills,
+        memories = memoryService,
+    )
     val interactionService = com.minibot.control.tool.CloudInteractionService(
         store = interactionStore,
         sessions = sessionStore,
@@ -162,6 +172,7 @@ fun main(args: Array<String>) {
         terminals = terminalService,
         workspaces = workspaceService,
         workspaceContainers = workspaceContainers,
+        skills = cloudSkills,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,
@@ -169,6 +180,7 @@ fun main(args: Array<String>) {
         gateway = modelGateway,
         events = eventStore,
         thresholdPercent = config.compactionThresholdPercent,
+        prompts = cloudPromptService,
     )
     val turnScheduler = TurnScheduler(
         store = sessionStore,
@@ -185,6 +197,7 @@ fun main(args: Array<String>) {
             maxModelSteps = config.maxModelSteps,
             memories = memoryService,
             compactor = contextCompactor,
+            prompts = cloudPromptService,
         ),
     )
     val sessionService = SessionService(
