@@ -804,10 +804,6 @@ class AIAgentViewModel @Inject constructor(
 
     private var browseScope: BrowseScope? = null
 
-    /** 容器根行的显示信息（名称、系统图标）；与 [browseScopeFlow] 同步更新，供命令协程组装节点。 */
-    @Volatile
-    private var browseContainerRoot = FileTreeRoot.Container(label = "", osId = null, remote = false)
-
     /** 文件树命令：重读 [paths] 或整树（[full]）后重算可见节点；两者皆空时只按缓存重排（折叠）。 */
     private data class BrowseReload(val paths: Set<String> = emptySet(), val full: Boolean = false)
 
@@ -917,13 +913,7 @@ class AIAgentViewModel @Inject constructor(
         if (rootExpanded && workspaceEntries != null) {
             appendBrowseChildren(workspaceRoot, workspaceEntries, depth = 1, expanded = expanded, ignorePatterns = browseIgnorePatterns, relParts = emptyList(), out = nodes)
         }
-        // 当前容器根：读不到（容器未安装、远程未连接）时只把该行标红，不影响工作区那棵。
-        val containerExpanded = CONTAINER_FS_ROOT in expanded
-        val containerEntries = if (containerExpanded) ensureDir(CONTAINER_FS_ROOT) else browseListings[CONTAINER_FS_ROOT]
-        nodes += rootNode(browseContainerRoot, CONTAINER_FS_ROOT, expanded, hasError = CONTAINER_FS_ROOT in browseDirErrors)
-        if (containerExpanded && containerEntries != null) {
-            appendBrowseChildren(CONTAINER_FS_ROOT, containerEntries, depth = 1, expanded = expanded, ignorePatterns = emptyList(), relParts = emptyList(), out = nodes)
-        }
+        // 容器根不再进入文件页：它会让系统目录、配置目录和整个共享工作区混进当前工作区。
         // 用户添加的本机文件夹：读不到（目录被删除/未授权）时只把该行标红，不影响其它根。
         for (folder in _localFolders.value) {
             val path = WorkspacePathMapper.toLocalFolderContainerPath(folder.hostPath)
@@ -1081,9 +1071,9 @@ class AIAgentViewModel @Inject constructor(
     private fun isCloudPath(path: String): Boolean = CloudFileAccess.isCloudPath(path)
 
     /** 读取云端文件，供侧边栏预览；路径是文件树里的 `cloud://` 或 `cloud-config://` 虚拟路径。 */
-    /** [path] 是否是文件树的根节点（工作区 / 容器 / 云端容器 / 本机文件夹）。 */
+    /** [path] 是否是文件树的根节点（工作区 / 云端工作区 / 本机文件夹）。 */
     private fun isBrowseRoot(path: String): Boolean =
-        path == WorkspacePathMapper.CONTAINER_ROOT || path == CONTAINER_FS_ROOT ||
+        path == WorkspacePathMapper.CONTAINER_ROOT ||
             _cloudBrowseTarget.value?.let { path == cloudRootPath(it) || path == cloudConfigPath(it.profileId) } == true ||
             _localFolders.value.any { WorkspacePathMapper.toLocalFolderContainerPath(it.hostPath) == path }
 
@@ -1094,8 +1084,6 @@ class AIAgentViewModel @Inject constructor(
     private fun pruneBrowseExpansion(): Boolean {
         val expanded = _expandedPaths.value
         val gone = mutableSetOf<String>()
-        // 容器根读出空列表通常意味着容器未安装/rootfs 刚建，不能据此判定其子目录都已消失
-        val containerRootEmpty = browseListings[CONTAINER_FS_ROOT].isNullOrEmpty()
         val cloudTarget = _cloudBrowseTarget.value
         val cloudRootEmpty = cloudTarget?.let {
             browseListings[cloudRootPath(it)].isNullOrEmpty() && browseListings[cloudConfigPath(it.profileId)].isNullOrEmpty()
@@ -1108,7 +1096,6 @@ class AIAgentViewModel @Inject constructor(
                 gone += path
                 continue
             }
-            if (parent == CONTAINER_FS_ROOT && containerRootEmpty) continue
             if (isCloudPath(parent) && cloudRootEmpty &&
                 (parent == cloudTarget?.let { cloudRootPath(it) } || parent == cloudTarget?.let { cloudConfigPath(it.profileId) })
             ) continue
@@ -1125,7 +1112,7 @@ class AIAgentViewModel @Inject constructor(
 
     /** 缓存只保留当前展开集与全部根，其余（已折叠/已删除目录）丢弃，避免长期占用内存。 */
     private fun pruneBrowseCache() {
-        val keep = _expandedPaths.value + WorkspacePathMapper.CONTAINER_ROOT + CONTAINER_FS_ROOT +
+        val keep = _expandedPaths.value + WorkspacePathMapper.CONTAINER_ROOT +
             _cloudBrowseTarget.value?.let { setOf(cloudRootPath(it), cloudConfigPath(it.profileId)) }.orEmpty() +
             _localFolders.value.map { WorkspacePathMapper.toLocalFolderContainerPath(it.hostPath) }
         browseListings.keys.retainAll(keep)
@@ -1840,17 +1827,11 @@ class AIAgentViewModel @Inject constructor(
         // 恢复文件树添加的本机文件夹映射（宿主路径 → 显示路径的反向还原用）
         _localFolders.value.forEach { WorkspacePathMapper.registerLocalFolder(it.hostPath) }
 
-        // 文件树：命令串行执行（读目录 + 拼节点）；作用域变化时整树重读，只变容器名/图标时仅重排行。
+        // 文件树：命令串行执行（读目录 + 拼节点）；作用域变化时整树重读。
         viewModelScope.launch(Dispatchers.IO) { browseCommandLoop() }
         viewModelScope.launch(Dispatchers.IO) {
-            browseScopeFlow.collect { (scope, root) ->
-                val rootChanged = root != browseContainerRoot
-                browseContainerRoot = root
-                if (scope == browseScope) {
-                    // 只有容器名/图标变了：重排行即可，不重读目录
-                    if (rootChanged) browseCommands.send(BrowseReload())
-                    return@collect
-                }
+            browseScopeFlow.collect { (scope, _) ->
+                if (scope == browseScope) return@collect
                 browseScope = scope
                 // 切到新工作区：恢复该工作区上次持久化的展开状态（无记录则只展开根），旧缓存整体作废。
                 // 云端容器根自动展开，切过去就能看到工作区文件，不用再点一下。
