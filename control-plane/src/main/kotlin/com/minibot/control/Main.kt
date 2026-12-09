@@ -92,6 +92,7 @@ fun main(args: Array<String>) {
     val workspaceContainers = com.minibot.control.container.WorkspaceContainerManager(
         engine = dockerEngine,
         workspaces = workspaceService,
+        volumes = volumeManager,
         profileSummary = { profileId -> containerManager.get(profileId) },
     )
     containerManager.workspaceContainers = workspaceContainers

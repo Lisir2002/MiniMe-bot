@@ -21,6 +21,7 @@ data class WorkspaceContainerHandle(
 class WorkspaceContainerManager(
     private val engine: DockerEngine,
     private val workspaces: WorkspaceService,
+    private val volumes: VolumeManager,
     private val profileSummary: (String) -> ContainerSummary,
 ) {
     private val logger = LoggerFactory.getLogger(WorkspaceContainerManager::class.java)
@@ -51,7 +52,9 @@ class WorkspaceContainerManager(
             }
             val candidates = engine.listManagedContainers(LABEL_WORKSPACE, workspaceId)
                 .filter { it.labels[LABEL_PROFILE] == profileId }
-            val existing = candidates.firstOrNull { it.labels[LABEL_RUN_AS] == RUN_AS }
+            val existing = candidates.firstOrNull {
+                it.labels[LABEL_RUN_AS] == RUN_AS && it.labels[LABEL_PROFILE_SKILLS] == "true"
+            }
             // 旧容器可能是非 root 或 root:root 身份，先移除再用当前运行身份重建。
             candidates.filter { it.id != existing?.id }.forEach { stale ->
                 runCatching { engine.stopContainer(stale.id) }
@@ -75,11 +78,14 @@ class WorkspaceContainerManager(
                     // 工作区容器不共享 profile 的 home、日志和 .minibot 配置，避免运行态互串。
                     minibotHomeHostPath = "",
                     toolLogsHostPath = "",
+                    profileSkillsHostPath = volumes.ensure(profileId).minibotHome + "/skills",
+                    mountProfileSkills = true,
                     labels = mapOf(
                         LABEL_PROFILE to profileId,
                         LABEL_WORKSPACE to workspaceId,
                         LABEL_KIND to "workspace",
                         LABEL_RUN_AS to RUN_AS,
+                        LABEL_PROFILE_SKILLS to "true",
                     ),
                     environment = emptyMap(),
                     resourcePolicy = profile.resourcePolicy,
@@ -130,6 +136,7 @@ class WorkspaceContainerManager(
         const val LABEL_WORKSPACE = "minibot.workspace"
         const val LABEL_KIND = "minibot.kind"
         const val LABEL_RUN_AS = "minibot.run-as"
+        const val LABEL_PROFILE_SKILLS = "minibot.profile-skills"
         const val RUN_AS = "root-gid-minibot-v2"
     }
 }

@@ -97,6 +97,10 @@ data class CreateContainerSpec(
     val mountProfileHome: Boolean = true,
     /** 是否只读挂载工具日志；工作区容器不挂载，日志仍由控制面写宿主目录。 */
     val mountToolLogs: Boolean = true,
+    /** 全局技能目录的宿主路径；挂到容器 root 的 `~/.minibot/skills`，让技能附带脚本可用。 */
+    val profileSkillsHostPath: String = "",
+    /** 是否只读挂载全局技能目录；工作区容器挂载，项目技能仍来自 `/workspace/.minibot/skills`。 */
+    val mountProfileSkills: Boolean = false,
 )
 
 data class DockerContainerState(

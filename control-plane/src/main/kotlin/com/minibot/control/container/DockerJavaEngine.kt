@@ -52,6 +52,9 @@ class DockerJavaEngine(
                 }
                 if (spec.mountProfileHome) add(Bind(spec.minibotHomeHostPath, Volume("/home/minibot/.minibot")))
                 if (spec.mountToolLogs) add(Bind(spec.toolLogsHostPath, Volume("/home/minibot/.minibot/logs"), AccessMode.ro))
+                if (spec.mountProfileSkills && spec.profileSkillsHostPath.isNotBlank()) {
+                    add(Bind(spec.profileSkillsHostPath, Volume("/root/.minibot/skills"), AccessMode.ro))
+                }
             }
 
             val hostConfig = HostConfig.newHostConfig()
