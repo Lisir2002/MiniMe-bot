@@ -51,6 +51,7 @@ class DockerToolExecutor(
     private val media: CloudMediaService? = null,
     private val terminals: CloudTerminalService? = null,
     private val workspaces: WorkspaceService? = null,
+    private val workspaceContainers: com.minibot.control.container.WorkspaceContainerManager? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -254,10 +255,25 @@ class DockerToolExecutor(
             return executeFileEdit(turn, session, request, startedAt)
         }
 
-        val summary = try {
-            containers.ensureRunning(session.profileId)
-        } catch (error: ContainerException) {
-            val result = failedResult(request.callId, startedAt, error.error.code)
+        val workspaceId = session.workspaceId
+            ?: return failedResult(request.callId, startedAt, "workspace_unavailable")
+        val workspaceContainer = try {
+            if (workspaceContainers != null) {
+                workspaceContainers.ensureRunning(session.profileId, workspaceId)
+            } else {
+                // 兼容只装配旧 ContainerService 的测试/嵌入场景；生产路径由工作区容器提供 root。
+                val summary = containers.ensureRunning(session.profileId)
+                val id = summary.instance.containerId
+                    ?: return failedResult(request.callId, startedAt, "container_unavailable")
+                com.minibot.control.container.WorkspaceContainerHandle(
+                    id,
+                    session.workspacePath ?: "/workspace",
+                    user = "minibot",
+                )
+            }
+        } catch (error: Exception) {
+            val result = failedResult(request.callId, startedAt, "workspace_container_unavailable")
+                .copy(stderrPreview = error.message.orEmpty())
             events.append(
                 sessionId = session.id,
                 turnId = turn.id,
@@ -267,16 +283,7 @@ class DockerToolExecutor(
             )
             return result
         }
-        val containerId = summary.instance.containerId
-            ?: return failedResult(request.callId, startedAt, "container_unavailable").also {
-                events.append(
-                    sessionId = session.id,
-                    turnId = turn.id,
-                    messageId = null,
-                    type = "tool.failed",
-                    payloadJson = failurePayload(request, it),
-                )
-            }
+        val containerId = workspaceContainer.containerId
 
         val semaphore = permits.computeIfAbsent(session.profileId) {
             Semaphore(maxExecPerContainer)
@@ -292,20 +299,13 @@ class DockerToolExecutor(
                 callId = request.callId,
                 logDir = logDir,
             )
-            // 每条命令都落到独立工作区身份：父目录不可列举，兄弟工作区不可进入。
-            val workspaceId = session.workspaceId
-                ?: return failedResult(request.callId, startedAt, "workspace_unavailable")
-            val sandbox = try {
-                workspaces?.prepareSandbox(session.profileId, workspaceId)
-            } catch (error: Exception) {
-                return failedResult(request.callId, startedAt, "workspace_isolation_unavailable")
-            }
+            // 工作区容器只挂当前工作区卷；容器内 root 也看不到兄弟工作区。
             val execResult = engine.exec(
                 containerId = containerId,
                 command = request.command,
                 cwd = request.cwd ?: session.workspacePath ?: "/workspace",
                 timeoutMs = timeoutMs,
-                user = sandbox?.userSpec,
+                user = workspaceContainer.user,
                 onChunk = { stream, chunk ->
                     output.accept(stream, chunk)
                 },

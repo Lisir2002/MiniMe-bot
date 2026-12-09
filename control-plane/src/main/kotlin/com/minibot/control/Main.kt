@@ -89,6 +89,12 @@ fun main(args: Array<String>) {
         volumes = volumeManager,
         serverId = serverId,
     )
+    val workspaceContainers = com.minibot.control.container.WorkspaceContainerManager(
+        engine = dockerEngine,
+        workspaces = workspaceService,
+        profileSummary = { profileId -> containerManager.get(profileId) },
+    )
+    containerManager.workspaceContainers = workspaceContainers
     val deploymentCatalog = DeploymentCatalog(
         registryUsername = config.registryUsername,
         registryToken = config.registryToken,
@@ -124,7 +130,12 @@ fun main(args: Array<String>) {
     val todoService = com.minibot.control.tool.CloudTodoService(sessionStore)
     val interactionStore = com.minibot.control.session.CloudInteractionStore(database.dataSource)
     val mediaService = com.minibot.control.tool.CloudMediaService(containerFileService)
-    val terminalService = com.minibot.control.tool.CloudTerminalService(dockerEngine, containerManager, workspaceService)
+    val terminalService = com.minibot.control.tool.CloudTerminalService(
+        dockerEngine,
+        containerManager,
+        workspaceService,
+        workspaceContainers,
+    )
     val interactionService = com.minibot.control.tool.CloudInteractionService(
         store = interactionStore,
         sessions = sessionStore,
@@ -150,6 +161,7 @@ fun main(args: Array<String>) {
         media = mediaService,
         terminals = terminalService,
         workspaces = workspaceService,
+        workspaceContainers = workspaceContainers,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,

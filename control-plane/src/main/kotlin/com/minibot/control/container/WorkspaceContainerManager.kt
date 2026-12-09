@@ -1,0 +1,112 @@
+package com.minibot.control.container
+
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import org.slf4j.LoggerFactory
+
+/** 工作区容器的句柄：每个工作区独立容器，容器内是 root，卷里只挂当前工作区。 */
+data class WorkspaceContainerHandle(
+    val containerId: String,
+    val workspacePath: String,
+    val user: String = "0:0",
+)
+
+/**
+ * 按工作区拉起独立容器。
+ *
+ * 隔离边界来自卷挂载而不是 UID/ACL：容器根文件系统是独立的，`/tmp`、home 和已安装软件
+ * 都只属于当前工作区；容器内以 root 执行，也只会看到挂到 `/workspace` 下的当前工作区目录。
+ */
+class WorkspaceContainerManager(
+    private val engine: DockerEngine,
+    private val workspaces: WorkspaceService,
+    private val profileSummary: (String) -> ContainerSummary,
+) {
+    private val logger = LoggerFactory.getLogger(WorkspaceContainerManager::class.java)
+    private val locks = ConcurrentHashMap<String, ReentrantLock>()
+    private val handles = ConcurrentHashMap<String, WorkspaceContainerHandle>()
+
+    fun ensureRunning(profileId: String, workspaceId: String): WorkspaceContainerHandle {
+        val key = "$profileId:$workspaceId"
+        return locks.computeIfAbsent(key) { ReentrantLock() }.withLock {
+            handles[key]?.let { handle ->
+                val state = runCatching { engine.inspectContainer(handle.containerId) }.getOrNull()
+                if (state?.running == true) return@withLock handle
+                if (state != null) {
+                    engine.startContainer(handle.containerId)
+                    return@withLock handle
+                }
+                handles.remove(key)
+            }
+            val workspace = workspaces.resolve(profileId, workspaceId)
+            if (workspace.rootPath.trimEnd('/') == "/workspace") {
+                throw ContainerException(
+                    ContainerError(
+                        "workspace_isolation_unavailable",
+                        "旧工作区仍指向共享 /workspace，无法建立独立容器",
+                        500,
+                    ),
+                )
+            }
+            val existing = engine.listManagedContainers(LABEL_WORKSPACE, workspaceId)
+                .firstOrNull { it.labels[LABEL_PROFILE] == profileId }
+            if (existing != null) {
+                if (!existing.running) engine.startContainer(existing.id)
+                val handle = WorkspaceContainerHandle(existing.id, workspace.rootPath)
+                handles[key] = handle
+                return@withLock handle
+            }
+
+            val profile = profileSummary(profileId).profile
+            val hostDir = workspaces.hostDir(profileId, workspace).toString()
+            val containerId = engine.createContainer(
+                CreateContainerSpec(
+                    profileId = profileId,
+                    name = containerName(workspaceId),
+                    imageRef = profile.imageRef,
+                    workspaceHostPath = hostDir,
+                    // 工作区容器不共享 profile 的 home、日志和 .minibot 配置，避免运行态互串。
+                    minibotHomeHostPath = "",
+                    toolLogsHostPath = "",
+                    labels = mapOf(
+                        LABEL_PROFILE to profileId,
+                        LABEL_WORKSPACE to workspaceId,
+                        LABEL_KIND to "workspace",
+                    ),
+                    environment = emptyMap(),
+                    resourcePolicy = profile.resourcePolicy,
+                    user = "0:0",
+                    workspaceTargetPath = workspace.rootPath,
+                    mountProfileHome = false,
+                    mountToolLogs = false,
+                ),
+            )
+            engine.startContainer(containerId)
+            val handle = WorkspaceContainerHandle(containerId, workspace.rootPath)
+            handles[key] = handle
+            logger.info("Workspace container ready: profile={} workspace={} container={}", profileId, workspaceId, containerId)
+            return@withLock handle
+        }
+    }
+
+    /** 停掉或删除某个 profile 下的全部工作区容器；profile 停容器和归档时必须一起清理。 */
+    fun stopAll(profileId: String, remove: Boolean) {
+        engine.listManagedContainers(LABEL_KIND, "workspace")
+            .filter { it.labels[LABEL_PROFILE] == profileId }
+            .forEach { state ->
+                runCatching { engine.stopContainer(state.id) }
+                if (remove) runCatching { engine.removeContainer(state.id, removeVolumes = false) }
+            }
+        handles.keys.filter { it.startsWith("$profileId:") }.forEach { handles.remove(it) }
+    }
+
+    private fun containerName(workspaceId: String): String =
+        "minibot-ws-" + workspaceId.replace("-", "").take(24)
+
+    private companion object {
+        const val LABEL_PROFILE = "minibot.profile"
+        const val LABEL_WORKSPACE = "minibot.workspace"
+        const val LABEL_KIND = "minibot.kind"
+    }
+}

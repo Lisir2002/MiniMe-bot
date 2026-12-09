@@ -35,6 +35,8 @@ class ContainerManager(
 ) : ContainerService {
     private val profileLocks = ConcurrentHashMap<String, ReentrantLock>()
     private val securedHomes = ConcurrentHashMap.newKeySet<String>()
+    /** 由 Main 在构造完工作区容器管理器后注入，用于停容器和归档时一起清理。 */
+    var workspaceContainers: WorkspaceContainerManager? = null
 
     override fun deploy(request: DeployContainerRequest): ContainerSummary {
         validateDeployRequest(request)
@@ -217,6 +219,7 @@ class ContainerManager(
     override fun stop(profileId: String): ContainerSummary {
         return profileLock(profileId).withLock {
             val profile = store.findProfile(profileId) ?: throw notFound()
+            workspaceContainers?.stopAll(profileId, remove = false)
             val instance = store.findInstance(profileId)
             val containerId = instance?.containerId
             if (containerId != null) {
@@ -256,6 +259,7 @@ class ContainerManager(
         }
         return profileLock(profileId).withLock {
             val profile = store.findProfile(profileId) ?: throw notFound()
+            workspaceContainers?.stopAll(profileId, remove = true)
             val instance = store.findInstance(profileId)
             instance?.containerId?.let { containerId ->
                 runCatching { engine.stopContainer(containerId) }

@@ -39,6 +39,7 @@ class CloudTerminalService(
     private val engine: DockerEngine,
     private val containers: ContainerService,
     private val workspaces: WorkspaceService,
+    private val workspaceContainers: com.minibot.control.container.WorkspaceContainerManager,
 ) {
     private data class Tab(
         val id: String,
@@ -70,15 +71,13 @@ class CloudTerminalService(
     private fun start(session: SessionRecord, request: TerminalRequest): TerminalOutcome {
         val command = request.command?.trim()
         if (command.isNullOrEmpty()) throw ToolException("invalid_arguments", "start 需要 command")
-        val summary = containers.ensureRunning(session.profileId)
-        val containerId = summary.instance.containerId
-            ?: throw ToolException("container_unavailable", "容器未运行")
+        val workspaceId = session.workspaceId ?: throw ToolException("workspace_unavailable", "当前会话没有工作区")
+        val workspaceContainer = workspaceContainers.ensureRunning(session.profileId, workspaceId)
+        val containerId = workspaceContainer.containerId
         val id = "term-${counter.incrementAndGet()}"
         val title = request.title?.trim()?.takeIf { it.isNotEmpty() } ?: id
         lateinit var tab: Tab
-        val workspaceId = session.workspaceId ?: throw ToolException("workspace_unavailable", "当前会话没有工作区")
-        val sandbox = workspaces.prepareSandbox(session.profileId, workspaceId)
-        val shell = openShell(containerId, session.workspacePath ?: "/workspace", sandbox.userSpec) { stream, chunk ->
+        val shell = openShell(containerId, workspaceContainer.workspacePath, workspaceContainer.user) { stream, chunk ->
             val text = String(chunk, Charsets.UTF_8)
             synchronized(tab.lock) {
                 tab.buffer.append(text)

@@ -45,11 +45,11 @@ class DockerJavaEngine(
 
     override fun createContainer(spec: CreateContainerSpec): String {
         try {
-            val binds = listOf(
-                Bind(spec.workspaceHostPath, Volume("/workspace")),
-                Bind(spec.minibotHomeHostPath, Volume("/home/minibot/.minibot")),
-                Bind(spec.toolLogsHostPath, Volume("/home/minibot/.minibot/logs"), AccessMode.ro),
-            )
+            val binds = buildList {
+                add(Bind(spec.workspaceHostPath, Volume(spec.workspaceTargetPath)))
+                if (spec.mountProfileHome) add(Bind(spec.minibotHomeHostPath, Volume("/home/minibot/.minibot")))
+                if (spec.mountToolLogs) add(Bind(spec.toolLogsHostPath, Volume("/home/minibot/.minibot/logs"), AccessMode.ro))
+            }
 
             val hostConfig = HostConfig.newHostConfig()
                 .withBinds(binds)
@@ -66,7 +66,7 @@ class DockerJavaEngine(
                 .withLabels(spec.labels)
                 .withEnv(spec.environment.map { (key, value) -> "$key=$value" })
                 .withWorkingDir("/workspace")
-                .withUser("minibot")
+                .withUser(spec.user)
                 .withHostConfig(hostConfig)
                 .withTty(false)
                 .withStdinOpen(false)

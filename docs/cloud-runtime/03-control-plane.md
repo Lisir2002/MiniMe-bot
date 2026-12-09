@@ -175,9 +175,11 @@ max_turns_per_container    默认 4
 
 多会话同时需要同一个容器时，只启动一次，其他等就绪。
 
-部署约束：宿主机运行控制面的 `minibot` 用户 UID/GID 必须与基础镜像内执行用户一致，当前为 `1000:1000`。否则 bind mount 的 `/workspace`、`/home/minibot/.minibot/logs` 会出现“容器能跑但控制面写不了工具日志”的权限错位。
+部署约束：宿主机运行控制面的 `minibot` 用户 UID/GID 必须与基础镜像内执行用户一致，当前为 `1000:1000`。否则 profile 容器的 `/workspace`、`/home/minibot/.minibot/logs` 会出现“容器能跑但控制面写不了工具日志”的权限错位。
 
-工作区隔离：命令与终端按 `workspace_id` 派生独立 UID 运行，`/workspace` 固定为 0711（可穿过不可列举），各工作区根目录用 POSIX ACL 只向本工作区 UID 和宿主 `minibot` 授权；兄弟目录的 group/other 会被收紧，但保留其他活跃工作区的命名 ACL。宿主机必须提供 `setfacl`/`getfacl`，准备失败时工具直接拒绝执行，不降级为共享 `/workspace`。容器启动后还会把默认用户 home（`/home/minibot`）收紧为 owner-only，避免工作区命令读到容器里遗留的其他项目。
+工作区容器：命令和终端不再进入 profile 容器，而是按 `workspace_id` 拉起独立容器。容器以 root 运行，只把当前工作区的宿主目录 bind 到同名绝对路径（例如 `/workspace/隆鼻`），不挂载其他工作区、不挂载 profile 的 `.minibot`，也不挂载工具日志。这样每个工作区拥有独立的根文件系统、`/tmp`、`/var/tmp`、`/dev/shm`、软件包和 root 身份；容器内 `ls /workspace` 只能看到自己的目录，切换到其他工作区路径会直接不存在。
+
+工作区容器打 `minibot.profile=<id>`、`minibot.workspace=<id>`、`minibot.kind=workspace` 标签。控制面按工作区幂等启动，同一工作区只创建一个容器；停 profile、删除实例和归档时按 profile 标签一并停止或删除工作区容器。profile 容器继续负责部署向导、状态汇总和 root 文件服务，不再承载用户命令。
 
 私有镜像仓库：可选配置 `MINIBOT_REGISTRY_HOST`、`MINIBOT_REGISTRY_USERNAME`、`MINIBOT_REGISTRY_TOKEN`。`install.sh` 会在重装时保留已有配置，也可在命令行环境里传入这三项覆盖。控制面只对 `imageRef` 前缀精确匹配该 registry 的拉取请求附加认证，不会把凭据发给其他镜像源。Token 只写入权限为 `0600` 的服务器环境文件，不进入数据库、API 响应或日志。
 
