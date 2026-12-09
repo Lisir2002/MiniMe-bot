@@ -177,7 +177,7 @@ max_turns_per_container    默认 4
 
 部署约束：宿主机运行控制面的 `minibot` 用户 UID/GID 必须与基础镜像内执行用户一致，当前为 `1000:1000`。否则 profile 容器的 `/workspace`、`/home/minibot/.minibot/logs` 会出现“容器能跑但控制面写不了工具日志”的权限错位。
 
-工作区容器：命令和终端不再进入 profile 容器，而是按 `workspace_id` 拉起独立容器。容器以 root 运行，只把当前工作区的宿主目录 bind 到同名绝对路径（例如 `/workspace/隆鼻`），不挂载其他工作区、不挂载 profile 的 `.minibot`，也不挂载工具日志。这样每个工作区拥有独立的根文件系统、`/tmp`、`/var/tmp`、`/dev/shm`、软件包和 root 身份；容器内 `ls /workspace` 只能看到自己的目录，切换到其他工作区路径会直接不存在。
+工作区容器：命令和终端不再进入 profile 容器，而是按 `workspace_id` 拉起独立容器。容器以 root 运行，把当前工作区的宿主目录同时 bind 到 `/workspace` 和旧路径 `/workspace/<name>`：`/workspace` 是模型和用户真正的项目根，旧路径保证已有会话、文件工具和绝对路径继续可用。两个挂载点指向同一份目录，不挂载其他工作区、profile 的 `.minibot` 或工具日志。这样每个工作区拥有独立的根文件系统、`/tmp`、`/var/tmp`、`/dev/shm`、软件包和 root 身份；容器内 `ls /workspace` 看不到兄弟工作区，`cd /workspace` 写入的也是当前工作区。
 
 工作区容器使用 `0:1000`（uid 为 root、gid 为宿主 `minibot`），命令 shell 固定 `umask 0002`，让 root 创建的文件和目录保持同组可读写，宿主文件接口仍能读回和修改。
 

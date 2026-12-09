@@ -89,8 +89,10 @@ data class CreateContainerSpec(
     val resourcePolicy: ResourcePolicy,
     /** 容器内执行用户；工作区容器用 root，普通容器沿用镜像默认的非特权用户。 */
     val user: String = "minibot",
-    /** 工作区在容器内的挂载点，默认是共享的 /workspace。 */
+    /** 工作区在容器内的主挂载点，默认是共享的 /workspace。 */
     val workspaceTargetPath: String = "/workspace",
+    /** 可选的工作区别名挂载点；用于同时保留 `/workspace` 工作区根和 `/workspace/<name>` 旧路径。 */
+    val workspaceAliasPath: String? = null,
     /** 是否挂载 profile 级 .minibot 配置；工作区容器不挂载，避免共享运行态。 */
     val mountProfileHome: Boolean = true,
     /** 是否只读挂载工具日志；工作区容器不挂载，日志仍由控制面写宿主目录。 */

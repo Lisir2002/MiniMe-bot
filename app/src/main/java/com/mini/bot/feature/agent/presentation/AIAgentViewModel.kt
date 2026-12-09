@@ -943,8 +943,9 @@ class AIAgentViewModel @Inject constructor(
     }
 
     /**
-     * 云端容器只展示两个根：当前会话绑定的那一个工作区，以及云容器自己的系统根。
-     * 本地工作区、内置 Alpine、本机文件夹都不参与，避免两套环境混在一起。
+     * 云端文件树只展示当前会话绑定的工作区。容器系统根不进入文件页：
+     * 它挂的是整个 profile 的 `/workspace`，会把其他工作区目录暴露出来，也会让用户误以为
+     * 那些目录属于当前工作区。系统配置仍走设置页，不与工作区文件混在一起。
      */
     private fun buildCloudBrowseNodes(
         cloud: CloudBrowseTarget,
@@ -971,21 +972,6 @@ class AIAgentViewModel @Inject constructor(
             )
         }
 
-        val configRoot = cloudConfigPath(cloud.profileId)
-        val configExpanded = configRoot in expanded
-        val configEntries = if (configExpanded) ensureDir(configRoot) else browseListings[configRoot]
-        nodes += rootNode(
-            FileTreeRoot.Container(label = "云端 · ${cloud.profileName}", osId = null, remote = true),
-            configRoot,
-            expanded,
-            hasError = configRoot in browseDirErrors,
-        )
-        if (configExpanded && configEntries != null) {
-            appendBrowseChildren(
-                configRoot, configEntries, depth = 1, expanded = expanded,
-                ignorePatterns = emptyList(), relParts = emptyList(), out = nodes,
-            )
-        }
         browseDirtyAll = false
         browseDirtyDirs.clear()
         return nodes

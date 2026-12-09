@@ -84,7 +84,10 @@ class WorkspaceContainerManager(
                     environment = emptyMap(),
                     resourcePolicy = profile.resourcePolicy,
                     user = "0:1000",
-                    workspaceTargetPath = workspace.rootPath,
+                    // 主挂载让 `/workspace` 就是当前工作区，模型的项目根不会落到空的容器层；
+                    // 同时把旧路径 `/workspace/<name>` 作为同一目录的别名，兼容已有会话与工具路径。
+                    workspaceTargetPath = "/workspace",
+                    workspaceAliasPath = workspace.rootPath,
                     mountProfileHome = false,
                     mountToolLogs = false,
                 ),
@@ -127,6 +130,6 @@ class WorkspaceContainerManager(
         const val LABEL_WORKSPACE = "minibot.workspace"
         const val LABEL_KIND = "minibot.kind"
         const val LABEL_RUN_AS = "minibot.run-as"
-        const val RUN_AS = "root-gid-minibot"
+        const val RUN_AS = "root-gid-minibot-v2"
     }
 }

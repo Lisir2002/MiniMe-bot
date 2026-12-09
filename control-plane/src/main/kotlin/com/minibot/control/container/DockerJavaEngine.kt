@@ -47,6 +47,9 @@ class DockerJavaEngine(
         try {
             val binds = buildList {
                 add(Bind(spec.workspaceHostPath, Volume(spec.workspaceTargetPath)))
+                spec.workspaceAliasPath?.takeIf { it.isNotBlank() }?.let { alias ->
+                    add(Bind(spec.workspaceHostPath, Volume(alias)))
+                }
                 if (spec.mountProfileHome) add(Bind(spec.minibotHomeHostPath, Volume("/home/minibot/.minibot")))
                 if (spec.mountToolLogs) add(Bind(spec.toolLogsHostPath, Volume("/home/minibot/.minibot/logs"), AccessMode.ro))
             }
