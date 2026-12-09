@@ -179,6 +179,8 @@ max_turns_per_container    默认 4
 
 工作区容器：命令和终端不再进入 profile 容器，而是按 `workspace_id` 拉起独立容器。容器以 root 运行，只把当前工作区的宿主目录 bind 到同名绝对路径（例如 `/workspace/隆鼻`），不挂载其他工作区、不挂载 profile 的 `.minibot`，也不挂载工具日志。这样每个工作区拥有独立的根文件系统、`/tmp`、`/var/tmp`、`/dev/shm`、软件包和 root 身份；容器内 `ls /workspace` 只能看到自己的目录，切换到其他工作区路径会直接不存在。
 
+工作区容器使用 `0:1000`（uid 为 root、gid 为宿主 `minibot`），命令 shell 固定 `umask 0002`，让 root 创建的文件和目录保持同组可读写，宿主文件接口仍能读回和修改。
+
 工作区容器打 `minibot.profile=<id>`、`minibot.workspace=<id>`、`minibot.kind=workspace` 标签。控制面按工作区幂等启动，同一工作区只创建一个容器；停 profile、删除实例和归档时按 profile 标签一并停止或删除工作区容器。profile 容器继续负责部署向导、状态汇总和 root 文件服务，不再承载用户命令。
 
 私有镜像仓库：可选配置 `MINIBOT_REGISTRY_HOST`、`MINIBOT_REGISTRY_USERNAME`、`MINIBOT_REGISTRY_TOKEN`。`install.sh` 会在重装时保留已有配置，也可在命令行环境里传入这三项覆盖。控制面只对 `imageRef` 前缀精确匹配该 registry 的拉取请求附加认证，不会把凭据发给其他镜像源。Token 只写入权限为 `0600` 的服务器环境文件，不进入数据库、API 响应或日志。
