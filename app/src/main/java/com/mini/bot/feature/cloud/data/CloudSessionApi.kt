@@ -47,6 +47,31 @@ data class CloudContainerInstance(
 )
 
 @Serializable
+data class CloudSkillEntry(
+    val name: String,
+    val description: String = "",
+    val scope: String = "global",
+    val disabled: Boolean = false,
+    val instructions: String = "",
+    val requiredTools: List<String> = emptyList(),
+)
+
+@Serializable
+private data class CloudSkillSaveBody(
+    val name: String,
+    val description: String = "",
+    val instructions: String,
+    val scope: String,
+    val requiredTools: List<String> = emptyList(),
+    val originalName: String? = null,
+)
+
+@Serializable
+private data class CloudSkillDeleteBody(val name: String, val scope: String)
+@Serializable
+private data class CloudSkillDisabledBody(val name: String, val scope: String, val disabled: Boolean)
+
+@Serializable
 data class CloudWorkspace(
     val id: String,
     val profileId: String = "",
@@ -429,6 +454,56 @@ class CloudSessionApi(context: Context) {
             ListSerializer(CloudWorkspace.serializer()),
             getJson("/api/v1/containers/$profileId/workspaces"),
         )
+
+    /** 当前容器/工作区的技能；全局技能在 profile，项目技能在工作区。 */
+    suspend fun listSkills(profileId: String, workspaceId: String?): List<CloudSkillEntry> {
+        val query = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "?workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        return json.decodeFromString(
+            ListSerializer(CloudSkillEntry.serializer()),
+            getJson("/api/v1/containers/$profileId/skills$query"),
+        )
+    }
+
+    suspend fun saveSkill(
+        profileId: String,
+        workspaceId: String?,
+        name: String,
+        description: String,
+        instructions: String,
+        scope: String,
+        requiredTools: List<String> = emptyList(),
+        originalName: String? = null,
+    ): CloudSkillEntry {
+        val query = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "?workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        val body = json.encodeToString(
+            CloudSkillSaveBody.serializer(),
+            CloudSkillSaveBody(name, description, instructions, scope, requiredTools, originalName),
+        )
+        return json.decodeFromString(
+            CloudSkillEntry.serializer(),
+            postJson("/api/v1/containers/$profileId/skills$query", body),
+        )
+    }
+
+    suspend fun deleteSkill(profileId: String, workspaceId: String?, name: String, scope: String) {
+        val query = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "?workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        val body = json.encodeToString(CloudSkillDeleteBody.serializer(), CloudSkillDeleteBody(name, scope))
+        postJson("/api/v1/containers/$profileId/skills/delete$query", body)
+    }
+
+    suspend fun setSkillDisabled(profileId: String, workspaceId: String?, name: String, scope: String, disabled: Boolean) {
+        val query = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "?workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        val body = json.encodeToString(CloudSkillDisabledBody.serializer(), CloudSkillDisabledBody(name, scope, disabled))
+        postJson("/api/v1/containers/$profileId/skills/disabled$query", body)
+    }
 
     suspend fun createWorkspace(profileId: String, name: String): CloudWorkspace {
         val body = json.encodeToString(CloudCreateWorkspaceBody.serializer(), CloudCreateWorkspaceBody(name))

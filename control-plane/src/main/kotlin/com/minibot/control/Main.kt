@@ -275,6 +275,7 @@ fun main(args: Array<String>) {
             browserRequests = browserService,
             interactions = interactionService,
             workspaceContainers = workspaceContainers,
+            skills = cloudSkills,
         )
     }.start(wait = true)
 }

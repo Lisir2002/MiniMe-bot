@@ -185,6 +185,7 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     DefaultModels(R.string.settings_default_models),
     Mcp(R.string.settings_mcp),
     Skills(R.string.settings_skills),
+    CloudSkills(R.string.settings_cloud_skills),
     Prompts(R.string.prompts_title),
     PromptDetail(R.string.prompts_title),
     PromptEditor(R.string.prompts_title),
@@ -238,6 +239,7 @@ private fun SettingsSection.depth(): Int = when (this) {
     SettingsSection.PluginDevDetail,
     SettingsSection.ContainerDownloads,
     SettingsSection.CloudDeploy,
+    SettingsSection.CloudSkills,
     SettingsSection.Log -> 2
     else -> 1
 }
@@ -757,6 +759,10 @@ fun SettingsScreen(
         ) { current ->
         when {
             // 这两页自带顶栏，不能嵌进下面的 Scaffold（会双层顶栏）：窄窗占整屏，大屏占右栏。
+            current == SettingsSection.CloudSkills -> CloudSkillsScreen(
+                onNavigateBack = { section = SettingsSection.Menu },
+            )
+
             current == SettingsSection.ProviderEditor -> ProviderEditorScreen(
                 viewModel = viewModel,
                 initialProvider = editingProvider,
@@ -1328,6 +1334,7 @@ fun SettingsScreen(
             when (current) {
                 // 大屏菜单已常驻左栏，右栏在没选中分区时给个占位提示
                 SettingsSection.Menu -> if (expanded) SettingsDetailPlaceholder() else menuBody()
+                SettingsSection.CloudSkills -> Unit
                 SettingsSection.General -> GeneralSettingsSection(
                     autoRemoveStaleModels = autoRemoveStaleModels,
                     onToggleAutoRemoveStaleModels = { viewModel.setAutoRemoveStaleModels(it) },
@@ -2386,6 +2393,12 @@ internal fun SettingsMenu(
                 icon = FeatherIcons.Book,
                 title = stringResource(SettingsSection.Skills.titleRes),
                 onClick = { onOpen(SettingsSection.Skills) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Cloud,
+                title = stringResource(SettingsSection.CloudSkills.titleRes),
+                onClick = { onOpen(SettingsSection.CloudSkills) }
             )
             SettingsDivider()
             SettingsRow(

@@ -105,6 +105,7 @@ fun Application.apiModule(
     browserRequests: CloudBrowserService? = null,
     interactions: com.minibot.control.tool.CloudInteractionService? = null,
     workspaceContainers: com.minibot.control.container.WorkspaceContainerManager? = null,
+    skills: com.minibot.control.tool.CloudSkillService? = null,
 ) {
     val shareLinks = containerFiles?.let { ShareLinkService(it) }
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
@@ -151,6 +152,9 @@ fun Application.apiModule(
         }
 
         route("/api/v1") {
+            if (skills != null) {
+                cloudSkillRoutes(pairingService, skills)
+            }
             models?.let {
                 modelRoutes(
                     pairingService = pairingService,

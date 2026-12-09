@@ -9,6 +9,10 @@ import java.nio.file.Path
 interface CloudPromptEnvironment {
     fun profileHome(session: SessionRecord): Path?
     fun workspaceRoot(session: SessionRecord): Path?
+
+    /** 设置页/管理 API 只需要 profile 与工作区标识，不依赖会话。 */
+    fun profileHome(profileId: String): Path?
+    fun workspaceRoot(profileId: String, workspaceId: String?): Path?
 }
 
 /**
@@ -21,18 +25,29 @@ class ContainerPromptEnvironment(
 ) : CloudPromptEnvironment {
     private val logger = LoggerFactory.getLogger(ContainerPromptEnvironment::class.java)
 
-    override fun profileHome(session: SessionRecord): Path? = runCatching {
-        Path.of(volumes.ensure(session.profileId).minibotHome)
+    override fun profileHome(session: SessionRecord): Path? = profileHome(session.profileId)
+        .also { if (it == null) logger.warn("读取 profile 配置目录失败: profile={}", session.profileId) }
+
+    override fun workspaceRoot(session: SessionRecord): Path? =
+        runCatching {
+            val workspaceId = session.workspaceId
+                ?: workspaces.ensureDefault(session.profileId).id
+            workspaceRoot(session.profileId, workspaceId)
+        }.onFailure {
+            logger.warn("读取工作区宿主目录失败: session={}", session.id, it)
+        }.getOrNull()
+
+    override fun profileHome(profileId: String): Path? = runCatching {
+        Path.of(volumes.ensure(profileId).minibotHome)
     }.onFailure {
-        logger.warn("读取 profile 配置目录失败: profile={}", session.profileId, it)
+        logger.warn("读取 profile 配置目录失败: profile={}", profileId, it)
     }.getOrNull()
 
-    override fun workspaceRoot(session: SessionRecord): Path? = runCatching {
-        val workspaceId = session.workspaceId
-            ?: workspaces.ensureDefault(session.profileId).id
-        val record = workspaces.resolve(session.profileId, workspaceId)
-        workspaces.hostDir(session.profileId, record)
+    override fun workspaceRoot(profileId: String, workspaceId: String?): Path? = runCatching {
+        val id = workspaceId ?: workspaces.ensureDefault(profileId).id
+        val record = workspaces.resolve(profileId, id)
+        workspaces.hostDir(profileId, record)
     }.onFailure {
-        logger.warn("读取工作区宿主目录失败: session={}", session.id, it)
+        logger.warn("读取工作区宿主目录失败: profile={}, workspace={}", profileId, workspaceId, it)
     }.getOrNull()
 }

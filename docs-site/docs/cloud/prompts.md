@@ -10,6 +10,8 @@
 - **自定义片段**：工作区 `.minibot/prompts.custom/` 或 profile 的 `prompts.custom/`，规则与本地一致：顶层 `NN-名称.md` 按编号覆盖或新增，`agent/` 按精确同名覆盖；存在 `.no-builtin` 时只用自定义片段。
 - **技能**：profile 的 `skills/` 与工作区 `.minibot/skills/` 会生成名称和描述清单；模型需要正文时调用 `loadSkill`，不会把全部技能正文塞进系统提示。全局技能目录以只读方式挂到容器 root 的 `/root/.minibot/skills`，技能附带的脚本可直接读取；项目技能位于 `/workspace/.minibot/skills`，随工作区可写。
 
+设置页的「云端技能」会按当前容器和工作区调用控制面 `/containers/{id}/skills`：全局技能从 profile 卷读写，项目技能从工作区 `.minibot/skills` 读写，支持新建、编辑、启停、删除；容器里的全局挂载仍是只读。
+
 ## 云端差异
 
 云端容器没有 Android 宿主、目标循环和 MCP 连接管理，因此云端渲染会移除 `Shizuku`、`goalStatus`、`manageMcp`、本地内置文档目录等只在手机宿主成立的说明，并在提示词里明确写出边界。其余编码纪律、工具路径、技能、子代理和安全规则与本地保持一致。

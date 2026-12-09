@@ -62,6 +62,7 @@ class WorkspaceContainerManager(
             }
             if (existing != null) {
                 if (!existing.running) engine.startContainer(existing.id)
+                ensureProjectSkillDir(existing.id)
                 val handle = WorkspaceContainerHandle(existing.id, workspace.rootPath)
                 handles[key] = handle
                 return@withLock handle
@@ -99,10 +100,29 @@ class WorkspaceContainerManager(
                 ),
             )
             engine.startContainer(containerId)
+            ensureProjectSkillDir(containerId)
             val handle = WorkspaceContainerHandle(containerId, workspace.rootPath)
             handles[key] = handle
             logger.info("Workspace container ready: profile={} workspace={} container={}", profileId, workspaceId, containerId)
             return@withLock handle
+        }
+    }
+
+    /**
+     * 项目技能目录由容器内 root 创建时会落在宿主 root 名下，控制面以 minibot 运行就无法写。
+     * 容器启动后统一把 `.minibot` 交给容器用户；目录不存在时先创建，保证设置页新建技能与 skills.json 可用。
+     */
+    private fun ensureProjectSkillDir(containerId: String) {
+        runCatching {
+            engine.exec(
+                containerId = containerId,
+                command = "mkdir -p /workspace/.minibot/skills && chown -R 1000:1000 /workspace/.minibot",
+                cwd = "/",
+                timeoutMs = 20_000L,
+                user = "0:0",
+            ) { _, _ -> }
+        }.onFailure {
+            logger.warn("初始化项目技能目录失败: container={}", containerId, it)
         }
     }
 

@@ -10,6 +10,45 @@ import kotlin.test.assertTrue
 
 class CloudPromptParityTest {
     @Test
+    fun `cloud skill save, rename and delete stay inside container roots`() {
+        val root = Files.createTempDirectory("cloud-skill")
+        val profile = root.resolve("profile")
+        val workspace = root.resolve("workspace")
+        val service = CloudSkillService(TestEnvironment(profile, workspace))
+
+        val saved = service.save(
+            "p",
+            "w",
+            com.minibot.control.tool.CloudSkillSave(
+                name = "demo",
+                description = "演示",
+                instructions = "按演示执行。",
+                requiredTools = listOf("Bash"),
+                scope = "global",
+            ),
+        )
+        assertTrue(Files.isRegularFile(profile.resolve("skills/demo/SKILL.md")))
+        assertContains(saved.instructions, "按演示执行")
+        assertTrue(service.list("p", "w").any { it.name == "demo" && it.scope == "global" })
+
+        val renamed = service.save(
+            "p",
+            "w",
+            com.minibot.control.tool.CloudSkillSave(
+                name = "demo-renamed",
+                description = "演示",
+                instructions = "按演示执行。",
+                scope = "global",
+                originalName = "demo",
+            ),
+        )
+        assertContains(renamed.name, "demo-renamed")
+        assertTrue(Files.isDirectory(profile.resolve("skills/demo")))
+        assertTrue(service.delete("p", "w", "demo-renamed", "global"))
+        assertFalse(Files.exists(profile.resolve("skills/demo")))
+    }
+
+    @Test
     fun `main prompt reuses local fragments and cloud dynamic context`() {
         val root = Files.createTempDirectory("cloud-prompt")
         val profile = root.resolve("profile")
@@ -24,8 +63,11 @@ class CloudPromptParityTest {
         Files.writeString(workspace.resolve(".minibot/prompts.custom/05-parity.md"), "# 自定义片段\n自定义提示词标记：CUSTOM-PROMPT-OK-20261209")
         Files.writeString(workspace.resolve("AGENTS.md"), "项目规则：先读代码")
 
+        Files.writeString(profile.resolve("skills.json"), "{\n  \"disabled\": [\"demo\"]\n}\n")
         val env = TestEnvironment(profile, workspace)
-        val service = CloudPromptService(CloudPromptCatalog(env), CloudSkillService(env))
+        val skillService = CloudSkillService(env)
+        assertTrue(skillService.list("p", "w").first { it.name == "demo" }.disabled)
+        val service = CloudPromptService(CloudPromptCatalog(env), skillService)
         val prompt = service.systemPrompt(session())
 
         assertContains(prompt, "## 身份")
@@ -90,5 +132,7 @@ class CloudPromptParityTest {
     ) : CloudPromptEnvironment {
         override fun profileHome(session: SessionRecord): Path = profile
         override fun workspaceRoot(session: SessionRecord): Path = workspace
+        override fun profileHome(profileId: String): Path = profile
+        override fun workspaceRoot(profileId: String, workspaceId: String?): Path = workspace
     }
 }

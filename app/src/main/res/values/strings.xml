@@ -150,6 +150,7 @@
     <string name="settings_title_model">标题总结模型</string>
     <string name="settings_image_gen_model">生图模型</string>
     <string name="settings_mcp">MCP 服务器</string>
+    <string name="settings_cloud_skills">云端技能</string>
     <string name="settings_skills">技能</string>
     <string name="settings_container">容器与镜像</string>
     <string name="settings_log_no_files">还没有日志文件</string>
