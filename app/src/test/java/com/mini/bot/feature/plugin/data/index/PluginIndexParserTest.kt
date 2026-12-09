@@ -13,6 +13,7 @@ class PluginIndexParserTest {
 
     private fun plugin(
         version: String? = null,
+        minPluginApiVersion: String? = null,
         tags: List<String>? = null,
         name: String = "\"Sample Plugin\"",
         description: String = "\"Sample\""
@@ -24,6 +25,7 @@ class PluginIndexParserTest {
         append("\"author\":\"author-name\",")
         append("\"repository\":\"https://github.com/author-name/sample-plugin\"")
         version?.let { append(",\"version\":\"$it\"") }
+        minPluginApiVersion?.let { append(",\"min_plugin_api_version\":\"$it\"") }
         tags?.let { append(",\"tags\":[${it.joinToString(",") { tag -> "\"$tag\"" }}]") }
         append("}")
     }
@@ -116,6 +118,20 @@ class PluginIndexParserTest {
     }
 
     @Test
+    fun parsesMinPluginApiVersion() {
+        val result = PluginIndexParser.parse(index(plugin(minPluginApiVersion = "1.1.0")))
+        assertEquals("1.1.0", result.plugins[0].minPluginApiVersion)
+    }
+
+    @Test
+    fun rejectsInvalidMinPluginApiVersion() {
+        val error = runCatching {
+            PluginIndexParser.parse(index(plugin(minPluginApiVersion = "1.x")))
+        }.exceptionOrNull()
+        assertTrue(error is PluginIndexException)
+    }
+
+    @Test
     fun mapsUnknownTagToOtherInsteadOfRejectingIndex() {
         val result = PluginIndexParser.parse(
             index(plugin(tags = listOf("tool", "brand-new-tag", "another-new-tag")))
@@ -158,8 +174,8 @@ class PluginIndexParserTest {
 
     @Test
     fun officialPluginIsDeterminedByRepositoryOwner() {
-        assertTrue(PluginOfficialRepositories.isOfficial("https://github.com/jieapi/aicode"))
-        assertTrue(PluginOfficialRepositories.isOfficial("https://github.com/jieapi/aicode-plugin"))
+        assertTrue(PluginOfficialRepositories.isOfficial("https://github.com/@@UP_MINIBOT_L@@"))
+        assertTrue(PluginOfficialRepositories.isOfficial("https://github.com/@@UP_MINIBOT_L@@-plugin"))
         assertFalse(PluginOfficialRepositories.isOfficial("https://github.com/other/minibot-plugin"))
     }
 }

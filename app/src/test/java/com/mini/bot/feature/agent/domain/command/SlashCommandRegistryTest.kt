@@ -2,11 +2,15 @@ package com.mini.bot.feature.agent.domain.command
 
 import android.content.Context
 import com.mini.bot.R
+import com.mini.bot.feature.agent.domain.container.BackendExecutionContext
+import com.mini.bot.feature.agent.domain.container.ExecutionBackend
 import com.mini.bot.feature.agent.domain.skill.Skill
 import com.mini.bot.feature.agent.domain.skill.SkillRepository
+import com.mini.bot.feature.workspace.domain.model.Workspace
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -63,10 +67,8 @@ class SlashCommandRegistryTest {
 
     @Test
     fun commands_builtinsFirstThenSkills() {
-        // 先准备技能快照再创建注册表，避免构造时的后台刷新与手动刷新相互覆盖。
-        skillsForTest = listOf(skill("pdf-report", "生成 PDF 报告"), skill("aaa", "最前"))
         val registry = registry(usage, compress, init)
-        runBlocking { registry.refresh() }
+        prepare(registry, listOf(skill("pdf-report", "生成 PDF 报告"), skill("aaa", "最前")))
 
         // 内置命令一组（组内字母序）在前，技能一组（组内字母序）在后，两组不交叉。
         assertEquals(
@@ -128,6 +130,44 @@ class SlashCommandRegistryTest {
         val resolved = registry.resolve("/echo  hello world ")
         assertTrue(resolved is SlashCommandRegistry.ResolvedCommand.Action)
         assertEquals("hello world", resolved!!.args)
+    }
+
+    @Test
+    fun resolveInCurrentContext_rereadsSkillFromBoundWorkspace() = runBlocking {
+        val registry = registry()
+        prepare(registry, listOf(skill("demo", "foreground", instructions = "foreground body")))
+        val resolved = registry.resolve("/demo args") as SlashCommandRegistry.ResolvedCommand.SkillCommand
+        val backend = mockk<ExecutionBackend>(relaxed = true)
+        val workspace = Workspace(name = "a", path = "/srv/a", instanceId = backend.instanceId)
+        every { skillRepository.listSkills() } answers {
+            if (BackendExecutionContext.binding()?.workspace?.path == "/srv/a") {
+                listOf(skill("demo", "bound", instructions = "bound body"))
+            } else {
+                listOf(skill("demo", "foreground", instructions = "foreground body"))
+            }
+        }
+
+        val bound = withContext(BackendExecutionContext.bind(backend, workspace)) {
+            registry.resolveInCurrentContext(resolved)
+        } as SlashCommandRegistry.ResolvedCommand.SkillCommand
+
+        assertEquals("bound body", bound.skill.instructions)
+    }
+
+    @Test
+    fun resolveInCurrentContext_rejectsSkillMissingFromBoundWorkspace() = runBlocking {
+        val registry = registry()
+        prepare(registry, listOf(skill("demo", "foreground", instructions = "foreground body")))
+        val resolved = registry.resolve("/demo") as SlashCommandRegistry.ResolvedCommand.SkillCommand
+        val backend = mockk<ExecutionBackend>(relaxed = true)
+        val workspace = Workspace(name = "a", path = "/srv/a", instanceId = backend.instanceId)
+        every { skillRepository.listSkills() } returns emptyList()
+
+        val bound = withContext(BackendExecutionContext.bind(backend, workspace)) {
+            registry.resolveInCurrentContext(resolved)
+        }
+
+        assertNull(bound)
     }
 
     @Test

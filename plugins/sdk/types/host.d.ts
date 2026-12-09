@@ -50,11 +50,11 @@ export type ToolDelegateEvent =
 export type NoParams = Record<string, never>;
 
 /** 宿主失败时 reject 的错误；`code` 为稳定错误码，例如 `FILE_EXISTS`、`STALE_CONTEXT`。 */
-export interface MiniBotError extends Error {
-  code: MiniBotErrorCode | (string & {});
+export interface AicodeError extends Error {
+  code: AicodeErrorCode | (string & {});
 }
 
-export type MiniBotErrorCode =
+export type AicodeErrorCode =
   // 通用
   | 'PLUGIN_INACTIVE'
   | 'PARAM_INVALID'
@@ -157,6 +157,87 @@ export type PlanApprovalChoice = 'approve' | 'refine';
 
 /** 新建会话可用的模式。 */
 export type ChatMode = 'build' | 'plan';
+
+export type ObservedChatMode = 'BUILD' | 'PLAN' | 'AUTO';
+
+/** 用于 observe Hook，也可由可见的插件页面通过 events.on 接收。 */
+export interface PluginObservationPayloads {
+  'app.foreground.changed': { isForeground: boolean };
+  'workspace.changed': { previousWorkspaceKey: string | null; workspaceKey: string | null; backendId: string | null };
+  'chat.session.created': { sessionId: string; source: 'user' | 'plugin' };
+  'chat.session.selected': { sessionId: string };
+  'chat.model.changed': {
+    sessionId: string;
+    previousProviderId: string | null;
+    previousModel: string | null;
+    providerId: string;
+    model: string;
+  };
+  'chat.mode.changed': { sessionId: string; previousMode: ObservedChatMode; mode: ObservedChatMode; source: 'user' | 'agent' | 'goal' };
+  'chat.messages.changed': { sessionId: string };
+  'chat.approval.changed': {
+    sessionId: string;
+    requestId: string;
+    kind: 'tool' | 'question' | 'plan';
+    status: 'pending' | 'resolved' | 'cancelled';
+  };
+}
+
+/**
+ * `chat.message.display` transform hook 的输入：只包含本机原生聊天中已完成、可读的助手消息。
+ * 不包含流式 token、思考、工具结果、用户消息或外部会话内容。只有原文出现该插件命名空间
+ * 占位符时宿主才会调用它；每个插件收到的都是同一份原始 `text`，不会拿到前一个插件的输出。
+ */
+export interface ChatMessageDisplayHookPayload {
+  sessionId: string;
+  messageId: string;
+  text: string;
+}
+
+/**
+ * 结构化还原的一条：`token` 必须是原文中实际出现的完整占位符
+ * `{{MINIBOT_REDACT:<pluginId>:<opaqueId>}}`，且 owner 必须是返回它的插件。
+ * `text` 是纯显示文本，可为空；宿主只替换原文中的这个 token，替换结果不会再次展开。
+ */
+export interface ChatMessageDisplayReplacement {
+  token: string;
+  text: string;
+}
+
+/**
+ * `chat.message.display` 的返回值。
+ *
+ * 只接受 `replacements`：每条 `token` 必须是原文中实际出现的完整占位符
+ * `{{MINIBOT_REDACT:<pluginId>:<opaqueId>}}`，且 owner 必须是返回它的插件。
+ * 宿主只替换原文中的这些 token，替换结果不会再次展开，也不会写回消息、上下文、日志或导出。
+ * `logs` 会被宿主忽略。
+ */
+export interface ChatMessageDisplayHookResult {
+  /** 单个插件最多 256 条，所有替换文本合计不超过 32 KiB 字符。 */
+  replacements?: ChatMessageDisplayReplacement[];
+  logs?: string[];
+}
+
+/**
+ * `agent.http.before` transform hook 的输入。
+ *
+ * `runId` / `sessionId` / `scope` / `agentName` / `mode` / `requestId` 只在内置对话生成请求上有值；
+ * 标题生成、上下文压缩、测试、图片、插件模型句柄等辅助请求没有可信生成上下文，这些字段均为 `null`。
+ * 同一次逻辑请求的网络重试或切换 Key 会再次触发 hook，但 `requestId` 保持不变。
+ * `headers` 是敏感头脱敏后的增量表（真实值以 `{{Token}}` 占位），`body` 为原始 JSON 文本。
+ */
+export interface AgentHttpBeforePayload {
+  runId: string | null;
+  sessionId: string | null;
+  scope: 'main' | 'subagent' | null;
+  agentName: string | null;
+  mode: ObservedChatMode | null;
+  requestId: string | null;
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string;
+}
 
 /** 终端标签状态。 */
 export type TerminalState = 'running' | 'finished' | 'cancelled';
@@ -845,6 +926,31 @@ export interface WorkflowCapabilities {
   tools?: boolean;
   compaction?: boolean;
   titleGeneration?: boolean;
+  /** 声明后宿主会在 `startTurn.attachments` 传入本轮附件描述，并允许调用 `host.workflows.readAttachment`。 */
+  attachments?: boolean;
+}
+
+/** `startTurn` 收到的单个附件描述；`id` 仅用于本轮经 `host.workflows.readAttachment` 分块读取。 */
+export interface WorkflowTurnAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  /** 实际可读字节数。 */
+  size: number;
+  isImage?: boolean;
+}
+
+/** `host.workflows.readAttachment` 的单块返回。 */
+export interface WorkflowAttachmentChunk {
+  /** 本块 Base64；`eof` 为 true 时可能为空。 */
+  data: string;
+  /** 本块起始偏移。 */
+  offset: number;
+  /** 附件总字节数。 */
+  size: number;
+  eof: boolean;
+  name?: string;
+  mimeType?: string;
 }
 
 export interface WorkflowHistoryMessage {
@@ -870,6 +976,8 @@ export interface WorkflowTurnRequest {
   reasoningEffort?: string;
   workflowState?: JsonObject;
   recentMessages?: WorkflowHistoryMessage[];
+  /** 仅工作流声明 `capabilities.attachments: true` 时出现；不含真实路径。 */
+  attachments?: WorkflowTurnAttachment[];
 }
 
 export interface WorkflowTurnCancelParams {
@@ -925,6 +1033,36 @@ export interface ExternalSessionMessage {
   blocks: Array<Record<string, unknown> & { type: string }>;
 }
 
+/** `readMessages` 中附件块的约定字段；`id` 供 `handlers.readAttachment` 定位，缺省时宿主降级为文本。 */
+export interface ExternalSessionAttachmentBlock {
+  type: 'attachment' | 'file' | 'image';
+  id: string;
+  name?: string;
+  mimeType?: string;
+  /** 实际字节数。 */
+  size?: number;
+}
+
+/** `sessions.handlers.readAttachment` 的入参。 */
+export interface ExternalSessionReadAttachmentParams {
+  sourceId: string;
+  sourceKey: string;
+  sessionId: string;
+  messageId: string;
+  attachmentId: string;
+  offset?: number;
+  maxBytes?: number;
+}
+
+/** `sessions.handlers.readAttachment` 的单块返回；`data` 为 Base64。 */
+export interface ExternalSessionAttachmentChunk {
+  data: string;
+  offset: number;
+  size: number;
+  eof: boolean;
+  mimeType?: string;
+}
+
 export interface ExternalSessionPage {
   sessionId?: string;
   title?: string;
@@ -932,6 +1070,89 @@ export interface ExternalSessionPage {
   messages: ExternalSessionMessage[];
   hasMore?: boolean;
   nextCursor?: JsonValue;
+  /** 被动订阅起点，与向前翻页的 nextCursor 相互独立；watchMessages 重连时作为 afterCursor 回传。 */
+  watchCursor?: JsonValue;
+}
+
+export interface ExternalSessionQuestionOption {
+  label: string;
+  description?: string;
+}
+
+export interface ExternalSessionQuestionItem {
+  question: string;
+  header?: string;
+  options: ExternalSessionQuestionOption[];
+  multiSelect?: boolean;
+}
+
+export interface ExternalSessionQuestionAnswer {
+  question: string;
+  selected: string[];
+  customText?: string;
+}
+
+export type ExternalSessionQuestionStatus = 'answered' | 'dismissed' | 'cancelled' | 'timeout';
+
+/** `host.sessions.requestQuestion` 首次完成时的结果。 */
+export interface ExternalSessionQuestionResult {
+  requestId: string;
+  sessionId: string;
+  status: ExternalSessionQuestionStatus;
+  answers?: ExternalSessionQuestionAnswer[];
+  reason?: string;
+}
+
+/** 相同 requestId 已完成后的幂等回执；不重发答案。 */
+export interface ExternalSessionQuestionReplayResult {
+  requestId: string;
+  sessionId: string;
+  status: 'already_resolved';
+  previousStatus: ExternalSessionQuestionStatus;
+  reason?: string;
+}
+
+export interface ExternalSessionQuestionRequestParams {
+  /** 外部会话 composite id：`<sourceKey>|<sessionId>`。 */
+  sessionId: string;
+  requestId: string;
+  /** 1-4 个问题，每题 2-4 个选项；宿主会追加「其他」自由输入。 */
+  questions: ExternalSessionQuestionItem[];
+  /** 等待上限，宿主会收紧到 5s-10min。 */
+  timeoutMs?: number;
+}
+
+export interface ExternalSessionQuestionCancelParams {
+  /** 外部会话 composite id：`<sourceKey>|<sessionId>`。 */
+  sessionId: string;
+  requestId: string;
+}
+
+export interface ExternalSessionQuestionCancelResult {
+  requestId: string;
+  sessionId: string;
+  status: ExternalSessionQuestionStatus | 'not_found';
+  cancelled: boolean;
+}
+
+/** `handlers.watchMessages` 的入参；sourceId/sessionId 由宿主按来源身份绑定。 */
+export interface ExternalSessionWatchParams {
+  sourceId: string;
+  sourceKey: string;
+  sessionId: string;
+  /** 上一订阅块或 readMessages.watchCursor 给出的顺序游标；首次可省略。 */
+  afterCursor?: JsonValue;
+}
+
+/**
+ * `handlers.watchMessages` 的流式单块。type 必填，当前仅支持 upsert；
+ * message.id 必须是稳定 ID，正文可以是累积中的快照；cursor 建议每个事件唯一。
+ */
+export interface ExternalSessionWatchEvent {
+  type: 'upsert';
+  message: ExternalSessionMessage;
+  /** 该事件之后的位置；宿主只保存不解释，断流重连时原样回传。 */
+  cursor?: JsonValue;
 }
 
 export type WorkflowStreamEvent =
@@ -1132,6 +1353,12 @@ export interface HostMethodMap {
     result: OkResult;
   };
 
+  // 工作流附件（仅进程侧; 句柄绑定本轮与声明该能力的工作流）
+  'host.workflows.readAttachment': {
+    params: { attachmentId: string; turnId: string; offset?: number; maxBytes?: number };
+    result: WorkflowAttachmentChunk;
+  };
+
   // 模型句柄（需清单声明 contributes.modelAccess）
   'host.model.listProviders': {
     params: NoParams;
@@ -1252,6 +1479,15 @@ export interface HostMethodMap {
   'host.sessions.setThinking': {
     params: { sourceId: string; sessionId: string; visible: boolean; text?: string };
     result: OkResult;
+  };
+  // 外部会话原生问答（仅进程侧）
+  'host.sessions.requestQuestion': {
+    params: ExternalSessionQuestionRequestParams;
+    result: ExternalSessionQuestionResult | ExternalSessionQuestionReplayResult;
+  };
+  'host.sessions.cancelQuestion': {
+    params: ExternalSessionQuestionCancelParams;
+    result: ExternalSessionQuestionCancelResult;
   };
 }
 

@@ -40,6 +40,7 @@ import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -67,6 +68,7 @@ class StatefulAgentWorkflowTest {
     private val planApprovalManager = mockk<com.mini.bot.feature.agent.domain.tool.mode.PlanApprovalManager>(relaxed = true)
     private val notificationCenter = mockk<com.mini.bot.feature.agent.domain.notification.AgentNotificationCenter>(relaxed = true)
     private val eventInjector = mockk<com.mini.bot.feature.agent.domain.notification.AgentEventInjector>(relaxed = true)
+    private val observations = mockk<com.mini.bot.feature.plugin.runtime.PluginObservationEvents>(relaxed = true)
     private val workflow = StatefulAgentWorkflow(
         toolRegistry = tools,
         aiProviderRepository = providers,
@@ -89,6 +91,7 @@ class StatefulAgentWorkflowTest {
         eventInjector = eventInjector,
         fileAccess = mockk(relaxed = true),
         pluginHookDispatcher = hooks,
+        pluginObservations = observations,
         appContext = mockk(relaxed = true)
     )
 
@@ -154,7 +157,7 @@ class StatefulAgentWorkflowTest {
             """.trimIndent().toResponseBody()
             firstArg<Callback<ResponseBody>>().onResponse(call, Response.success(body))
         }
-        every { api.streamMessage(any(), any(), any(), any(), capture(requests)) } returns call
+        every { api.streamMessage(any(), any(), any(), any(), capture(requests), any()) } returns call
         val adapter = AnthropicAdapter(api).apply {
             providerId = "provider"
             apiKey = "test-key"
@@ -204,7 +207,7 @@ class StatefulAgentWorkflowTest {
         coEvery { hooks.executeDelegatedTool(any(), any(), any(), any(), any(), any()) } returns
             com.mini.bot.feature.agent.domain.tool.ToolResult.Error("remote failed", "REMOTE_FAILED")
         every { outputStore.process(any(), any(), any()) } answers { thirdArg() }
-        every { provider.completeStream(any(), any(), any(), any()) } returnsMany listOf(
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returnsMany listOf(
             flowOf(AIStreamChunk.Final(AIResponse("", toolCalls = listOf(ToolCall("call", "writeFile", emptyMap()))))),
             flowOf(AIStreamChunk.Final(AIResponse("done")))
         )
@@ -220,7 +223,7 @@ class StatefulAgentWorkflowTest {
     fun toolCycleKeepsStreamAndPersistedIdsAndCreatesNewIdForNextCall() = runTest {
         val requests = mutableListOf<List<AgentMessage>>()
         val toolCall = ToolCall("call", "readFile", emptyMap())
-        every { provider.completeStream(any(), capture(requests), any(), any()) } returnsMany listOf(
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
             flowOf(
                 AIStreamChunk.ReasoningDelta("thinking"),
                 AIStreamChunk.TextDelta("checking"),
@@ -270,7 +273,7 @@ class StatefulAgentWorkflowTest {
             permissionMode = com.mini.bot.feature.agent.domain.model.AgentMode.BUILD,
             persistence = persistence
         )
-        every { provider.completeStream(any(), any(), any(), any()) } returns flow {
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flow {
             emit(AIStreamChunk.Retrying(1, 3, RetryErrorInfo(RetryErrorKind.UNKNOWN)))
             now = 1_042L
             emit(AIStreamChunk.Final(AIResponse(
@@ -290,6 +293,102 @@ class StatefulAgentWorkflowTest {
         assertEquals(42, stats.ttfbMillis)
         assertEquals(4, stats.cacheCreationTokens)
         assertEquals(1, stats.retryCount)
+        assertFalse(stats.tokensEstimated)
+    }
+
+    @Test
+    fun successWithoutReportedUsageFallsBackToLocalEstimate() = runTest {
+        val recorded = mutableListOf<LlmCallStats>()
+        val persistence = object : TurnPersistence by TurnPersistence.Noop {
+            override suspend fun recordLlmCall(stats: LlmCallStats) {
+                recorded += stats
+            }
+        }
+        val turn = WorkflowTurnContext(
+            runId = "run",
+            sessionRef = SessionRef.Room("session"),
+            providerId = "provider",
+            model = "model",
+            workflowState = null,
+            permissionMode = com.mini.bot.feature.agent.domain.model.AgentMode.BUILD,
+            persistence = persistence
+        )
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flowOf(
+            AIStreamChunk.Final(AIResponse("hello"))
+        )
+
+        val events = collectEvents(context.copy(sessionId = "session", turn = turn))
+
+        val stats = recorded.single()
+        assertTrue(stats.inputTokens > 0)
+        assertTrue(stats.outputTokens > 0)
+        assertTrue(stats.tokensEstimated)
+        val message = events.filterIsInstance<AgentEvent.AssistantText>().single()
+        assertTrue(message.inputTokens > 0)
+        assertTrue(message.outputTokens > 0)
+        assertTrue(events.filterIsInstance<AgentEvent.ContextUsage>().last().inputTokens > 0)
+    }
+
+    @Test
+    fun failureWithoutOutputKeepsZeroTokensAndNoEstimate() = runTest {
+        val recorded = mutableListOf<LlmCallStats>()
+        val persistence = object : TurnPersistence by TurnPersistence.Noop {
+            override suspend fun recordLlmCall(stats: LlmCallStats) {
+                recorded += stats
+            }
+        }
+        val turn = WorkflowTurnContext(
+            runId = "run",
+            sessionRef = SessionRef.Room("session"),
+            providerId = "provider",
+            model = "model",
+            workflowState = null,
+            permissionMode = com.mini.bot.feature.agent.domain.model.AgentMode.BUILD,
+            persistence = persistence
+        )
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flow<AIStreamChunk> {
+            throw java.io.IOException("boom")
+        }
+
+        collectEvents(context.copy(sessionId = "session", turn = turn))
+
+        val stats = recorded.single()
+        assertEquals(0, stats.inputTokens)
+        assertEquals(0, stats.outputTokens)
+        assertFalse(stats.tokensEstimated)
+    }
+
+    @Test
+    fun partialOutputOnFailureFallsBackToLocalEstimate() = runTest {
+        val recorded = mutableListOf<LlmCallStats>()
+        val persistence = object : TurnPersistence by TurnPersistence.Noop {
+            override suspend fun recordLlmCall(stats: LlmCallStats) {
+                recorded += stats
+            }
+        }
+        val turn = WorkflowTurnContext(
+            runId = "run",
+            sessionRef = SessionRef.Room("session"),
+            providerId = "provider",
+            model = "model",
+            workflowState = null,
+            permissionMode = com.mini.bot.feature.agent.domain.model.AgentMode.BUILD,
+            persistence = persistence
+        )
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flow<AIStreamChunk> {
+            emit(AIStreamChunk.TextDelta("partial"))
+            throw java.io.IOException("boom")
+        }
+
+        val events = collectEvents(context.copy(sessionId = "session", turn = turn))
+
+        val stats = recorded.single()
+        assertTrue(stats.inputTokens > 0)
+        assertTrue(stats.outputTokens > 0)
+        assertTrue(stats.tokensEstimated)
+        val message = events.filterIsInstance<AgentEvent.AssistantText>().single()
+        assertTrue(message.inputTokens > 0)
+        assertTrue(message.outputTokens > 0)
     }
 
     @Test
@@ -301,7 +400,7 @@ class StatefulAgentWorkflowTest {
             compactor.compactIfNeeded(any(), any(), any(), false, any(), any(), any(), any(), any(), any())
         } answers { compactedHistory(firstArg()) }
         val requests = mutableListOf<List<AgentMessage>>()
-        every { provider.completeStream(any(), capture(requests), any(), any(), any()) } returns
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returns
             flowOf(AIStreamChunk.Final(AIResponse("done")))
 
         val events = collectEvents(turn)
@@ -352,7 +451,7 @@ class StatefulAgentWorkflowTest {
             compactor.compactIfNeeded(any(), any(), any(), true, any(), any(), any(), any(), any(), any())
         } answers { compactedHistory(firstArg()) }
         val requests = mutableListOf<List<AgentMessage>>()
-        every { provider.completeStream(any(), capture(requests), any(), any(), any()) } returnsMany listOf(
+        every { provider.completeStream(any(), capture(requests), any(), any(), any(), any()) } returnsMany listOf(
             firstReply,
             flowOf(AIStreamChunk.Final(AIResponse("done")))
         )
@@ -397,7 +496,7 @@ class StatefulAgentWorkflowTest {
 
     @Test
     fun retryAndKeySwitchKeepResponseIdWhileResettingAccumulatedContent() = runTest {
-        every { provider.completeStream(any(), any(), any(), any()) } returns flowOf(
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flowOf(
             AIStreamChunk.ReasoningDelta("old thinking"),
             AIStreamChunk.TextDelta("old text"),
             AIStreamChunk.Retrying(1, 3, RetryErrorInfo(RetryErrorKind.UNKNOWN)),
@@ -427,7 +526,7 @@ class StatefulAgentWorkflowTest {
     @Test
     fun cancellationDuringModelStreamPropagatesWithoutWorkflowFailureEvents() = runTest {
         val streamStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
-        every { provider.completeStream(any(), any(), any(), any()) } returns flow {
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flow {
             streamStarted.complete(Unit)
             kotlinx.coroutines.awaitCancellation()
         }
@@ -445,7 +544,7 @@ class StatefulAgentWorkflowTest {
 
     @Test
     fun interruptedResponsePersistsPartialTextAndReasoningWithStreamId() = runTest {
-        every { provider.completeStream(any(), any(), any(), any()) } returns flow {
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flow {
             emit(AIStreamChunk.ReasoningDelta("partial thinking"))
             emit(AIStreamChunk.TextDelta("partial text"))
             throw IllegalStateException("connection lost")
@@ -559,7 +658,7 @@ class StatefulAgentWorkflowTest {
     fun interruptedResponseUsesDirtyWindowTextAndReasoningForPartialPersistence() = runTest {
         var now = 1_000L
         every { SystemClock.elapsedRealtime() } answers { now }
-        every { provider.completeStream(any(), any(), any(), any()) } returns flow {
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flow {
             emit(AIStreamChunk.ReasoningDelta("partial thinking"))
             emit(AIStreamChunk.TextDelta("partial text"))
             now++
@@ -577,7 +676,7 @@ class StatefulAgentWorkflowTest {
 
     @Test
     fun interruptedReasoningOnlyResponsePersistsWithStreamId() = runTest {
-        every { provider.completeStream(any(), any(), any(), any()) } returns flow {
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returns flow {
             emit(AIStreamChunk.ReasoningDelta("partial thinking"))
             throw IllegalStateException("connection lost")
         }
@@ -637,7 +736,7 @@ class StatefulAgentWorkflowTest {
             "reason" to kotlinx.serialization.json.JsonPrimitive("ready")
         )
         val bashArgs = mapOf("command" to kotlinx.serialization.json.JsonPrimitive("ls"))
-        every { provider.completeStream(any(), any(), any(), any()) } returnsMany listOf(
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returnsMany listOf(
             flowOf(AIStreamChunk.Final(AIResponse("", toolCalls = listOf(ToolCall("c1", "planMode", exitArgs))))),
             flowOf(AIStreamChunk.Final(AIResponse("", toolCalls = listOf(ToolCall("c2", "Bash", bashArgs))))),
             flowOf(AIStreamChunk.Final(AIResponse("done")))
@@ -696,7 +795,7 @@ class StatefulAgentWorkflowTest {
             )
 
         val bashArgs = mapOf("command" to kotlinx.serialization.json.JsonPrimitive("ls"))
-        every { provider.completeStream(any(), any(), any(), any()) } returnsMany listOf(
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returnsMany listOf(
             flowOf(AIStreamChunk.Final(AIResponse("", toolCalls = listOf(ToolCall("c1", "Bash", bashArgs))))),
             flowOf(AIStreamChunk.Final(AIResponse("done")))
         )
@@ -774,7 +873,7 @@ class StatefulAgentWorkflowTest {
             "reason" to kotlinx.serialization.json.JsonPrimitive("ready")
         )
         val bashArgs = mapOf("command" to kotlinx.serialization.json.JsonPrimitive("ls"))
-        every { provider.completeStream(any(), any(), any(), any()) } returnsMany listOf(
+        every { provider.completeStream(any(), any(), any(), any(), any(), any()) } returnsMany listOf(
             flowOf(AIStreamChunk.Final(AIResponse("", toolCalls = listOf(ToolCall("c1", "planMode", enterArgs))))),
             flowOf(AIStreamChunk.Final(AIResponse("", toolCalls = listOf(ToolCall("c2", "planMode", exitArgs))))),
             flowOf(AIStreamChunk.Final(AIResponse("", toolCalls = listOf(ToolCall("c3", "Bash", bashArgs))))),
@@ -808,5 +907,10 @@ class StatefulAgentWorkflowTest {
         )
         assertTrue(finished.first { it.id == "c3" }.isError)
         assertTrue(!finished.first { it.id == "c5" }.isError)
+        io.mockk.verifyOrder {
+            observations.modeChanged("sess-1", "AUTO", "PLAN", "agent", any())
+            observations.modeChanged("sess-1", "PLAN", "AUTO", "agent", any())
+        }
+        io.mockk.verify(exactly = 1) { observations.modeChanged("sess-1", "PLAN", "AUTO", "agent", any()) }
     }
 }

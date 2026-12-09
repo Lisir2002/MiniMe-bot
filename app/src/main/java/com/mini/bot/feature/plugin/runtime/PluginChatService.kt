@@ -31,6 +31,7 @@ import com.mini.bot.feature.plugin.domain.PluginManager
 import com.mini.bot.feature.settings.data.repository.DefaultModelSettingsRepository
 import com.mini.bot.feature.settings.data.repository.ModelReasoningEffortRepository
 import com.mini.bot.feature.workspace.data.repository.WorkspaceRepository
+import com.mini.bot.feature.workspace.domain.model.Workspace
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -46,6 +47,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+
+internal fun ChatSessionEntity.belongsToPluginWorkspace(workspace: Workspace): Boolean =
+    workspaceRef?.let { it == workspace.ref } ?: (
+        backendInstanceId == null && workspaceId == null && workspacePath.trimEnd('/') == workspace.path.trimEnd('/')
+    )
 
 /**
  * 插件会话与消息能力。读取范围限定当前工作区；发送消息仍由聊天页 ViewModel 执行，
@@ -68,7 +74,8 @@ class PluginChatService @Inject constructor(
     private val runStateStore: AgentRunStateStore,
     private val toolPermissionManager: ToolPermissionManager,
     private val askUserQuestionManager: AskUserQuestionManager,
-    private val planApprovalManager: PlanApprovalManager
+    private val planApprovalManager: PlanApprovalManager,
+    private val pluginObservations: PluginObservationEvents
 ) {
 
     suspend fun listSessions(pluginId: String, params: JsonObject): JsonElement {
@@ -76,11 +83,22 @@ class PluginChatService @Inject constructor(
         val workspace = requireWorkspace()
         val includeSubagents = optionalBoolean(params, "includeSubagents") ?: false
         val limit = optionalInt(params, "limit", DEFAULT_LIST_LIMIT, 1, MAX_LIST_LIMIT)
-        val sessions = if (includeSubagents) {
-            chatSessionDao.getAllSessionsByWorkspaceOnce(workspace)
+        val bound = if (includeSubagents) {
+            chatSessionDao.getAllSessionsByWorkspaceRefOnce(workspace.instanceId, workspace.id)
         } else {
-            chatSessionDao.getRootSessionsByWorkspaceOnce(workspace)
-        }.take(limit)
+            chatSessionDao.getRootSessionsByWorkspaceRefOnce(workspace.instanceId, workspace.id)
+        }
+        val legacy = when {
+            !canUseLegacyPath(workspace) -> emptyList()
+            includeSubagents -> chatSessionDao.getAllSessionsByWorkspaceOnce(workspace.path)
+            else -> chatSessionDao.getRootSessionsByWorkspaceOnce(workspace.path)
+        }
+        val sessions = (bound + legacy).sortedWith(
+            compareByDescending<ChatSessionEntity> { it.isPinned }.thenByDescending { it.updatedAt }
+        ).take(limit)
+        if (workspaceRepository.activeWorkspace()?.ref != workspace.ref) {
+            throw PluginHostException("WORKSPACE_UNAVAILABLE", "workspace changed during the request")
+        }
         return buildJsonObject {
             put("sessions", JsonArray(sessions.map { sessionJson(it) }))
         }
@@ -102,12 +120,14 @@ class PluginChatService @Inject constructor(
             ReasoningEffort.MEDIUM.name
         }
         val session = sessionUseCase.newSessionEntity(
-            workspacePath = workspace,
+            workspaceRef = workspace.ref,
+            workspacePath = workspace.path,
             providerId = providerId,
             model = model,
             reasoningEffort = effort
         ).copy(title = title, mode = mode.name)
         sessionUseCase.upsertSession(session)
+        pluginObservations.sessionCreated(session.id, source = "plugin", workspaceRef = workspace.ref)
         return buildJsonObject {
             put("session", sessionJson(session))
         }
@@ -430,26 +450,29 @@ class PluginChatService @Inject constructor(
             ?: throw PluginHostException("PLUGIN_INACTIVE", "plugin is not active: $pluginId")
     }
 
-    private fun requireWorkspace(): String {
-        val current = workspaceRepository.current.value
-        if (current == null || current.path.isBlank()) {
-            throw PluginHostException("WORKSPACE_UNAVAILABLE", "no active workspace")
-        }
-        return current.path
-    }
+    private fun requireWorkspace(): Workspace =
+        workspaceRepository.activeWorkspace()?.takeIf { it.path.isNotBlank() }
+            ?: throw PluginHostException("WORKSPACE_UNAVAILABLE", "no active workspace")
 
-    private suspend fun requireSession(sessionId: String, workspace: String): ChatSessionEntity {
+    private suspend fun requireSession(sessionId: String, workspace: Workspace): ChatSessionEntity {
         if (sessionId.isBlank()) throw paramInvalid("missing sessionId")
         val session = sessionUseCase.getSessionById(sessionId)
             ?: throw PluginHostException("SESSION_NOT_FOUND", "session not found: $sessionId")
-        if (!sameWorkspace(session.workspacePath, workspace)) {
+        if (!session.belongsToPluginWorkspace(workspace) ||
+            (session.workspaceRef == null && !canUseLegacyPath(workspace)) ||
+            workspaceRepository.activeWorkspace()?.ref != workspace.ref
+        ) {
             throw PluginHostException("SESSION_FORBIDDEN", "session is outside the current workspace")
         }
         return session
     }
 
-    private fun sameWorkspace(left: String, right: String): Boolean =
-        left.trimEnd('/') == right.trimEnd('/')
+    private suspend fun canUseLegacyPath(workspace: Workspace): Boolean {
+        val ambiguous = workspaceRepository.workspaces.value.any {
+            it.instanceId == workspace.instanceId && it.ref != workspace.ref && it.path.trimEnd('/') == workspace.path.trimEnd('/')
+        }
+        return !ambiguous && !chatSessionDao.hasConflictingWorkspaceOnPath(workspace.path, workspace.instanceId, workspace.id)
+    }
 
     private fun parseMode(value: JsonElement?): AgentMode {
         val raw = (value as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase() ?: return AgentMode.BUILD

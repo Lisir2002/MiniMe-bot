@@ -29,6 +29,7 @@ import com.mini.bot.feature.agent.domain.tool.ParameterType
 import com.mini.bot.feature.agent.domain.tool.ToolCapability
 import com.mini.bot.feature.agent.domain.tool.ToolParameter
 import com.mini.bot.feature.agent.domain.tool.ToolResult
+import com.mini.bot.feature.agent.domain.workflow.ContextTokenEstimator
 import com.mini.bot.feature.settings.data.remote.ModelMetadataService
 import com.mini.bot.feature.settings.data.repository.DefaultModelSettingsRepository
 import com.mini.bot.feature.settings.data.repository.GeneralSettingsRepository
@@ -237,6 +238,23 @@ class ViewImageTool @Inject constructor(
             throw e
         } finally {
             val durationMillis = (android.os.SystemClock.elapsedRealtime() - callStartElapsed).toInt()
+            val status = if (callCompleted) "success" else "error"
+            val resolution = ContextTokenEstimator.resolveUsage(
+                reported = usage,
+                status = status,
+                hasOutputContent = !usage?.content.isNullOrEmpty() ||
+                    !usage?.reasoning.isNullOrEmpty() ||
+                    usage?.toolCalls?.isNotEmpty() == true,
+                estimateInput = { ContextTokenEstimator.estimateRequest("", messages, emptyList(), provider.model) },
+                estimateOutput = {
+                    ContextTokenEstimator.estimateAssistantOutput(
+                        usage?.content.orEmpty(),
+                        usage?.reasoning.orEmpty(),
+                        usage?.toolCalls.orEmpty(),
+                        provider.model
+                    )
+                }
+            )
             runCatching {
                 llmCallRecordDao.insert(
                     LlmCallRecordEntity(
@@ -244,15 +262,16 @@ class ViewImageTool @Inject constructor(
                         providerId = provider.providerId.ifBlank { null },
                         model = provider.model,
                         kind = "vision",
-                        inputTokens = usage?.inputTokens ?: 0,
-                        outputTokens = usage?.outputTokens ?: 0,
+                        inputTokens = resolution.inputTokens,
+                        outputTokens = resolution.outputTokens,
                         cachedInputTokens = usage?.cachedInputTokens ?: 0,
                         cacheCreationTokens = usage?.cacheCreationTokens ?: 0,
                         ttfbMillis = null,
                         durationMillis = durationMillis,
-                        status = if (callCompleted) "success" else "error",
+                        status = status,
                         errorMessage = callError,
                         stopReason = usage?.stopReason,
+                        tokensEstimated = resolution.estimated,
                         createdAt = callStartWall
                     )
                 )

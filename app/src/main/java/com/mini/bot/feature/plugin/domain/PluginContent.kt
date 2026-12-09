@@ -1,5 +1,7 @@
 package com.mini.bot.feature.plugin.domain
 
+import com.mini.bot.core.theme.ThemePackAssetReader
+import com.mini.bot.core.theme.ThemePackSpec
 import com.mini.bot.feature.agent.domain.mcp.McpConfigParser
 import com.mini.bot.feature.agent.domain.mcp.McpServerConfig
 import com.mini.bot.feature.agent.domain.skill.Skill
@@ -7,6 +9,7 @@ import com.mini.bot.feature.agent.domain.skill.SkillParser
 import com.mini.bot.feature.agent.domain.subagent.AgentDefinition
 import com.mini.bot.feature.agent.domain.subagent.AgentDefinitionParser
 import java.io.File
+import java.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -21,6 +24,68 @@ fun pluginContributionName(pluginId: String, localId: String): String = "$plugin
 data class PluginSkill(val localId: String, val skill: Skill)
 
 data class PluginAgent(val localId: String, val definition: AgentDefinition)
+
+data class PluginTheme(
+    val pluginId: String,
+    val localId: String,
+    val spec: ThemePackSpec,
+    val installRevision: String?
+) {
+    val key: String get() = pluginContributionName(pluginId, localId)
+}
+
+/**
+ * 已校验存在性的插件 TextMate 语言。宿主在插件启用时把 grammar 注册进编辑器全局语法表，
+ * 文件位置已限制在插件安装目录内。
+ */
+data class PluginLanguage(
+    val pluginId: String,
+    val localId: String,
+    val name: LocalizedText,
+    val scopeName: String,
+    val grammarFile: File,
+    val extensions: List<String>,
+    val filenames: List<String>,
+    val pluginVersion: String
+) {
+    val key: String get() = pluginContributionName(pluginId, localId)
+}
+
+/**
+ * 已校验存在性的插件补全词表。词表在编辑器打开文件时按需读取，
+ * 不随插件加载常驻内存。
+ */
+data class PluginCompletion(
+    val pluginId: String,
+    val localId: String,
+    val wordsFile: File,
+    val extensions: List<String>,
+    val filenames: List<String>,
+    val pluginVersion: String
+) {
+    val key: String get() = pluginContributionName(pluginId, localId)
+
+    fun matches(path: String): Boolean {
+        val fileName = path.substringAfterLast('/')
+        val extension = fileName.substringAfterLast('.', "").lowercase()
+        return (extension.isNotEmpty() && extension in extensions) || fileName in filenames
+    }
+}
+
+data class PluginLanguageServer(
+    val pluginId: String,
+    val localId: String,
+    val name: LocalizedText,
+    val languageId: String,
+    val extensions: List<String>,
+    val filenames: List<String>,
+    val command: List<String>,
+    val initializationOptions: JsonObject?,
+    val settings: JsonObject,
+    val install: List<String>?
+) {
+    val key: String get() = pluginContributionName(pluginId, localId)
+}
 
 data class PluginWorkspaceTool(
     val pluginId: String,
@@ -66,9 +131,19 @@ data class PluginUiEntry(
     val icon: String,
     val page: PluginPage? = null,
     val handler: String? = null,
-    val confirm: Boolean = false
+    val confirm: Boolean = false,
+    val whenFilter: PluginUiEntryWhenRef? = null
 ) {
     val key: String get() = pluginContributionName(pluginId, localId)
+
+    /** 没有过滤条件时始终显示；有过滤条件时按当前编辑器文件的扩展名/文件名匹配。 */
+    fun matches(path: String?): Boolean {
+        val filter = whenFilter ?: return true
+        if (path.isNullOrBlank()) return false
+        val fileName = path.substringAfterLast('/')
+        val extension = fileName.substringAfterLast('.', "").lowercase()
+        return (extension.isNotEmpty() && extension in filter.extensions) || fileName in filter.filenames
+    }
 
     val kind: PluginUiEntryKind
         get() = when {
@@ -236,6 +311,9 @@ data class PluginContent(
     val icon: PluginIcon? = null,
     val skills: List<PluginSkill> = emptyList(),
     val agents: List<PluginAgent> = emptyList(),
+    val languages: List<PluginLanguage> = emptyList(),
+    val completions: List<PluginCompletion> = emptyList(),
+    val languageServers: List<PluginLanguageServer> = emptyList(),
     val workspaceTools: List<PluginWorkspaceTool> = emptyList(),
     val uiEntries: List<PluginUiEntry> = emptyList(),
     val runtime: PluginRuntime? = null,
@@ -250,6 +328,7 @@ data class PluginContent(
     val overlay: PluginOverlayDefinition? = null,
     val backup: PluginBackupDefinition? = null,
     val modelAccess: PluginModelAccessDefinition? = null,
+    val themes: List<PluginTheme> = emptyList(),
     val configPage: PluginPage? = null
 )
 
@@ -258,24 +337,65 @@ sealed interface ContentLoadResult {
     data class Failed(val errors: List<PluginError>) : ContentLoadResult
 }
 
-/**
- * 读取清单引用的 Markdown 贡献文件并转换成技能 / 子代理定义。
- * 预览（暂存目录）与加载已安装插件共用这一份校验，保证装进去的和读出来的是同一套规则。
- */
+/** 加载清单引用的贡献；已安装主题由宿主私有代际提供数据。 */
 object PluginContentLoader {
+    /** 技能 / 子代理 Markdown 等纯文本贡献的单文件上限。 */
     const val MAX_CONTENT_BYTES = 512 * 1024
+
+    /** 页面 HTML 与运行时入口的单文件上限：允许单文件内联的构建产物（vite 等单文件输出）。 */
+    const val MAX_PAGE_BYTES = 2 * 1024 * 1024
     const val MAX_SCHEMA_BYTES = 256 * 1024
-    const val MAX_RUNTIME_BYTES = 512 * 1024
+    const val MAX_RUNTIME_BYTES = 2 * 1024 * 1024
     const val MAX_MCP_BYTES = 256 * 1024
     const val MAX_ICON_BYTES = 256 * 1024
+    const val MAX_GRAMMAR_BYTES = 2 * 1024 * 1024
+    const val MAX_COMPLETION_BYTES = 256 * 1024
 
     private val WHITESPACE = Regex("\\s+")
 
-    fun load(dir: File, manifest: PluginManifest, installRevision: String? = null): ContentLoadResult {
+    fun load(
+        dir: File,
+        manifest: PluginManifest,
+        installRevision: String? = null,
+        readTheme: (PluginContributionRef) -> ThemePackSpec? = { ThemePackAssetReader.read(dir, it.file) }
+    ): ContentLoadResult {
         val errors = mutableListOf<PluginError>()
         val icon = manifest.icon?.let { loadIcon(dir, it, errors) }
+        val themes = manifest.themes.mapNotNull { ref ->
+            val spec = try {
+                readTheme(ref)
+            } catch (_: IOException) {
+                null
+            }
+            if (spec == null) {
+                errors += PluginError(PluginErrorCode.CONTENT_INVALID, ref.file)
+                null
+            } else {
+                PluginTheme(manifest.id, ref.id, spec, installRevision)
+            }
+        }
         val skills = manifest.skills.mapNotNull { loadSkill(dir, manifest.id, it, errors) }
         val agents = manifest.agents.mapNotNull { loadAgent(dir, manifest.id, it, errors) }
+        val languages = manifest.languages.mapNotNull {
+            loadLanguage(dir, manifest.id, manifest.version.toString(), it, errors)
+        }
+        val completions = manifest.completions.mapNotNull {
+            loadCompletion(dir, manifest.id, manifest.version.toString(), it, errors)
+        }
+        val languageServers = manifest.languageServers.map { server ->
+            PluginLanguageServer(
+                pluginId = manifest.id,
+                localId = server.id,
+                name = server.name,
+                languageId = server.languageId,
+                extensions = server.extensions,
+                filenames = server.filenames,
+                command = server.command,
+                initializationOptions = server.initializationOptions,
+                settings = server.settings,
+                install = server.install
+            )
+        }
         val workspaceTools = manifest.workspaceTools.map {
             loadWorkspaceTool(dir, manifest.id, manifest.version.toString(), it, errors)
         }
@@ -388,6 +508,9 @@ object PluginContentLoader {
                     icon = icon,
                     skills = skills,
                     agents = agents,
+                    languages = languages,
+                    completions = completions,
+                    languageServers = languageServers,
                     workspaceTools = workspaceTools,
                     uiEntries = uiEntries,
                     runtime = runtime,
@@ -402,6 +525,7 @@ object PluginContentLoader {
                     overlay = overlay,
                     backup = backup,
                     modelAccess = modelAccess,
+                    themes = themes,
                     configPage = configPage
                 )
             )
@@ -423,6 +547,62 @@ object PluginContentLoader {
             return null
         }
         return PluginIcon(file = file)
+    }
+
+    private fun loadLanguage(
+        dir: File,
+        pluginId: String,
+        pluginVersion: String,
+        ref: PluginLanguageRef,
+        errors: MutableList<PluginError>
+    ): PluginLanguage? {
+        val file = File(dir, ref.grammar)
+        val inside = file.canonicalFile.toPath().startsWith(dir.canonicalFile.toPath())
+        if (!inside || !file.isFile) {
+            errors += PluginError(PluginErrorCode.FILE_MISSING, ref.grammar)
+            return null
+        }
+        if (file.length() > MAX_GRAMMAR_BYTES) {
+            errors += PluginError(PluginErrorCode.CONTENT_INVALID, "${ref.grammar}: too large")
+            return null
+        }
+        return PluginLanguage(
+            pluginId = pluginId,
+            localId = ref.id,
+            name = ref.name,
+            scopeName = ref.scopeName,
+            grammarFile = file,
+            extensions = ref.extensions,
+            filenames = ref.filenames,
+            pluginVersion = pluginVersion
+        )
+    }
+
+    private fun loadCompletion(
+        dir: File,
+        pluginId: String,
+        pluginVersion: String,
+        ref: PluginCompletionRef,
+        errors: MutableList<PluginError>
+    ): PluginCompletion? {
+        val file = File(dir, ref.file)
+        val inside = file.canonicalFile.toPath().startsWith(dir.canonicalFile.toPath())
+        if (!inside || !file.isFile) {
+            errors += PluginError(PluginErrorCode.FILE_MISSING, ref.file)
+            return null
+        }
+        if (file.length() > MAX_COMPLETION_BYTES) {
+            errors += PluginError(PluginErrorCode.CONTENT_INVALID, "${ref.file}: too large")
+            return null
+        }
+        return PluginCompletion(
+            pluginId = pluginId,
+            localId = ref.id,
+            wordsFile = file,
+            extensions = ref.extensions,
+            filenames = ref.filenames,
+            pluginVersion = pluginVersion
+        )
     }
 
     private fun loadMcp(
@@ -567,7 +747,7 @@ object PluginContentLoader {
             errors += PluginError(PluginErrorCode.CONTENT_INVALID, "${ref.pageFile}: workspace tool page must be html")
         } else if (!inside || !file.isFile) {
             errors += PluginError(PluginErrorCode.FILE_MISSING, ref.pageFile)
-        } else if (file.length() > MAX_CONTENT_BYTES) {
+        } else if (file.length() > MAX_PAGE_BYTES) {
             errors += PluginError(PluginErrorCode.CONTENT_INVALID, "${ref.pageFile}: too large")
         }
         return PluginWorkspaceTool(
@@ -598,7 +778,7 @@ object PluginContentLoader {
             errors += PluginError(PluginErrorCode.FILE_MISSING, ref.page)
             return null
         }
-        if (file.length() > MAX_CONTENT_BYTES) {
+        if (file.length() > MAX_PAGE_BYTES) {
             errors += PluginError(PluginErrorCode.CONTENT_INVALID, "${ref.page}: too large")
             return null
         }
@@ -635,7 +815,8 @@ object PluginContentLoader {
             icon = ref.icon,
             page = page,
             handler = ref.handler,
-            confirm = ref.confirm
+            confirm = ref.confirm,
+            whenFilter = ref.whenFilter
         )
     }
 
@@ -655,7 +836,7 @@ object PluginContentLoader {
             errors += PluginError(PluginErrorCode.FILE_MISSING, page)
             return null
         }
-        if (file.length() > MAX_CONTENT_BYTES) {
+        if (file.length() > MAX_PAGE_BYTES) {
             errors += PluginError(PluginErrorCode.CONTENT_INVALID, "$page: too large")
             return null
         }
@@ -687,7 +868,7 @@ object PluginContentLoader {
             errors += PluginError(PluginErrorCode.FILE_MISSING, relativePath)
             return null
         }
-        if (file.length() > MAX_CONTENT_BYTES) {
+        if (file.length() > MAX_PAGE_BYTES) {
             errors += PluginError(PluginErrorCode.CONTENT_INVALID, "$relativePath: too large")
             return null
         }

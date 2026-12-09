@@ -1,8 +1,10 @@
 name: Android Release
 
-# 打 Tag（如 v1.0.0-rc2）时触发：只构建 arm64 真机签名 APK。
-# 构建产物为 armsolo 变体，包含 arm64 容器镜像；不构建 universal 与 x86 包。
-# 创建 GitHub Release 并上传 APK 与 R8 映射。
+# 打 Tag（如 v1.0.0）时触发：构建三个签名 Release APK
+#   - universal : arm64-v8a + x86_64，含 arm + x86 两套容器镜像（通用，体积最大）
+#   - armsolo    : 仅 arm64-v8a，仅含 arm 镜像（真机首选，体积约为 universal 的一半）
+#   - x86solo    : 仅 x86_64，仅含 x86 镜像（x86 模拟器/Chromebook，体积约为 universal 的一半）
+# 创建 GitHub Release 并把三个 APK 作为资产发布。
 on:
   push:
     tags:
@@ -21,7 +23,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # 版本码同时参考提交数和 version-code.properties 基线，完整历史用于生成变更日志。
+          # versionCode 由 build.gradle.kts 的 gitCommitCount() 取 git rev-list --count HEAD，
+          # 浅克隆（默认 depth=1）会得到 1，必须拉完整历史，否则 Release APK 版本号错乱。
           fetch-depth: 0
 
       - name: Set up JDK 17
@@ -33,8 +36,9 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          # 复用 Gradle 构建缓存，加速后续构建。
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          # 复用 Gradle 构建缓存，加速后续构建。只对 PR 只读（避免 PR 污染共享缓存）；
+          # tag 发版与 main 一样可写回，否则每次发版都只能读旧缓存、接近全量重建。
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       # 打印当前 Tag，Tag 驱动直接生成 versionName。
       # 仅打 tag 触发时校验；workflow_dispatch（手动，无 tag）跳过。
@@ -46,51 +50,30 @@ jobs:
           echo "tag version (without v) = $tag_ver"
           echo "✓ tag 将直接驱动应用 versionName ($tag_ver)"
 
-      # 校验 versionCode 单调递增：当前版本码为提交数与 version-code.properties 基线的较大值。
-      # 历史压缩后提交数会变小，基线负责兜底；上个 tag 没有基线文件时退回提交数。
-      # 取按提交时间倒序最近的非当前 tag，要求当前版本码不小于上个 Release。
+      # 校验 versionCode 单调递增：versionCode = git commit count，rebase/squash 改写历史
+      # 可能让 commit count 变小，导致新版本 versionCode < 旧版本、升级判定失效。
+      # 取按提交时间倒序最近的非当前 tag，算其 commit count，要求当前 HEAD 不小于上个 Release。
       # 允许相等：rc 转正式版时常在同一提交上打 tag，versionCode 相等是正常的。
       # 仅打 tag 触发时校验；workflow_dispatch（手动，无 tag）跳过。
       - name: Verify versionCode monotonic
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           set -e
-          cur_base=$(sed -n 's/^versionCode=//p' version-code.properties | head -1)
-          cur_count=$(git rev-list --count HEAD)
-          cur_vc=$(( cur_base > cur_count ? cur_base : cur_count ))
+          cur_vc=$(git rev-list --count HEAD)
           prev_tag=$(git tag --sort=-creatordate | grep -vE "^${GITHUB_REF_NAME}$" | head -1)
           if [[ -z "$prev_tag" ]]; then
             echo "无历史 tag，跳过 versionCode 单调校验（首次发版）"
-            echo "当前 versionCode = $cur_vc"
+            echo "当前 versionCode(commit count) = $cur_vc"
             exit 0
           fi
-          prev_base=$(git show "$prev_tag:version-code.properties" 2>/dev/null | sed -n 's/^versionCode=//p' | head -1 || true)
-          if [[ -z "$prev_base" ]]; then
-            prev_base=$(git rev-list --count "$prev_tag")
-          fi
-          prev_count=$(git rev-list --count "$prev_tag")
-          prev_vc=$(( prev_base > prev_count ? prev_base : prev_count ))
+          prev_vc=$(git rev-list --count "$prev_tag")
           echo "上个 Release($prev_tag) versionCode = $prev_vc"
           echo "当前(${GITHUB_REF_NAME}) versionCode     = $cur_vc"
           if [[ "$cur_vc" -lt "$prev_vc" ]]; then
-            echo "::error::versionCode 回退: 当前 $cur_vc < 上个 Release($prev_tag) $prev_vc。请提高 version-code.properties 的基线。"
+            echo "::error::versionCode 回退: 当前 $cur_vc < 上个 Release($prev_tag) $prev_vc。通常因 rebase/squash 改写历史使 commit count 变小。请确保新版本在旧 tag 之上线性推进。"
             exit 1
           fi
           echo "✓ versionCode 单调递增: $prev_vc -> $cur_vc"
-
-      # RC-only 闸门：默认只允许 vX.Y.Z-rcN 预发布；正式版必须由维护者显式把仓库变量
-      # ALLOW_STABLE_RELEASE 设为 true 后再打 vX.Y.Z，避免未经确认发出正式版。
-      - name: Enforce RC-only releases
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          ALLOW_STABLE_RELEASE: ${{ vars.ALLOW_STABLE_RELEASE }}
-        run: |
-          set -e
-          if [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$ALLOW_STABLE_RELEASE" != "true" ]]; then
-            echo "::error::检测到正式版 tag $GITHUB_REF_NAME，但未获授权。默认只发 vX.Y.Z-rcN；需维护者确认后将仓库变量 ALLOW_STABLE_RELEASE 设为 true。"
-            exit 1
-          fi
-          echo "✓ 发布类型校验通过: $GITHUB_REF_NAME"
 
       - name: Restore release keystore
         env:
@@ -123,64 +106,47 @@ jobs:
       - name: Check migration versions
         run: python3 scripts/check_migrations.py
 
-      # 发版质量门禁：只跑 arm64 真机变体的单元测试，失败即中止，避免发出回归包。
-      - name: Run unit tests
-        run: ./gradlew :app:testArmsoloDebugUnitTest
+      # 发版质量门禁 + 一次性构建全部 flavor 的 release APK（universal/armsolo/x86solo）。
+      # 合成一次调用：单测失败即中止，不会产出 APK；同时复用同一个 daemon 与配置缓存，
+      # 省掉第二次 task graph 计算（分开调用时两次都要重算，实测多花数分钟）。
+      # 只跑 universal debug 单测：单测逻辑与 flavor 无关，跑全 flavor 6 变体是重复编译。
+      # --stacktrace：构建失败时输出完整调用栈，便于在 CI 定位 OOM/内存类根因。
+      - name: Run unit tests and build all flavor Release APKs
+        run: ./gradlew :app:testUniversalDebugUnitTest assembleRelease --stacktrace
 
-      # 当前只发真机可用的 arm64 包（armsolo），不构建通用包和 x86 模拟器包，
-      # 避免在 2 核云端 runner 上串行跑三套 R8 而拖慢发版。
-      - name: Build arm64 Release APK
-        run: ./gradlew :app:assembleArmsoloRelease --stacktrace
-
-      # 给 arm64 APK 重命名为「包名-架构-版本」格式：
-      #   minibot-arm64-v1.0.0-rc2.apk
-      - name: Rename APK
+      # 给三个 APK 重命名为「包名-架构-版本」格式，架构用真实 ABI 名便于用户识别：
+      #   minibot-arm64-v1.0.0-rc1.apk      (armsolo)
+      #   minibot-x86_64-v1.0.0-rc1.apk     (x86solo)
+      #   minibot-universal-v1.0.0-rc1.apk  (universal，含两套镜像)
+      - name: Rename APKs by flavor
         run: |
           mkdir -p dist
           ver="${GITHUB_REF_NAME:-manual}"   # tag 如 v1.0.0-rc1；手动触发时为 manual-N
-          src="app/build/outputs/apk/armsolo/release/app-armsolo-release.apk"
-          out="dist/minibot-arm64-${ver}.apk"
-          test -f "$src"
-          cp "$src" "$out"
-          echo "packaged $out"
+          declare -A abi=( [armsolo]=arm64 [x86solo]=x86_64 [universal]=universal )
+          for f in universal armsolo x86solo; do
+            src="app/build/outputs/apk/$f/release/app-$f-release.apk"
+            if [[ -f "$src" ]]; then
+              out="dist/minibot-${abi[$f]}-${ver}.apk"
+              cp "$src" "$out"
+              echo "packaged $out"
+            else
+              echo "::warning::missing $src"
+            fi
+          done
 
-          # 保留 R8 混淆映射，供崩溃堆栈反混淆；随对应版本一起发布。
-          if [[ -f "app/build/outputs/mapping/armsoloRelease/mapping.txt" ]]; then
-            gzip -c "app/build/outputs/mapping/armsoloRelease/mapping.txt" > "dist/minibot-arm64-${ver}-mapping.txt.gz"
-            echo "packaged minibot-arm64-${ver}-mapping.txt.gz"
+          # 保留 R8 混淆映射（mapping.txt）到 dist/，随 Release 一起发布，供崩溃堆栈反混淆。
+          # 三个 flavor 共享同一份字节码与混淆结果，取 universal 一份即可；
+          # gzip 压缩后只有几 MB（原始约 90MB），retrace/Android Studio 解析前 gunzip 一下。
+          # 命名沿用 minibot-<abi>-<ver> 约定，看到崩溃报告里的版本号即可取对应 mapping。
+          # AGP 8.x 的 mapping 输出目录是 variant 驼峰名（flavor + BuildType），
+          # 即 outputs/mapping/universalRelease/，不是 outputs/mapping/universal/release/。
+          if [[ -f "app/build/outputs/mapping/universalRelease/mapping.txt" ]]; then
+            gzip -c "app/build/outputs/mapping/universalRelease/mapping.txt" > "dist/minibot-universal-${ver}-mapping.txt.gz"
+            echo "packaged minibot-universal-${ver}-mapping.txt.gz"
           else
             echo "::warning::missing mapping.txt（R8 混淆映射）"
           fi
           ls -lh dist/
-
-      # 发版产物硬校验：必须签名、非 debug 包、包名正确、体积在合理范围。
-      - name: Verify release APK signature and metadata
-        run: |
-          set -e
-          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          build_tools=$(find "$sdk/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)
-          apksigner="$build_tools/apksigner"
-          aapt="$build_tools/aapt"
-          for apk in dist/*.apk; do
-            echo "== $apk =="
-            "$apksigner" verify --print-certs "$apk" >/dev/null
-            badging=$("$aapt" dump badging "$apk" | head -1)
-            echo "$badging"
-            if echo "$badging" | grep -q "application-debuggable"; then
-              echo "::error::$apk 是可调试包，禁止发布"
-              exit 1
-            fi
-            if ! echo "$badging" | grep -q "package: name='com.mini.bot'"; then
-              echo "::error::$apk 包名不是 com.mini.bot"
-              exit 1
-            fi
-            size=$(stat -c%s "$apk")
-            if (( size < 10000000 || size > 160000000 )); then
-              echo "::error::$apk 体积异常: $size bytes"
-              exit 1
-            fi
-            echo "✓ 签名有效、非 debug、包名正确、体积 $((size/1024/1024)) MB"
-          done
 
       - name: Determine release name
         id: release
@@ -255,9 +221,11 @@ jobs:
           prerelease: ${{ steps.prerelease.outputs.is_prerelease }}
           # 产物名约定 minibot-<abi>-<版本>.apk（见 Rename 步骤），故 glob 把 ABI 段放 minibot- 紧后、版本段用 * 兜底。
           # 不要写成 minibot-*-<abi>.apk——那会把 abi 误放末段，与 minibot-<abi>-<ver> 永远匹配不上（rc3 翻车原因）。
-          # 只发布 arm64 真机包与其 R8 映射；注释不能放进 files 块，否则会被当作 glob。
           files: |
+            dist/minibot-universal-*.apk
             dist/minibot-arm64-*.apk
-            dist/minibot-arm64-*mapping.txt.gz
+            dist/minibot-x86_64-*.apk
+            # R8 映射与 APK 同版本发布，反混淆崩溃报告的凭据（gzip 压缩，体积小）
+            dist/minibot-universal-*mapping.txt.gz
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

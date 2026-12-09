@@ -91,9 +91,73 @@
       "engines": { "pluginApi": "^1.0.0" },
       "runtime": { "type": "javascript", "entry": "dist/main.js" },
       "contributes": { "executionBackends": [{ "id": "defaults", "title": "Defaults", "capabilities": {}, "handlers": { "fs": "backend.fs", "exec": "backend.exec" } }] }
+    },
+    {
+      "manifestVersion": 1, "id": "community.theme-pack", "name": "Theme Pack", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Static appearance", "license": "MIT", "engines": { "pluginApi": "^1.0.0" },
+      "icon": "images/logo.webp",
+      "contributes": { "themes": [{ "id": "paper", "file": "themes/paper.json" }, { "id": "night", "file": "themes/night.JSON" }] }
+    },
+    {
+      "manifestVersion": 1,
+      "id": "community.http-hook",
+      "name": "HTTP Hook",
+      "version": "1.0.0",
+      "publisher": "community",
+      "repository": "https://example.com/community/demo-kit",
+      "description": "Transform provider HTTP requests with agent.http.before",
+      "license": "MIT",
+      "engines": { "pluginApi": "^1.0.0" },
+      "runtime": { "type": "javascript", "entry": "dist/main.js" },
+      "contributes": {
+        "hooks": [
+          { "id": "redact", "event": "agent.http.before", "handler": "hooks.redact", "mode": "transform" }
+        ]
+      }
+    },
+    {
+      "manifestVersion": 1,
+      "id": "community.lsp-gopls",
+      "name": "Gopls LSP",
+      "version": "1.0.0",
+      "publisher": "community",
+      "repository": "https://example.com/community/lsp-gopls",
+      "description": "Registers gopls as a local language server",
+      "license": "MIT",
+      "engines": { "pluginApi": "^1.1.0" },
+      "contributes": {
+        "languageServers": [
+          {
+            "id": "gopls",
+            "name": { "default": "Gopls", "zh-CN": "Gopls" },
+            "languageId": "go",
+            "extensions": ["go"],
+            "filenames": ["go.work"],
+            "command": ["gopls", "serve"],
+            "initializationOptions": { "usePlaceholders": true },
+            "settings": { "gopls": { "staticcheck": true } }
+          }
+        ]
+      }
     }
   ],
   "invalidManifests": [
+    {
+      "manifestVersion": 1, "id": "community.theme-runtime", "name": "Theme With Runtime", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Theme must not have a runtime", "license": "MIT", "engines": { "pluginApi": "^1.0.0" },
+      "runtime": { "type": "javascript", "entry": "main.js" },
+      "contributes": { "themes": [{ "id": "paper", "file": "themes/paper.json" }] }
+    },
+    {
+      "manifestVersion": 1, "id": "community.theme-mixed", "name": "Mixed Theme", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Theme contributions must stand alone", "license": "MIT", "engines": { "pluginApi": "^1.0.0" },
+      "contributes": { "themes": [{ "id": "paper", "file": "themes/paper.json" }], "skills": [] }
+    },
+    {
+      "manifestVersion": 1, "id": "community.theme-duplicates", "name": "Duplicate Theme IDs", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Theme IDs must be unique", "license": "MIT", "engines": { "pluginApi": "^1.0.0" },
+      "contributes": { "themes": [{ "id": "paper", "file": "themes/paper.json" }, { "id": "paper", "file": "themes/night.json" }] }
+    },
+    {
+      "manifestVersion": 1, "id": "community.theme-unsafe", "name": "Unsafe Theme Path", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Theme paths must stay inside the archive", "license": "MIT", "engines": { "pluginApi": "^1.0.0" },
+      "contributes": { "themes": [{ "id": "paper", "file": "themes/../paper.json" }] }
+    },
     {
       "manifestVersion": 1, "id": "community.old-backend-name", "name": "Old Backend Name", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Backend name instead of title", "license": "MIT", "engines": { "pluginApi": "^1.0.0" }, "runtime": { "type": "javascript", "entry": "dist/main.js" },
       "contributes": { "executionBackends": [{ "id": "remote", "name": "Remote", "handlers": { "fs": "backend.fs", "exec": "backend.exec" } }] }
@@ -141,6 +205,31 @@
     {
       "manifestVersion": 1, "id": "community.missing-runtime", "name": "Missing Runtime", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Runtime contributions require runtime", "license": "MIT", "engines": { "pluginApi": "^1.0.0" },
       "contributes": { "executionBackends": [{ "id": "remote", "title": "Remote", "handlers": { "fs": "backend.fs", "exec": "backend.exec" } }] }
+    },
+    {
+      "manifestVersion": 1, "id": "community.lsp-duplicate-id", "name": "Duplicate LSP IDs", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Language server IDs must be unique", "license": "MIT", "engines": { "pluginApi": "^1.1.0" },
+      "contributes": { "languageServers": [
+        { "id": "gopls", "name": "Gopls", "languageId": "go", "extensions": ["go"], "command": ["gopls", "serve"] },
+        { "id": "gopls", "name": "Gopls Again", "languageId": "go", "extensions": ["go"], "command": ["gopls", "serve"] }
+      ] }
+    },
+    {
+      "manifestVersion": 1, "id": "community.lsp-absolute-command", "name": "Absolute LSP Command", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "LSP commands must come from PATH", "license": "MIT", "engines": { "pluginApi": "^1.1.0" },
+      "contributes": { "languageServers": [
+        { "id": "gopls", "name": "Gopls", "languageId": "go", "extensions": ["go"], "command": ["/usr/bin/gopls", "serve"] }
+      ] }
+    },
+    {
+      "manifestVersion": 1, "id": "community.lsp-relative-arg", "name": "Relative LSP Argument", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "LSP arguments must not reference paths", "license": "MIT", "engines": { "pluginApi": "^1.1.0" },
+      "contributes": { "languageServers": [
+        { "id": "gopls", "name": "Gopls", "languageId": "go", "extensions": ["go"], "command": ["gopls", "./server"] }
+      ] }
+    },
+    {
+      "manifestVersion": 1, "id": "community.lsp-no-match", "name": "No LSP Match", "version": "1.0.0", "publisher": "community", "repository": "https://example.com/community/demo-kit", "description": "Language servers must match at least one file", "license": "MIT", "engines": { "pluginApi": "^1.1.0" },
+      "contributes": { "languageServers": [
+        { "id": "gopls", "name": "Gopls", "languageId": "go", "command": ["gopls", "serve"] }
+      ] }
     }
   ]
 }

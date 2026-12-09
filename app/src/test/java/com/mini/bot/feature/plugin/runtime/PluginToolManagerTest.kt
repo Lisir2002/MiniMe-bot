@@ -1,6 +1,7 @@
 package com.mini.bot.feature.plugin.runtime
 
 import android.content.Context
+import com.mini.bot.feature.agent.domain.container.ExecutionBackendRegistry
 import com.mini.bot.feature.agent.domain.tool.ToolRegistry
 import com.mini.bot.feature.plugin.data.PluginRecord
 import com.mini.bot.feature.plugin.domain.InstalledPlugin
@@ -11,6 +12,7 @@ import com.mini.bot.feature.plugin.domain.PluginManifest
 import com.mini.bot.feature.plugin.domain.PluginRuntime
 import com.mini.bot.feature.plugin.domain.PluginStatus
 import com.mini.bot.feature.plugin.overlay.PluginOverlayManager
+import com.mini.bot.feature.workspace.data.repository.WorkspaceRepository
 import io.mockk.Called
 import io.mockk.every
 import io.mockk.mockk
@@ -31,7 +33,9 @@ class PluginToolManagerTest {
         runtime = runtime,
         terminalRunner = terminalRunner,
         modelService = modelService,
-        overlayManager = overlayManager
+        overlayManager = overlayManager,
+        executionBackendRegistry = mockk<ExecutionBackendRegistry>(relaxed = true),
+        workspaceRepository = mockk<WorkspaceRepository>(relaxed = true)
     )
     private val syncMethod = PluginToolManager::class.java.getDeclaredMethod(
         "sync",

@@ -1,7 +1,11 @@
 import { emitWorkflowEvent, hostCall, sessions, workspaces } from '@jieapi/plugin-sdk';
 import type {
-  MiniBotErrorCode,
+  AgentHttpBeforePayload,
+  AicodeErrorCode,
   AppInfo,
+  ChatMessageDisplayHookPayload,
+  ChatMessageDisplayHookResult,
+  ChatMessageDisplayReplacement,
   ExecutionBackendExecParams,
   ExecutionBackendFsOp,
   ExecutionBackendFsParams,
@@ -14,7 +18,12 @@ import type {
   HostMethod,
   HostParamsOf,
   HostResultOf,
+  ObservedChatMode,
   OkResult,
+  PluginLanguageServerRef,
+  ThemePackSpec,
+  ThemePackTerminal,
+  ThemePluginManifest,
   TipResult,
   WorkflowCapabilities,
   WorkflowCompactParams,
@@ -29,6 +38,112 @@ import type {
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type Assert<T extends true> = T;
+
+export type ThemeManifestNoRuntime = Assert<Equal<ThemePluginManifest['runtime'], undefined>>;
+export type ThemeManifestContribution = Assert<Equal<keyof ThemePluginManifest['contributes'], 'themes'>>;
+export type ThemeTerminalAnsiLength = Assert<Equal<ThemePackTerminal['ansi']['length'], 16>>;
+export const iconTheme = {
+  schemaVersion: 1,
+  name: '纸庭',
+  iconColors: { light: { selected: '#9A5038' } }
+} satisfies ThemePackSpec;
+
+/** `contributes.languageServers`：命令从容器 PATH 解析，JSON 参数为普通对象。 */
+export const goplsServer = {
+  id: 'gopls',
+  name: { default: 'Gopls', 'zh-CN': 'Gopls' },
+  languageId: 'go',
+  extensions: ['go'],
+  filenames: ['go.work'],
+  command: ['gopls', 'serve'],
+  initializationOptions: { usePlaceholders: true },
+  settings: { gopls: { staticcheck: true } }
+} satisfies PluginLanguageServerRef;
+
+/** `agent.http.before`：仅内置对话生成请求带完整关联字段。 */
+export const httpBeforeMainPayload = {
+  runId: 'run-1',
+  sessionId: 'session-1',
+  scope: 'main',
+  agentName: null,
+  mode: 'BUILD',
+  requestId: 'request-1',
+  url: 'https://api.example.com/v1/chat/completions',
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: '{"messages":[]}'
+} satisfies AgentHttpBeforePayload;
+
+/** 子代理请求的公共字段同样来自运行上下文。 */
+export const httpBeforeSubagentPayload = {
+  ...httpBeforeMainPayload,
+  scope: 'subagent',
+  agentName: 'researcher',
+  mode: 'PLAN'
+} satisfies AgentHttpBeforePayload;
+
+/** 辅助请求没有可信生成上下文，关联字段显式均为 null。 */
+export const httpBeforeAuxiliaryPayload = {
+  runId: null,
+  sessionId: null,
+  scope: null,
+  agentName: null,
+  mode: null,
+  requestId: null,
+  url: 'https://api.example.com/v1/chat/completions',
+  method: 'POST',
+  headers: {},
+  body: '{}'
+} satisfies AgentHttpBeforePayload;
+
+export type AgentHttpBeforeScope = Assert<
+  Equal<AgentHttpBeforePayload['scope'], 'main' | 'subagent' | null>
+>;
+export type AgentHttpBeforeRequestFields = Assert<
+  Equal<
+    Pick<AgentHttpBeforePayload, 'runId' | 'sessionId' | 'agentName' | 'mode' | 'requestId'>,
+    {
+      runId: string | null;
+      sessionId: string | null;
+      agentName: string | null;
+      mode: ObservedChatMode | null;
+      requestId: string | null;
+    }
+  >
+>;
+export type AgentHttpBeforeWireFields = Assert<
+  Equal<
+    Pick<AgentHttpBeforePayload, 'url' | 'method' | 'headers' | 'body'>,
+    { url: string; method: string; headers: Record<string, string>; body: string }
+  >
+>;
+
+/** `chat.message.display`：只接受结构化还原。 */
+export const chatDisplayPayload = {
+  sessionId: 'session-1',
+  messageId: 'message-1',
+  text: 'call {{MINIBOT_REDACT:demo.hooks:phone_1}}'
+} satisfies ChatMessageDisplayHookPayload;
+
+export type ChatDisplayPayloadFields = Assert<
+  Equal<keyof ChatMessageDisplayHookPayload, 'sessionId' | 'messageId' | 'text'>
+>;
+
+export const chatDisplayMultiResult = {
+  replacements: [
+    {
+      token: '{{MINIBOT_REDACT:demo.hooks:phone_1}}',
+      text: '13800138000'
+    } satisfies ChatMessageDisplayReplacement
+  ]
+} satisfies ChatMessageDisplayHookResult;
+
+export type ChatDisplayResultFields = Assert<
+  Equal<keyof ChatMessageDisplayHookResult, 'replacements' | 'logs'>
+>;
+export type ChatDisplayReplacementWire = Assert<
+  Equal<ChatMessageDisplayReplacement, { token: string; text: string }>
+>;
 
 // ---------------------------------------------------------------------------
 // 方法表
@@ -86,16 +201,16 @@ export type BackendFsOperations = Assert<Equal<ExecutionBackendFsOp,
 >>;
 export type SessionCursor = Assert<Equal<ExternalSessionPage['nextCursor'], JsonValue | undefined>>;
 export type BackendErrorCodes = Assert<
-  'BACKEND_NOT_FOUND' | 'WORKSPACE_INVALID' extends MiniBotErrorCode ? true : false
+  'BACKEND_NOT_FOUND' | 'WORKSPACE_INVALID' extends AicodeErrorCode ? true : false
 >;
 export type WorkflowErrorCodes = Assert<
-  'WORKFLOW_NOT_FOUND' | 'WORKFLOW_FAILED' extends MiniBotErrorCode ? true : false
+  'WORKFLOW_NOT_FOUND' | 'WORKFLOW_FAILED' extends AicodeErrorCode ? true : false
 >;
 export type ContainerInitializationErrorCode = Assert<
-  'CONTAINER_NOT_INITIALIZED' extends MiniBotErrorCode ? true : false
+  'CONTAINER_NOT_INITIALIZED' extends AicodeErrorCode ? true : false
 >;
 export type SessionSourceErrorCodes = Assert<
-  'SESSION_SOURCE_NOT_FOUND' | 'SESSION_SOURCE_INVALID' extends MiniBotErrorCode ? true : false
+  'SESSION_SOURCE_NOT_FOUND' | 'SESSION_SOURCE_INVALID' extends AicodeErrorCode ? true : false
 >;
 export type SessionsUpsertParams = Assert<
   Equal<

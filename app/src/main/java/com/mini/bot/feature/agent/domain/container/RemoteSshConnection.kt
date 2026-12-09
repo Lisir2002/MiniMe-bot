@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -59,6 +60,18 @@ private const val SFTP_IDLE_TIMEOUT_MS = 30_000L
 private const val SFTP_SWEEP_INTERVAL_MS = 5_000L
 
 /**
+ * SSH 建连超时。断网/换网后目标不可达时，没有上限的 TCP 握手会让重连长期挂起并占住连接锁；
+ * 30 秒为移动网络切换、DNS 冷解析和弱网留出余量，同时保证失败能及时反馈。
+ */
+private const val SSH_CONNECT_TIMEOUT_MS = 30_000
+
+/** 停止监督协程时等待其退出的上限，避免旧重连阻塞后续切换。 */
+private const val SSH_SUPERVISOR_STOP_TIMEOUT_MS = 5_000L
+
+/** SFTP 连接读超时：网络已断时，优雅关闭通道和读写不能无限等待对端响应。 */
+private const val SFTP_READ_TIMEOUT_MS = 30_000
+
+/**
  * 共享的 SSH 连接管理器：exec 用一条独立 sshj [SSHClient]（供 [RemoteSshEngine] 执行命令），
  * SFTP 用另一条独立 transport，在其上按需开多条 SFTP channel（见 [acquireSftp]）。两者隔离，
  * SFTP 的 Buffer 溢出不会拖垮命令通道。
@@ -79,6 +92,10 @@ class RemoteSshConnection @Inject constructor(
     @Volatile
     private var sshClient: SSHClient? = null
 
+    /** 正在建立（已创建 socket、尚未认证完成）的 exec / SFTP client，网络变化时强制中断。 */
+    private val inFlightConnectClient = AtomicReference<SSHClient?>(null)
+    private val inFlightSftpClient = AtomicReference<SSHClient?>(null)
+
     /**
      * SFTP 专用 transport：与 exec 各用一条 SSH 连接。sshj 的 SFTP 有间歇性 Buffer 溢出
      * （hierynomus/sshj#461），共用 transport 时崩溃会一并拖垮 Bash/终端；分开后只影响文件通道。
@@ -95,6 +112,7 @@ class RemoteSshConnection @Inject constructor(
     }
 
     private val mutex = Mutex()
+    private val reconnectMutex = Mutex()
     private val sftpLock = Mutex()
     private val credentialSyncMutex = Mutex()
     private val docsSyncMutex = Mutex()
@@ -122,6 +140,14 @@ class RemoteSshConnection @Inject constructor(
     /** 连接状态流，供 UI 显示指示器、工作区初始化等待连接就绪。 */
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
+    private val _pendingHostKey = MutableStateFlow<SshHostKeyPendingException?>(null)
+    /** 待用户确认的主机指纹（首次连接或指纹变化）；确认或拒绝后清空。 */
+    val pendingHostKey: StateFlow<SshHostKeyPendingException?> = _pendingHostKey.asStateFlow()
+
+    /** 用户拒绝过的指纹；同配置的自动重连不再重复弹窗，手动重连时清除。 */
+    @Volatile
+    private var dismissedHostKey: String? = null
+
     /** 重连成功后回调，供工作区重新加载。由 [startSupervisor] 注册。 */
     private var onReconnected: (suspend () -> Unit)? = null
     private var supervisorJob: Job? = null
@@ -140,21 +166,26 @@ class RemoteSshConnection @Inject constructor(
     var connectionGeneration: Long = 0L
         private set
 
-    /** 已注入凭证的工作区根（真实路径）；null 表示未注入，远程命令不附加凭证配置。 */
+    /**
+     * 当前连接上已成功注入凭证的工作区根集合（真实路径）。
+     * 每条命令按自己的 CWD 选择匹配的 includeIf；没有匹配时不下发凭据。
+     */
     @Volatile
-    var gitCredentialWorkspaceRoot: String? = null
-        private set
+    private var gitCredentialWorkspaceRoots: Set<String> = emptySet()
 
     suspend fun connect(config: RemoteConnectionConfig) = mutex.withLock {
         if (isConnected() && this.config == config) return@withLock
         val reconnecting = this.config != null
+        if (this.config != config) {
+            dismissedHostKey = null
+            _pendingHostKey.value = null
+        }
         disconnectInternal()
         this.config = config
         _connectionState.value = ConnectionState.CONNECTING
         try {
             withContext(Dispatchers.IO) {
-                val client = newSshClient(config)
-                sshClient = client
+                val client = newSshClient(config) { inFlightConnectClient.set(it) }
                 // 查远程真实 home（root 是 /root，普通用户是 /home/xxx），供文件工具展开 ~
                 runCatching {
                     val s = client.startSession()
@@ -168,15 +199,29 @@ class RemoteSshConnection @Inject constructor(
                     FileLogger.w(TAG, "SSH 连接断开: $reason, $info")
                     _connectionState.value = ConnectionState.DISCONNECTED
                 }
+                // 网络变化可能在 HOME 查询期间取消这次建连；被取消时不要把它挂成当前连接。
+                if (!inFlightConnectClient.compareAndSet(client, null)) {
+                    runCatching { client.socket?.close() }
+                    throw java.io.IOException("SSH 建连已取消")
+                }
+                sshClient = client
                 FileLogger.i(TAG, "SSH 已连接 ${config.host}:${config.port} as ${config.username}")
             }
             _connectionState.value = ConnectionState.CONNECTED
+            _pendingHostKey.value = null
+            dismissedHostKey = null
             if (reconnecting) {
                 runCatching { onReconnected?.invoke() }
                     .onFailure { FileLogger.w(TAG, "连接恢复后同步工作区状态失败", it) }
             }
-        } catch (e: Exception) {
+        } catch (e: CancellationException) {
+            inFlightConnectClient.set(null)
             _connectionState.value = ConnectionState.FAILED
+            throw e
+        } catch (e: Exception) {
+            inFlightConnectClient.set(null)
+            _connectionState.value = ConnectionState.FAILED
+            publishPendingHostKey()
             throw e
         }
     }
@@ -192,19 +237,79 @@ class RemoteSshConnection @Inject constructor(
         connect(cfg)
     }
 
-    suspend fun disconnect() = mutex.withLock {
-        disconnectInternal()
+    suspend fun disconnect() {
+        cancelInFlightConnect()
+        mutex.withLock {
+            disconnectInternal()
+            dismissedHostKey = null
+            _pendingHostKey.value = null
+        }
+    }
+
+    /** 网络切换/恢复时中断正在建立的连接，避免旧网络上的 TCP 握手占着连接锁直到超时。 */
+    fun cancelInFlightConnect() {
+        val exec = inFlightConnectClient.getAndSet(null)
+        val sftp = inFlightSftpClient.getAndSet(null)
+        runCatching { exec?.socket?.close() }
+        runCatching { sftp?.socket?.close() }
+        FileLogger.d(TAG, "取消在途 SSH 建连: exec=${exec != null}, sftp=${sftp != null}")
+        if (exec != null || sftp != null) {
+            FileLogger.i(TAG, "网络变化，已取消进行中的 SSH 建连")
+        }
     }
 
     private suspend fun disconnectInternal() {
+        FileLogger.d(TAG, "开始清理旧 SSH 连接")
         connectionGeneration++
+        // 网络已断时 sshj 的优雅关闭会等对端确认，而 socket 没有读超时会永久卡住；
+        // 先关底层 socket，让通道关闭和阻塞读立即失败。
+        runCatching { sshClient?.socket?.close() }
+        runCatching { sftpSshClient?.socket?.close() }
         // 与 ensureSftpTransport 共用 sftpLock，避免建连/重建与断开交错
         sftpLock.withLock { closeSftpTransport(failWaiters = true) }
         runCatching { sshClient?.disconnect() }
         sshClient = null
         remoteHome = null
-        gitCredentialWorkspaceRoot = null
+        gitCredentialWorkspaceRoots = emptySet()
         _connectionState.value = ConnectionState.DISCONNECTED
+        FileLogger.d(TAG, "旧 SSH 连接已清理")
+    }
+
+    private fun publishPendingHostKey() {
+        val pending = hostKeyVerifier.peekPending() ?: return
+        val identity = hostKeyIdentity(pending)
+        if (identity == dismissedHostKey) return
+        val current = _pendingHostKey.value
+        if (current != null && current.host == pending.host && current.port == pending.port &&
+            current.fingerprint == pending.fingerprint
+        ) {
+            return
+        }
+        _pendingHostKey.value = pending
+    }
+
+    private fun hostKeyIdentity(pending: SshHostKeyPendingException): String =
+        "${pending.host}:${pending.port}:${pending.fingerprint}"
+
+    /** 保存用户确认的主机指纹；调用方随后触发重连。 */
+    fun confirmPendingHostKey() {
+        val pending = _pendingHostKey.value ?: return
+        hostKeyStore.save(pending.host, pending.port, pending.fingerprint)
+        _pendingHostKey.value = null
+        dismissedHostKey = null
+        FileLogger.i(TAG, "已确认 SSH 主机指纹: ${pending.host}:${pending.port}")
+    }
+
+    /** 用户关闭弹窗：同一指纹不再自动弹出，点「重连」会重新询问。 */
+    fun rejectPendingHostKey() {
+        val pending = _pendingHostKey.value ?: return
+        dismissedHostKey = hostKeyIdentity(pending)
+        _pendingHostKey.value = null
+    }
+
+    /** 手动重连时清除拒绝记录，让指纹确认弹窗可以再次出现。 */
+    fun clearHostKeyDismissal() {
+        dismissedHostKey = null
     }
 
     /** 建立一条 SSH transport 并完成认证与保活（exec、SFTP、端口转发各建一条）。 */
@@ -212,6 +317,7 @@ class RemoteSshConnection @Inject constructor(
         config: RemoteConnectionConfig,
         onCreated: (SSHClient) -> Unit = {}
     ): SSHClient = SSHClient().apply {
+        connectTimeout = SSH_CONNECT_TIMEOUT_MS
         try {
             onCreated(this)
             addHostKeyVerifier(hostKeyVerifier)
@@ -414,7 +520,16 @@ class RemoteSshConnection @Inject constructor(
             ?.takeIf { it.isConnected && it.isAuthenticated }
             ?.let { return@withLock it }
         closeSftpTransport(failWaiters = false)
-        val client = withContext(Dispatchers.IO) { newSshClient(cfg) }
+        val client = withContext(Dispatchers.IO) {
+            try {
+                newSshClient(cfg) {
+                    it.timeout = SFTP_READ_TIMEOUT_MS
+                    inFlightSftpClient.set(it)
+                }
+            } finally {
+                inFlightSftpClient.set(null)
+            }
+        }
         sftpSshClient = client
         startSftpSweeper()
         client
@@ -472,18 +587,31 @@ class RemoteSshConnection @Inject constructor(
         runCatching { victim.client.close() }
     }
 
-    /** 若已配置但未连接，立即尝试重连一次。返回是否最终连通。供 App 回到前台时主动触发。 */
+    /**
+     * 若已配置但未连接，立即尝试重连一次。返回是否最终连通。供 App 回到前台时主动触发。
+     *
+     * 网络恢复、回前台与 supervisor 可能同时触发：用 [reconnectMutex] 合并，等待期间若已被
+     * 其它入口连上就直接成功，不再重复建链、也不把状态反复推回 CONNECTING。
+     */
     suspend fun tryReconnectIfDisconnected(): Boolean {
         val cfg = config ?: return false
         if (isConnected()) return true
-        _connectionState.value = ConnectionState.CONNECTING
-        return runCatching { connect(cfg) }
-            .onSuccess { FileLogger.i(TAG, "SSH 重连成功（前台触发）") }
-            .onFailure {
-                FileLogger.w(TAG, "SSH 重连失败（前台触发）", it)
+        return reconnectMutex.withLock {
+            if (isConnected()) return@withLock true
+            _connectionState.value = ConnectionState.CONNECTING
+            try {
+                connect(cfg)
+                FileLogger.i(TAG, "SSH 重连成功（前台触发）")
+                true
+            } catch (e: CancellationException) {
                 _connectionState.value = ConnectionState.FAILED
+                throw e
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "SSH 重连失败（前台触发）", e)
+                _connectionState.value = ConnectionState.FAILED
+                false
             }
-            .isSuccess
+        }
     }
 
     /**
@@ -517,18 +645,21 @@ class RemoteSshConnection @Inject constructor(
     }
 
     suspend fun stopSupervisor() {
-        supervisorJob?.cancelAndJoin()
+        supervisorJob?.let { job ->
+            if (withTimeoutOrNull(SSH_SUPERVISOR_STOP_TIMEOUT_MS) { job.cancelAndJoin() } == null) {
+                FileLogger.w(TAG, "等待旧 SSH 监督协程退出超时，可能有重连仍在进行")
+            }
+        }
         supervisorJob = null
         onReconnected = null
     }
 
     /**
-     * 更新 ~/workspace 符号链接指向当前选中工作区的远程路径，让 AI 用 ~/workspace/... 路径时
-     * Bash 命令（pwd 等）能直接访问到正确的工作区目录。应在工作区选中/初始化后调用。
+     * 旧版行为：把 ~/workspace 符号链接指向当前工作区。
      *
-     * `~/workspace` 已是真实目录时跳过（工作区根被配成了 `~/workspace` 的情况）：此时 `ln` 会把
-     * 链接建到该目录**内部**，形成自引用死循环，破坏整个工作区；跳过时命令链路会回退到真实路径。
+     * 命令已改为直接 cd 真实工作区路径，运行期不再调用本方法，也不再改写用户服务器上的链接。
      */
+    @Deprecated("Runs use the real workspace path as CWD; do not rewrite remote links")
     suspend fun updateWorkspaceSymlink(workspacePath: String) {
         val client = sshClient ?: return
         val ws = workspacePath.trimEnd('/')
@@ -881,7 +1012,7 @@ class RemoteSshConnection @Inject constructor(
                         }
                         writeRemoteFile(sftp, "$minibotDir/gitconfig.credential", credentialConfig.toByteArray(Charsets.UTF_8))
                     }
-                    gitCredentialWorkspaceRoot = wsRoot
+                    gitCredentialWorkspaceRoots = gitCredentialWorkspaceRoots + wsRoot
                     FileLogger.i(TAG, "已注入 git 凭据到远程 $minibotDir（限定 $wsRoot/）")
                     true
                 } catch (e: Exception) {
@@ -898,7 +1029,7 @@ class RemoteSshConnection @Inject constructor(
      */
     suspend fun removeGitCredentialConfig(): Boolean = credentialSyncMutex.withLock {
         // 先停用当前进程的环境注入；远程文件删除失败也不能继续使用旧凭据。
-        gitCredentialWorkspaceRoot = null
+        gitCredentialWorkspaceRoots = emptySet()
         val home = remoteHome ?: return@withLock false
         if (sshClient == null) return@withLock false
         val minibotDir = home.trimEnd('/') + "/.minibot"
@@ -922,15 +1053,32 @@ class RemoteSshConnection @Inject constructor(
     /**
      * 返回当前远程命令/交互终端都要继承的 Git 凭据配置环境。
      * 空字符串表示没有成功注入配置，调用方应保持服务器原有 Git 环境不变。
+     *
+     * [workspacePath] 非空时只在该路径属于已注入许可的工作区根（根目录或其子目录）时返回前缀；
+     * 其他工作区不继承凭据，避免后台任务跨项目携带 token。默认（null）保留旧调用语义。
      */
-    internal fun gitCredentialEnvironmentPrefix(): String {
-        val wsRoot = gitCredentialWorkspaceRoot?.trimEnd('/') ?: return ""
+    internal fun gitCredentialEnvironmentPrefix(workspacePath: String? = null): String {
+        val roots = gitCredentialWorkspaceRoots
+        if (roots.isEmpty()) return ""
+        val selected = if (workspacePath == null) {
+            roots.sorted()
+        } else {
+            val target = workspacePath.trimEnd('/')
+            roots.filter { target == it || target.startsWith("$it/") }.sorted()
+        }
+        if (selected.isEmpty()) return ""
         val home = remoteHome?.trimEnd('/') ?: return ""
-        val key = shellQuote("includeIf.gitdir:$wsRoot/.path")
-        val value = shellQuote("$home/.minibot/gitconfig.credential")
-        return "export GIT_CONFIG_COUNT=1; " +
-            "export GIT_CONFIG_KEY_0=$key; " +
-            "export GIT_CONFIG_VALUE_0=$value; "
+        val credentialFile = shellQuote("$home/.minibot/gitconfig.credential")
+        return buildString {
+            append("export GIT_CONFIG_COUNT=${selected.size}; ")
+            selected.forEachIndexed { index, wsRoot ->
+                append("export GIT_CONFIG_KEY_$index=")
+                append(shellQuote("includeIf.gitdir:$wsRoot/.path"))
+                append("; export GIT_CONFIG_VALUE_$index=")
+                append(credentialFile)
+                append("; ")
+            }
+        }
     }
 
     /** 写一个远程文件；调用方必须已持有该通道的租约。 */

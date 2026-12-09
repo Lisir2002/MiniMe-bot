@@ -28,7 +28,9 @@ import com.mini.bot.feature.agent.domain.model.TodoItem
 import com.mini.bot.feature.agent.data.local.entity.AgentMessageEntity
 import com.mini.bot.feature.agent.data.local.entity.ChatSessionEntity
 import com.mini.bot.feature.agent.domain.container.ContainerInitState
+import com.mini.bot.feature.agent.domain.container.BackendExecutionContext
 import com.mini.bot.feature.agent.domain.container.ContainerOsDetector
+import com.mini.bot.feature.agent.domain.container.ExecutionBackend
 import com.mini.bot.feature.agent.domain.container.ExecutionBackendRegistry
 import com.mini.bot.feature.agent.domain.container.LinuxContainerEngine
 import com.mini.bot.feature.settings.data.repository.AgentSoundSettingsRepository
@@ -66,22 +68,38 @@ import com.mini.bot.feature.agent.domain.subagent.SubAgentDigest
 import com.mini.bot.feature.agent.domain.subagent.SubAgentEventType
 import com.mini.bot.feature.agent.domain.workflow.AgentWorkflow
 import com.mini.bot.feature.agent.domain.workflow.AgentWorkflowRegistry
+import com.mini.bot.feature.agent.domain.workflow.SessionRef
 import com.mini.bot.feature.agent.domain.workflow.WorkflowDescriptor
+import com.mini.bot.feature.plugin.domain.session.ExternalAttachmentContext
+import com.mini.bot.feature.plugin.domain.session.ExternalMessageBlock
 import com.mini.bot.feature.plugin.domain.session.ExternalSessionGroup
 import com.mini.bot.feature.plugin.domain.session.ExternalSessionMessage
+import com.mini.bot.feature.plugin.domain.session.ExternalSessionPage
 import com.mini.bot.feature.plugin.domain.session.ExternalSessionSummary
+import com.mini.bot.feature.plugin.runtime.ExternalSessionQuestionService
 import com.mini.bot.feature.plugin.runtime.ExternalSessionService
 import com.mini.bot.feature.plugin.runtime.ExternalSessionStore
+import com.mini.bot.feature.plugin.runtime.ExternalSessionWatchApply
+import com.mini.bot.feature.plugin.runtime.ExternalSessionWatchProtocol
+import com.mini.bot.feature.plugin.runtime.ExternalSessionWatchRetry
+import com.mini.bot.feature.plugin.runtime.ExternalSessionWatchState
+import com.mini.bot.feature.plugin.runtime.PendingExternalQuestion
+import com.mini.bot.feature.plugin.runtime.PluginObservationEvents
+import com.mini.bot.feature.plugin.runtime.PluginProcessException
 import com.mini.bot.feature.terminal.domain.TabFinishedEvent
 import com.mini.bot.feature.terminal.domain.TerminalKeepaliveService
+import com.mini.bot.feature.terminal.domain.RemoteTerminalSessionManager
 import com.mini.bot.feature.terminal.domain.TerminalSessionManager
 import com.mini.bot.feature.terminal.domain.TerminalSessionProvider
 import com.mini.bot.feature.terminal.domain.takeTailLines
+import com.mini.bot.feature.workspace.data.repository.WorkspaceRepository
 import com.mini.bot.feature.workspace.domain.FileAccessProvider
 import com.mini.bot.feature.workspace.domain.FileEntry
 import com.mini.bot.feature.workspace.domain.UriPathResolver
 import com.mini.bot.feature.workspace.domain.WorkspacePathMapper
 import com.mini.bot.feature.workspace.domain.isValidFileEntryName
+import com.mini.bot.feature.workspace.domain.model.Workspace
+import com.mini.bot.feature.workspace.domain.model.WorkspaceRef
 import com.mini.bot.feature.agent.domain.workflow.AgentEvent
 import com.mini.bot.feature.agent.domain.tool.ToolPermissionManager
 import com.mini.bot.feature.agent.domain.tool.ToolRegistry
@@ -113,13 +131,6 @@ import com.mini.bot.feature.agent.domain.skill.Skill
 import com.mini.bot.feature.agent.presentation.AgentAttachment
 import com.mini.bot.feature.agent.presentation.notification.AgentLiveNotificationManager
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager
-import com.mini.bot.feature.cloud.data.CloudChatController
-import com.mini.bot.feature.cloud.data.CloudContainer
-import com.mini.bot.feature.cloud.data.cloudModelFailureText
-import com.mini.bot.feature.cloud.data.CloudChatState
-import com.mini.bot.feature.cloud.data.CloudPendingApproval
-import com.mini.bot.feature.cloud.data.CloudSessionApi
-import com.mini.bot.feature.cloud.data.CloudSessionSummary
 import com.mini.bot.feature.agent.presentation.run.AgentRunManager
 import com.mini.bot.feature.agent.presentation.run.ReasoningDurationEvent
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
@@ -129,6 +140,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -144,6 +156,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -164,6 +177,12 @@ import java.nio.file.FileAlreadyExistsException
 import java.util.UUID
 import javax.inject.Inject
 
+enum class EnqueueAgentRequestResult {
+    Accepted,
+    ExternalSessionBusy,
+    AttachmentsUnsupported
+}
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
 class AIAgentViewModel @Inject constructor(
@@ -181,6 +200,7 @@ class AIAgentViewModel @Inject constructor(
     private val messagePersistenceUseCase: MessagePersistenceUseCase,
     private val planApprovalManager: PlanApprovalManager,
     private val terminalSessionManager: TerminalSessionManager,
+    private val remoteTerminalSessionManager: RemoteTerminalSessionManager,
     private val terminalSessionProvider: TerminalSessionProvider,
     private val slashCommandRegistry: SlashCommandRegistry,
     private val fileMentionRepository: FileMentionRepository,
@@ -204,45 +224,41 @@ class AIAgentViewModel @Inject constructor(
     val fileAccess: FileAccessProvider,
     private val fileChangeHub: FileChangeHub,
     private val executionModeHolder: ExecutionModeHolder,
+    private val workspaceRepository: WorkspaceRepository,
     private val agentRunManager: AgentRunManager,
     private val workflowRegistry: AgentWorkflowRegistry,
     private val externalSessionStore: ExternalSessionStore,
     private val externalSessionService: ExternalSessionService,
-    private val providerRepository: com.mini.bot.feature.settings.domain.repository.AIProviderRepository,
+    private val externalSessionQuestionService: ExternalSessionQuestionService,
+    private val pluginObservations: PluginObservationEvents,
     @param:ApplicationContext private val context: Context
 ) : ViewModel(), SlashCommandContext {
 
     private val streamingAssistantOwner = Any()
     private val _currentSessionId = MutableStateFlow<String?>(null)
-
-    /** 云端会话数据源；打开云端会话后聊天页改读它的消息流，本地逻辑不受影响。 */
-    private val cloudChat by lazy { CloudChatController(context, viewModelScope) }
-
-    val cloudState: StateFlow<CloudChatState> get() = cloudChat.state
-
-    /**
-     * 聊天页当前的会话 id：云端会话优先。云端消息不落 Room，页面用它判断「消息是否已就绪」，
-     * 因此这里必须切到云会话 id，否则云端会话永远停在加载态。
-     */
-    val currentSessionId: StateFlow<String?> = kotlinx.coroutines.flow.combine(
-        _currentSessionId,
-        cloudChat.state,
-    ) { local, cloud -> cloud.session?.id ?: local }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val currentSessionId: StateFlow<String?> = _currentSessionId.asStateFlow()
     private val _isLoadingSessions = MutableStateFlow(false)
     val isLoadingSessions: StateFlow<Boolean> = _isLoadingSessions.asStateFlow()
     private var restoreSavedSessionOnInitialWorkspace = false
     private var restoreSavedSessionConfigured = false
+    @Volatile
+    private var pendingInitialWorkspace: Workspace? = null
 
     fun configureSavedSessionRestore(restoreSavedSession: Boolean) {
         if (restoreSavedSessionConfigured) return
         restoreSavedSessionConfigured = true
         restoreSavedSessionOnInitialWorkspace = restoreSavedSession
+        pendingInitialWorkspace?.let { workspace ->
+            pendingInitialWorkspace = null
+            applyCurrentWorkspace(workspace)
+        }
     }
 
     private fun updateSelectedSessionId(sessionId: String?) {
+        val previous = _currentSessionId.value
         agentRunManager.setSelectedLocalSession(streamingAssistantOwner, sessionId)
         _currentSessionId.value = sessionId
+        if (sessionId != null) pluginObservations.sessionSelected(previous, sessionId)
     }
 
     override fun onCleared() {
@@ -258,9 +274,16 @@ class AIAgentViewModel @Inject constructor(
     private val _externalMessagesState = MutableStateFlow(
         ChatMessagesState(null, emptyList(), loaded = false)
     )
+    @Volatile
     private var externalRawMessages: List<ExternalSessionMessage> = emptyList()
     private var externalNextCursor: kotlinx.serialization.json.JsonElement? = null
     private var externalLoadJob: Job? = null
+    @Volatile
+    private var externalWatchJob: Job? = null
+    @Volatile
+    private var externalWatchState: ExternalSessionWatchState? = null
+    @Volatile
+    private var externalSelectionGeneration = 0L
     private var localSessionIdBeforeExternal: String? = null
 
     val pluginThinkingLabel: StateFlow<String?> = combine(
@@ -311,14 +334,14 @@ class AIAgentViewModel @Inject constructor(
             (v as? String)?.takeIf { it.isNotEmpty() }?.let { k to it }
         }.toMap()
     )
-    val inputDraft: StateFlow<String> = currentSessionId
+    val inputDraft: StateFlow<String> = _currentSessionId
         .flatMapLatest { id ->
             if (id == null) flowOf("") else _inputDrafts.map { it[id].orEmpty() }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
     fun updateInputDraft(text: String) {
-        val id = currentSessionId.value ?: return
+        val id = _currentSessionId.value ?: return
         val editor = draftPrefs.edit()
         if (text.isEmpty()) {
             _inputDrafts.value = _inputDrafts.value - id
@@ -331,7 +354,7 @@ class AIAgentViewModel @Inject constructor(
     }
 
     fun clearInputDraft() {
-        val id = currentSessionId.value ?: return
+        val id = _currentSessionId.value ?: return
         _inputDrafts.value = _inputDrafts.value - id
         draftPrefs.edit().remove(id).apply()
         updateAttachmentDraft(emptyList(), id)
@@ -340,7 +363,7 @@ class AIAgentViewModel @Inject constructor(
     private val attachmentDraftPrefs = context.getSharedPreferences("agent_input_attachment_drafts", Context.MODE_PRIVATE)
     private val attachmentDraftJson = Json { ignoreUnknownKeys = true }
     private val _attachmentDrafts = MutableStateFlow<Map<String, List<PendingUploadAttachment>>>(emptyMap())
-    internal val attachmentDraft: StateFlow<List<PendingUploadAttachment>> = currentSessionId
+    internal val attachmentDraft: StateFlow<List<PendingUploadAttachment>> = _currentSessionId
         .flatMapLatest { id ->
             if (id == null) flowOf(emptyList()) else _attachmentDrafts.map { it[id].orEmpty() }
         }
@@ -472,69 +495,205 @@ class AIAgentViewModel @Inject constructor(
     /** 容器初始化实时进度（解压/部署/装包），AI 页底部气泡展示。 */
     val containerInit: StateFlow<ContainerInitState> = containerEngine.initProgress
 
-    /** 从设置→会话管理页打开或移动当前会话并跟随切换时，暂存目标 `(workspacePath, sessionId)`，切区落地时优先选中。 */
-    @Volatile
-    private var pendingFollowSession: Pair<String, String>? = null
+    private data class PendingFollowSession(
+        val ref: WorkspaceRef,
+        val workspacePath: String,
+        val sessionId: String,
+        val messageId: String?
+    )
 
-    fun prepareFollowSession(workspacePath: String, sessionId: String) {
+    @Volatile
+    private var pendingFollowSession: PendingFollowSession? = null
+
+    /** 组内新建：切区落地后再创建会话，避免用旧工作区路径落库。 */
+    @Volatile
+    private var pendingNewSessionWorkspace: Pair<WorkspaceRef, String>? = null
+
+    fun prepareFollowSession(workspaceRef: WorkspaceRef, workspacePath: String, sessionId: String, messageId: String? = null) {
         if (workspacePath.isBlank() || sessionId.isBlank()) return
-        if (_currentWorkspace.value == workspacePath) {
+        pendingNewSessionWorkspace = null
+        val focus = _workspaceFocus.value
+        if (focus.path == workspacePath && focus.ref == workspaceRef) {
+            pendingFollowSession = null
             selectSession(sessionId)
+            if (messageId != null) revealChatMessage(sessionId, messageId)
             return
         }
-        pendingFollowSession = workspacePath to sessionId
+        pendingFollowSession = PendingFollowSession(workspaceRef, workspacePath, sessionId, messageId)
+        leaveExternalSessionForLocalSwitch()
+    }
+
+    fun prepareNewSessionInWorkspace(workspaceRef: WorkspaceRef, workspacePath: String) {
+        if (workspacePath.isBlank()) return
+        pendingFollowSession = null
+        val focus = _workspaceFocus.value
+        if (focus.ref == workspaceRef && focus.path == workspacePath) {
+            newSession()
+            return
+        }
+        pendingNewSessionWorkspace = workspaceRef to workspacePath
         leaveExternalSessionForLocalSwitch()
     }
 
     /** 若当前选中的本地会话已在会话管理页被删除或移走，切到当前工作区其余会话或补建空会话。 */
     fun ensureCurrentSessionStillInWorkspace() = viewModelScope.launch {
         if (_activeExternalSession.value != null) return@launch
-        val ws = _currentWorkspace.value
-        if (ws.isBlank()) return@launch
+        val focus = _workspaceFocus.value
+        val ref = focus.ref ?: return@launch
+        if (focus.path.isBlank()) return@launch
         val curId = _currentSessionId.value
-        val cur = curId?.let { sessionUseCase.getSessionById(it) }
-        if (cur != null && cur.workspacePath == ws) return@launch
-        val nextId = sessionUseCase.getFirstSessionOfWorkspace(ws)?.id ?: createAndUpsertSession(ws)
+        if (curId != null) {
+            val cur = sessionUseCase.getSessionById(curId)
+            val scope = currentQueryScope()
+            if (cur != null && scope != null && scope.belongsTo(cur, ref, focus.path)) return@launch
+        }
+        val nextId = workspaceSessionsSnapshot(focus).firstOrNull { it.parentId == null }?.id
+            ?: createAndUpsertSession(ref, focus.path)
         updateSelectedSessionId(nextId)
     }
 
-    private val _currentWorkspace = MutableStateFlow<String>("")
+    private data class WorkspaceFocus(val ref: WorkspaceRef?, val path: String)
 
-    fun setWorkspace(path: String) {
-        if (path.isBlank() || _currentWorkspace.value == path) return
+    private val _workspaceFocus = MutableStateFlow(WorkspaceFocus(null, ""))
+    private val _currentWorkspaceModel = MutableStateFlow<Workspace?>(null)
+    private val _currentWorkspace = MutableStateFlow("")
+
+    private fun applyCurrentWorkspace(workspace: Workspace) {
+        val focus = WorkspaceFocus(workspace.ref, workspace.path)
+        if (_workspaceFocus.value == focus && _currentWorkspaceModel.value?.ref == workspace.ref) return
+        updateSelectedSessionId(null)
         _isLoadingSessions.value = true
-        _currentWorkspace.value = path
-        // 展开状态、目录缓存与整树重读由 browseScopeFlow 的收集方按新工作区统一重置（见 init）。
-        // 搜索限定当前工作区，切区后旧结果无意义，一并清空。
+        _currentWorkspaceModel.value = workspace
+        _workspaceFocus.value = focus
+        _currentWorkspace.value = workspace.path
+        // 搜索限定当前后端可见工作区；切区后旧结果无意义。
         _chatSearchQuery.value = ""
     }
 
-    val sessions: StateFlow<List<ChatSession>> = _currentWorkspace
-        .flatMapLatest { path ->
-            if (path.isBlank()) flowOf(emptyList())
-            else chatSessionDao.getRootSessionsByWorkspace(path)
-                .map { list -> list.map { it.toDomain() } }
-                .onEach {
-                    if (_currentWorkspace.value == path) _isLoadingSessions.value = false
-                }
+    /** 切后端期间 current 会短暂为 null：清空焦点，避免把旧路径套到新后端上读文件。 */
+    private fun clearCurrentWorkspace() {
+        if (_workspaceFocus.value.path.isBlank() && _currentWorkspaceModel.value == null) return
+        updateSelectedSessionId(null)
+        _isLoadingSessions.value = true
+        _currentWorkspaceModel.value = null
+        _workspaceFocus.value = WorkspaceFocus(null, "")
+        _currentWorkspace.value = ""
+        _chatSearchQuery.value = ""
+    }
+
+    private data class WorkspaceQueryScope(
+        val instanceId: String,
+        val workspaceIds: List<String>,
+        /** 仅包含在当前后端内 path 唯一的工作区，legacy 记录可无歧义归属。 */
+        val legacyPaths: List<String>
+    )
+
+    private fun buildQueryScope(workspaces: List<Workspace>, focus: WorkspaceFocus): WorkspaceQueryScope? {
+        val instanceId = focus.ref?.backendInstanceId
+            ?: workspaces.firstOrNull()?.ref?.backendInstanceId
+            ?: return null
+        val visible = workspaces.filter { it.ref.backendInstanceId == instanceId }
+        if (visible.isEmpty()) return null
+        return WorkspaceQueryScope(
+            instanceId = instanceId,
+            workspaceIds = visible.map { it.id }.distinct(),
+            legacyPaths = visible.groupBy { it.path }.filterValues { it.size == 1 }.keys.toList()
+        )
+    }
+
+    private fun currentQueryScope(): WorkspaceQueryScope? =
+        buildQueryScope(workspaceRepository.workspaces.value, _workspaceFocus.value)
+
+    private fun WorkspaceQueryScope.belongsTo(
+        entity: ChatSessionEntity,
+        ref: WorkspaceRef?,
+        path: String
+    ): Boolean = (ref != null && entity.workspaceRef == ref) ||
+        (entity.backendInstanceId == null && entity.workspaceId == null &&
+            entity.workspacePath == path && path in legacyPaths)
+
+    private fun WorkspaceQueryScope.legacyIn(): List<String> = legacyPaths.ifEmpty { listOf(LEGACY_NONE_PATH) }
+
+    /** 当前后端可见工作区的根会话快照，供启动/切区选择最近、空会话。 */
+    private suspend fun workspaceSessionsSnapshot(focus: WorkspaceFocus): List<ChatSessionEntity> {
+        val scope = buildQueryScope(workspaceRepository.workspaces.value, focus) ?: return emptyList()
+        return chatSessionDao.getAllSessionsByBackendWorkspacesOnce(
+            scope.instanceId,
+            scope.workspaceIds,
+            scope.legacyIn()
+        ).filter { it.parentId == null && scope.belongsTo(it, focus.ref, focus.path) }
+    }
+
+    /** 指定会话是否属于目标工作区（根/子代理均可）；legacy 仅在路径无歧义时通过。 */
+    private suspend fun sessionInWorkspace(focus: WorkspaceFocus, sessionId: String): ChatSessionEntity? {
+        val scope = buildQueryScope(workspaceRepository.workspaces.value, focus) ?: return null
+        val entity = chatSessionDao.getById(sessionId) ?: return null
+        return entity.takeIf { scope.belongsTo(it, focus.ref, focus.path) }
+    }
+
+    /** 每个工作区首次进入时回收多余空会话；避免重复扫描覆盖运行中的新会话。 */
+    private val recycledWorkspaceKeys = mutableSetOf<String>()
+
+    /** 当前后端所有可见工作区的会话（root + 子代理）。 */
+    private val backendSessionEntities: StateFlow<List<ChatSessionEntity>> =
+        combine(workspaceRepository.workspaces, _workspaceFocus) { workspaces, focus ->
+            buildQueryScope(workspaces, focus)
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+            .distinctUntilChanged()
+            .flatMapLatest { scope ->
+                if (scope == null) flowOf(emptyList())
+                else chatSessionDao.getAllSessionsByBackendWorkspaces(
+                    scope.instanceId,
+                    scope.workspaceIds,
+                    scope.legacyIn()
+                )
+            }
+            .onEach { _isLoadingSessions.value = false }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** 侧边栏按当前执行后端的工作区分组，组内为根会话。 */
+    val workspaceSessionGroups: StateFlow<List<WorkspaceSessionGroup>> =
+        combine(
+            workspaceRepository.workspaces,
+            _workspaceFocus,
+            backendSessionEntities
+        ) { workspaces, focus, entities ->
+            val scope = buildQueryScope(workspaces, focus)
+            val roots = entities.filter { it.parentId == null }
+            val focusInstance = focus.ref?.backendInstanceId
+            val visibleWorkspaces = if (focusInstance == null) workspaces
+            else workspaces.filter { it.ref.backendInstanceId == focusInstance }
+            visibleWorkspaces.sortedWith(
+                compareBy<Workspace> { it.name.lowercase() }.thenBy { it.id }
+            ).map { ws ->
+                WorkspaceSessionGroup(
+                    ref = ws.ref,
+                    name = ws.name,
+                    path = ws.path,
+                    available = ws.available,
+                    sessions = if (scope == null) emptyList() else roots
+                        .filter { scope.belongsTo(it, ws.ref, ws.path) }
+                        .map { it.toDomain() }
+                )
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val sessions: StateFlow<List<ChatSession>> =
+        combine(workspaceSessionGroups, _workspaceFocus) { groups, focus ->
+            groups.firstOrNull { it.ref == focus.ref }?.sessions.orEmpty()
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /**
      * 所有根会话的子代理，按父会话 id 分组，供侧边栏会话行就地展开。
-     * 用全量查询而非逐行惰加载：同一张表一次读完，避开每展开一行开一个 Flow 的订阅风暴。
+     * 查询覆盖当前后端所有可见工作区，一次读完避免逐行订阅。
      */
-    val subSessionsByParent: StateFlow<Map<String, List<ChatSession>>> = _currentWorkspace
-        .flatMapLatest { path ->
-            if (path.isBlank()) flowOf(emptyMap())
-            else chatSessionDao.getAllSessionsByWorkspace(path).map { list ->
-                list.filter { it.parentId != null }
-                    .groupBy({ it.parentId!! }, { it.toDomain() })
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+    val subSessionsByParent: StateFlow<Map<String, List<ChatSession>>> =
+        backendSessionEntities.map { list ->
+            list.filter { it.parentId != null }
+                .groupBy({ it.parentId!! }, { it.toDomain() })
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
-    // ── 聊天记录全局搜索（限当前工作区）──
+    // ── 聊天记录全局搜索（限当前后端可见工作区）──
     private val _chatSearchQuery = MutableStateFlow("")
     val chatSearchQuery: StateFlow<String> = _chatSearchQuery.asStateFlow()
 
@@ -543,22 +702,29 @@ class AIAgentViewModel @Inject constructor(
     val pendingScrollMessage: StateFlow<Pair<String, String>?> = _pendingScrollMessage.asStateFlow()
 
     /**
-     * 搜索状态：工作区与关键词变化时防抖后查询，命中映射为带片段的 UI 模型。
+     * 搜索状态：当前后端可见工作区与关键词变化时防抖后查询，命中映射为带片段的 UI 模型。
      * 查询走 IO 调度器，避免 LIKE 全表扫描卡住主线程。
      */
     val chatSearchState: StateFlow<ChatSearchState> =
-        combine(_currentWorkspace, _chatSearchQuery) { ws, q -> ws to q }
+        combine(
+            workspaceRepository.workspaces,
+            _workspaceFocus,
+            _chatSearchQuery
+        ) { workspaces, focus, query -> Triple(workspaces, focus, query) }
             .debounce(chatSearchDebounceMs)
-            .flatMapLatest { (workspace, query) ->
+            .flatMapLatest { (workspaces, focus, query) ->
                 val keyword = query.trim()
-                if (workspace.isBlank() || keyword.isEmpty()) {
+                val scope = buildQueryScope(workspaces, focus)
+                if (scope == null || keyword.isEmpty()) {
                     flowOf(ChatSearchState(query = query))
                 } else {
                     flow {
                         emit(ChatSearchState(query = query, loading = true))
                         val hits = withContext(Dispatchers.IO) {
-                            agentMessageDao.searchInWorkspace(
-                                workspace,
+                            agentMessageDao.searchInBackendWorkspaces(
+                                scope.instanceId,
+                                scope.workspaceIds,
+                                scope.legacyIn(),
                                 escapeLike(keyword),
                                 chatSearchLimit
                             ).map { m ->
@@ -567,7 +733,11 @@ class AIAgentViewModel @Inject constructor(
                                     sessionTitle = m.sessionTitle,
                                     messageId = m.messageId,
                                     snippet = buildSnippet(m.content, keyword),
-                                    timestamp = m.timestamp
+                                    timestamp = m.timestamp,
+                                    workspaceRef = m.backendInstanceId?.let { backend ->
+                                        m.workspaceId?.let { workspaceId -> WorkspaceRef(backend, workspaceId) }
+                                    },
+                                    workspacePath = m.workspacePath
                                 )
                             }
                         }
@@ -586,27 +756,16 @@ class AIAgentViewModel @Inject constructor(
         _pendingScrollMessage.value = null
     }
 
-    /**
-     * 打开一条搜索命中：切到对应会话，把该会话分页上限抬到足够包含目标消息，并登记待定位消息。
-     * 实际滚动由聊天页在消息就绪后完成。搜索词与结果保留，重开侧边栏仍停在结果列表。
-     */
-    fun openChatSearchHit(hit: ChatSearchHit) {
-        selectSession(hit.sessionId)
-        viewModelScope.launch {
-            val timestamp = withContext(Dispatchers.IO) {
-                agentMessageDao.getMessageById(hit.messageId)?.timestamp
-            }
-            if (timestamp != null) {
-                val needed = withContext(Dispatchers.IO) {
-                    agentMessageDao.countMessagesFromTimestamp(hit.sessionId, timestamp)
-                } + messageLimitMargin
-                val current = _messageLimit.value[hit.sessionId] ?: defaultLimit
-                if (needed > current) {
-                    _messageLimit.value = _messageLimit.value + (hit.sessionId to needed)
-                }
-            }
-            _pendingScrollMessage.value = hit.sessionId to hit.messageId
-        }
+    private fun revealChatMessage(sessionId: String, messageId: String) = viewModelScope.launch {
+        val needed = withContext(Dispatchers.IO) {
+            val message = agentMessageDao.getMessageById(messageId)?.takeIf { it.sessionId == sessionId }
+                ?: return@withContext null
+            agentMessageDao.countMessagesFromTimestamp(sessionId, message.timestamp) + messageLimitMargin
+        } ?: return@launch
+        if (_currentSessionId.value != sessionId) return@launch
+        val current = _messageLimit.value[sessionId] ?: defaultLimit
+        if (needed > current) _messageLimit.value = _messageLimit.value + (sessionId to needed)
+        _pendingScrollMessage.value = sessionId to messageId
     }
 
     fun consumePendingScroll() {
@@ -663,18 +822,24 @@ class AIAgentViewModel @Inject constructor(
     /** 侧边栏「文件」Tab 已展开的目录集合（容器路径）。含工作区根：根也可折叠，默认展开；按工作区持久化。 */
     private val _expandedPaths = MutableStateFlow(setOf(WorkspacePathMapper.CONTAINER_ROOT))
 
-    /** 文件树展开状态按工作区持久化（重启保留）；key 为工作区路径，值为已展开的容器路径集合。 */
+    /** 文件树展开状态按工作区 ref 持久化（同一 path 跨后端实例隔离）；旧版仅 path 的记录继续读取。 */
     private val expansionPrefs = context.getSharedPreferences("file_tree_expansion", Context.MODE_PRIVATE)
 
-    /** 读取某工作区持久化的展开集；无记录时默认只展开工作区根。 */
-    private fun loadExpansion(workspace: String): Set<String> =
-        expansionPrefs.getStringSet(workspace, null)?.toSet()
-            ?: setOf(WorkspacePathMapper.CONTAINER_ROOT)
+    private fun expansionKey(scope: BrowseScope): String? =
+        scope.ref?.stableKey ?: scope.workspace.takeIf { it.isNotBlank() }
 
-    /** 持久化当前工作区的展开集（传新集合副本，SharedPreferences 禁止复用已存实例）。 */
-    private fun saveExpansion(workspace: String, paths: Set<String>) {
-        if (workspace.isBlank()) return
-        expansionPrefs.edit().putStringSet(workspace, HashSet(paths)).apply()
+    /** 读取某工作区作用域持久化的展开集；无记录时默认只展开工作区根。 */
+    private fun loadExpansion(scope: BrowseScope): Set<String> {
+        val key = expansionKey(scope) ?: return setOf(WorkspacePathMapper.CONTAINER_ROOT)
+        val saved = expansionPrefs.getStringSet(key, null)
+            ?: scope.ref?.let { expansionPrefs.getStringSet(scope.workspace, null) }
+        return saved?.toSet() ?: setOf(WorkspacePathMapper.CONTAINER_ROOT)
+    }
+
+    /** 持久化当前工作区作用域的展开集（传新集合副本，SharedPreferences 禁止复用已存实例）。 */
+    private fun saveExpansion(scope: BrowseScope?, paths: Set<String>) {
+        val key = scope?.let(::expansionKey)?.takeIf { it.isNotBlank() } ?: return
+        expansionPrefs.edit().putStringSet(key, HashSet(paths)).apply()
     }
     val expandedPaths: StateFlow<Set<String>> = _expandedPaths.asStateFlow()
 
@@ -700,11 +865,11 @@ class AIAgentViewModel @Inject constructor(
     val browseState: StateFlow<FileBrowseState> = _browseState
         .onStart {
             browseSubscribed = true
-            browseCommands.trySend(BrowseReload(full = true))
+            sendBrowse(BrowseReload(full = true))
         }
         .onCompletion {
             browseSubscribed = false
-            browseCommands.trySend(BrowseReload())
+            sendBrowse(BrowseReload())
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FileBrowseState.Loading)
 
@@ -730,43 +895,59 @@ class AIAgentViewModel @Inject constructor(
     private val browseWatchJobs = HashMap<String, Job>()
 
     /**
-     * 文件树作用域：工作区 / 容器 profile / 执行后端及其环境能力。任一变化，目录内容就是另一批文件，
-     * 缓存要丢弃重读（展开集按工作区各自持久化）。
+     * 文件树作用域：工作区 ref / 路径 / 容器 profile / 执行后端及其环境能力。任一变化，目录内容就是另一批文件，
+     * 缓存要丢弃重读（展开集按工作区 ref 各自持久化）。
      */
     private data class BrowseScope(
+        val ref: WorkspaceRef?,
         val workspace: String,
+        val workspaceModel: Workspace?,
+        val backend: ExecutionBackend,
         val profileId: String,
-        val backendId: String,
         val environmentCacheKey: String,
         val isRemote: Boolean,
         val fileWatch: Boolean
-    )
+    ) {
+        val backendId: String get() = backend.id
+    }
 
+    @Volatile
     private var browseScope: BrowseScope? = null
 
     /** 容器根行的显示信息（名称、系统图标）；与 [browseScopeFlow] 同步更新，供命令协程组装节点。 */
     @Volatile
     private var browseContainerRoot = FileTreeRoot.Container(label = "", osId = null, remote = false)
 
-    /** 文件树命令：重读 [paths] 或整树（[full]）后重算可见节点；两者皆空时只按缓存重排（折叠）。 */
-    private data class BrowseReload(val paths: Set<String> = emptySet(), val full: Boolean = false)
+    /** 文件树命令：重读 [paths] 或整树（[full]）后重算可见节点；两者皆空时只按缓存重排（折叠）。
+     *  命令携带发起时的 [scope]，切区后旧命令直接丢弃，避免把 A 的目录读取结果画到 B。 */
+    private data class BrowseReload(
+        val paths: Set<String> = emptySet(),
+        val full: Boolean = false,
+        val scope: BrowseScope? = null
+    )
 
     private val browseCommands = Channel<BrowseReload>(Channel.UNLIMITED)
 
+    private fun sendBrowse(reload: BrowseReload) {
+        browseCommands.trySend(reload.copy(scope = browseScope))
+    }
+
     /** 工作区 / 容器 profile / 执行后端，附带容器根节点的显示信息。 */
     private val browseScopeFlow: Flow<Pair<BrowseScope, FileTreeRoot.Container>> = combine(
-        _currentWorkspace,
+        _currentWorkspaceModel,
         containerSettingsRepository.activeProfileFlow,
         executionModeHolder.activeBackend,
         containerOsDetector.osMap
-    ) { workspace, profile, backend, osMap ->
+    ) { workspaceModel, profile, backend, osMap ->
         val isBuiltinBackend = backend.id == ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID ||
             backend.id == ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID
         val effectiveProfileId = if (isBuiltinBackend) profile.id else backend.id
         BrowseScope(
-            workspace = workspace,
+            ref = workspaceModel?.ref,
+            workspace = workspaceModel?.path.orEmpty(),
+            workspaceModel = workspaceModel,
+            backend = backend,
             profileId = effectiveProfileId,
-            backendId = backend.id,
             environmentCacheKey = backend.environmentCacheKey(),
             isRemote = backend.capabilities.isRemoteEnvironment,
             fileWatch = backend.capabilities.fileWatch
@@ -784,10 +965,12 @@ class AIAgentViewModel @Inject constructor(
     private suspend fun browseCommandLoop() {
         while (true) {
             val first = browseCommands.receive()
+            if (first.scope == null || first.scope != browseScope) continue
             var full = first.full
             val paths = first.paths.toMutableSet()
             while (true) {
                 val next = browseCommands.tryReceive().getOrNull() ?: break
+                if (next.scope != first.scope) continue
                 full = full || next.full
                 paths += next.paths
             }
@@ -799,16 +982,18 @@ class AIAgentViewModel @Inject constructor(
                 syncBrowseWatches()
                 continue
             }
-            if (full) {
-                browseListings.clear()
-                browseDirErrors.clear()
-                browseDirtyDirs.clear()
-                browseDirtyAll = true
-                browseIgnorePatterns = emptyList()
-            } else {
-                browseDirtyDirs += paths
+            withContext(BackendExecutionContext.bind(scope.backend, scope.workspaceModel)) {
+                if (full) {
+                    browseListings.clear()
+                    browseDirErrors.clear()
+                    browseDirtyDirs.clear()
+                    browseDirtyAll = true
+                    browseIgnorePatterns = emptyList()
+                } else {
+                    browseDirtyDirs += paths
+                }
+                publishBrowseNodes()
             }
-            publishBrowseNodes()
             val expanding = _expandingPath.value
             if (expanding != null && (full || expanding in paths)) _expandingPath.value = null
         }
@@ -982,7 +1167,7 @@ class AIAgentViewModel @Inject constructor(
         if (gone.isEmpty()) return false
         val remaining = expanded - gone
         _expandedPaths.value = remaining
-        saveExpansion(_currentWorkspace.value, remaining)
+        saveExpansion(browseScope, remaining)
         return true
     }
 
@@ -1012,16 +1197,18 @@ class AIAgentViewModel @Inject constructor(
         for (path in wanted) {
             if (path in browseWatchJobs) continue
             browseWatchJobs[path] = viewModelScope.launch(Dispatchers.IO) {
-                fileChangeHub.watchWorkspace(path).asDirtySignal()
-                    .debounce(BROWSE_DEBOUNCE_MS)
-                    .collect { browseCommands.send(BrowseReload(paths = setOf(path))) }
+                withContext(BackendExecutionContext.bind(scope.backend, scope.workspaceModel)) {
+                    fileChangeHub.watchWorkspace(path).asDirtySignal()
+                        .debounce(BROWSE_DEBOUNCE_MS)
+                        .collect { browseCommands.trySend(BrowseReload(paths = setOf(path), scope = scope)) }
+                }
             }
         }
     }
 
     /** 手动刷新：丢弃全部目录缓存后整树重读；远程模式没有 inotify，这是唯一的新鲜度来源。 */
     fun refreshBrowse() {
-        browseCommands.trySend(BrowseReload(full = true))
+        sendBrowse(BrowseReload(full = true))
     }
 
     /** 文件树「+」选择本机文件夹：登记为根并整树重读；重复添加同一目录视为成功。 */
@@ -1038,7 +1225,7 @@ class AIAgentViewModel @Inject constructor(
             _localFolders.value = _localFolders.value + entry
             true
         }
-        if (added) browseCommands.trySend(BrowseReload(full = true))
+        if (added) sendBrowse(BrowseReload(full = true))
         onResult(added)
     }
 
@@ -1055,14 +1242,14 @@ class AIAgentViewModel @Inject constructor(
             .filterNot { it == rootPath || it.startsWith("$rootPath/") }
             .toSet()
         _expandedPaths.value = expanded
-        saveExpansion(_currentWorkspace.value, expanded)
-        browseCommands.trySend(BrowseReload(full = true))
+        saveExpansion(browseScope, expanded)
+        sendBrowse(BrowseReload(full = true))
     }
 
     /** 让指定目录失效并在下一轮重读（写操作后只刷新受影响的父目录）。 */
     private fun refreshBrowseDirs(paths: Set<String>) {
         if (paths.isEmpty()) return
-        browseCommands.trySend(BrowseReload(paths = paths))
+        sendBrowse(BrowseReload(paths = paths))
     }
 
     /**
@@ -1082,8 +1269,8 @@ class AIAgentViewModel @Inject constructor(
         }
         // 先落展开集再投命令：命令协程按展开集决定要读哪些目录
         _expandedPaths.value = updated
-        saveExpansion(_currentWorkspace.value, updated)
-        browseCommands.trySend(BrowseReload(paths = setOf(path)))
+        saveExpansion(browseScope, updated)
+        sendBrowse(BrowseReload(paths = setOf(path)))
     }
 
     /** 重命名/移动目录后把展开状态跟到新路径上，避免已展开的子树莫名收起、旧路径继续挂着监听。 */
@@ -1098,25 +1285,39 @@ class AIAgentViewModel @Inject constructor(
             }
         }.toSet()
         _expandedPaths.value = updated
-        saveExpansion(_currentWorkspace.value, updated)
+        saveExpansion(browseScope, updated)
     }
 
     /**
      * 文件浏览的写操作共用包装：跑 IO 调度器，成功后只重读受影响的父目录（远程模式无 inotify）。
+     * 操作在发起时捕获工作区作用域并在该作用域执行；若期间已切到其他工作区，涉及工作区路径的写操作直接拒绝，
+     * 避免把 A 的待确认操作落到 B。容器/设备根保持原有全局行为。
      * [busyPaths] 为本次操作涉及的条目路径，操作期间加入 [fileOpPaths] 让 UI 显示等待动画。
      * [block] 返回 false 表示名称非法或同名已存在，抛异常表示 IO 失败，两者均回报失败。
      */
     private fun mutateBrowse(
         busyPaths: Set<String> = emptySet(),
+        expectedScope: BrowseScope? = browseScope,
         onResult: (Boolean) -> Unit,
         block: () -> Boolean
     ) = viewModelScope.launch {
         if (busyPaths.isNotEmpty()) _fileOpPaths.value = _fileOpPaths.value + busyPaths
         try {
-            val success = withContext(Dispatchers.IO) {
-                runCatching(block)
-                    .onFailure { FileLogger.w(TAG, "文件操作失败", it) }
-                    .getOrDefault(false)
+            val scopeAtStart = expectedScope
+            val success = withContext(Dispatchers.IO) io@{
+                val scope = scopeAtStart ?: return@io false
+                val touchesWorkspace = busyPaths.any(::isWorkspaceBrowsePath)
+                if (touchesWorkspace && !sameBrowseScope(scope, browseScope)) return@io false
+                withContext(
+                    BackendExecutionContext.bind(
+                        scope.backend,
+                        if (touchesWorkspace) scope.workspaceModel else null
+                    )
+                ) {
+                    runCatching(block)
+                        .onFailure { FileLogger.w(TAG, "文件操作失败", it) }
+                        .getOrDefault(false)
+                }
             }
             if (success) refreshBrowseDirs(busyPaths.mapNotNull { parentDirOf(it) }.toSet())
             onResult(success)
@@ -1124,6 +1325,13 @@ class AIAgentViewModel @Inject constructor(
             if (busyPaths.isNotEmpty()) _fileOpPaths.value = _fileOpPaths.value - busyPaths
         }
     }
+
+    private fun isWorkspaceBrowsePath(path: String): Boolean =
+        path == WorkspacePathMapper.CONTAINER_ROOT || path.startsWith("${WorkspacePathMapper.CONTAINER_ROOT}/")
+
+    private fun sameBrowseScope(a: BrowseScope?, b: BrowseScope?): Boolean =
+        a != null && b != null && a.ref == b.ref && a.workspace == b.workspace &&
+            a.backend.id == b.backend.id && a.backend.instanceId == b.backend.instanceId
 
     /** [parent] 目录下的子路径；名称非法时返回 null。 */
     private fun browseChildPath(parent: String, name: String): String? =
@@ -1159,18 +1367,20 @@ class AIAgentViewModel @Inject constructor(
     }
 
     /** 重命名条目（仅同目录内改名，不跨目录移动）。 */
-    fun renameBrowseEntry(path: String, newName: String, onResult: (Boolean) -> Unit) =
-        mutateBrowse(busyPaths = setOf(path), onResult = onResult) {
+    fun renameBrowseEntry(path: String, newName: String, onResult: (Boolean) -> Unit) {
+        val scope = browseScope
+        mutateBrowse(busyPaths = setOf(path), expectedScope = scope, onResult = onResult) {
             val parent = path.substringBeforeLast('/', "")
             if (parent.isEmpty() || !isValidFileEntryName(newName)) {
                 false
             } else {
                 val target = "$parent/${newName.trim()}"
                 fileAccess.rename(path, target)
-                remapExpandedPath(path, target)
+                if (sameBrowseScope(scope, browseScope)) remapExpandedPath(path, target)
                 true
             }
         }
+    }
 
     /** 删除条目；目录连同内容递归删除。 */
     fun deleteBrowseEntry(path: String, onResult: (Boolean) -> Unit) =
@@ -1187,12 +1397,26 @@ class AIAgentViewModel @Inject constructor(
 
     /** 复制条目进剪切板（剪切板只能存一项，直接覆盖旧的）。 */
     fun copyBrowseEntry(path: String, name: String) {
-        _browseClipboard.value = BrowseClipboard(path, name, isCut = false)
+        val scope = browseScope
+        _browseClipboard.value = BrowseClipboard(
+            sourcePath = path,
+            sourceName = name,
+            isCut = false,
+            workspaceRef = scope?.ref,
+            workspacePath = scope?.workspace.orEmpty()
+        )
     }
 
     /** 剪切条目进剪切板（粘贴成功后删除源，且只允许粘贴一次）。 */
     fun cutBrowseEntry(path: String, name: String) {
-        _browseClipboard.value = BrowseClipboard(path, name, isCut = true)
+        val scope = browseScope
+        _browseClipboard.value = BrowseClipboard(
+            sourcePath = path,
+            sourceName = name,
+            isCut = true,
+            workspaceRef = scope?.ref,
+            workspacePath = scope?.workspace.orEmpty()
+        )
     }
 
     /** 清空剪切板。 */
@@ -1208,6 +1432,10 @@ class AIAgentViewModel @Inject constructor(
      *  不执行粘贴；否则直接粘贴。粘贴成功即清空剪切板（无论复制/剪切，一次粘贴后失效），失败保留供重试。 */
     fun pasteBrowseEntry(targetDir: String, onResult: (Boolean) -> Unit) = viewModelScope.launch {
         val clip = _browseClipboard.value ?: return@launch onResult(false)
+        if (!clipMatchesCurrentWorkspace(clip)) {
+            _browseClipboard.value = null
+            return@launch onResult(false)
+        }
         if (clip.sourcePath == targetDir) return@launch onResult(false)
         val name = clip.sourceName
         if (!isValidFileEntryName(name)) return@launch onResult(false)
@@ -1218,6 +1446,10 @@ class AIAgentViewModel @Inject constructor(
         if (withContext(Dispatchers.IO) { fileAccess.exists(target) }) {
             _pasteConflict.value = clip.sourcePath to target
             return@launch
+        }
+        if (!clipMatchesCurrentWorkspace(clip)) {
+            _browseClipboard.value = null
+            return@launch onResult(false)
         }
         performPaste(clip, target, overwrite = false, onResult)
     }
@@ -1232,8 +1464,19 @@ class AIAgentViewModel @Inject constructor(
         }
         val conflict = _pasteConflict.value ?: return
         val clip = _browseClipboard.value ?: return
+        if (!clipMatchesCurrentWorkspace(clip)) {
+            _pasteConflict.value = null
+            _browseClipboard.value = null
+            return
+        }
         _pasteConflict.value = null
         performPaste(clip, conflict.second, overwrite = true) {}
+    }
+
+    private fun clipMatchesCurrentWorkspace(clip: BrowseClipboard): Boolean {
+        if (!isWorkspaceBrowsePath(clip.sourcePath)) return true
+        val currentRef = browseScope?.ref
+        return currentRef != null && clip.workspaceRef == currentRef
     }
 
     /** 清空粘贴/上传的覆盖待确认状态（用户点了「取消」时）。 */
@@ -1244,7 +1487,8 @@ class AIAgentViewModel @Inject constructor(
 
     private fun performPaste(clip: BrowseClipboard, target: String, overwrite: Boolean, onResult: (Boolean) -> Unit) {
         val busyPaths = if (clip.isCut) setOf(clip.sourcePath, target) else setOf(target)
-        mutateBrowse(busyPaths = busyPaths, onResult = { success ->
+        val scope = browseScope
+        mutateBrowse(busyPaths = busyPaths, expectedScope = scope, onResult = { success ->
             // 无论复制还是剪切，粘贴成功即清空剪切板，避免重复粘贴；失败保留，允许重试。
             if (success) _browseClipboard.value = null
             onResult(success)
@@ -1254,7 +1498,7 @@ class AIAgentViewModel @Inject constructor(
             if (sourceAccess === targetAccess) {
                 if (clip.isCut) {
                     sourceAccess.move(clip.sourcePath, target, overwrite)
-                    remapExpandedPath(clip.sourcePath, target)
+                    if (sameBrowseScope(scope, browseScope)) remapExpandedPath(clip.sourcePath, target)
                 } else {
                     sourceAccess.copy(clip.sourcePath, target, overwrite)
                 }
@@ -1263,7 +1507,7 @@ class AIAgentViewModel @Inject constructor(
                 copyAcrossBackends(sourceAccess, clip.sourcePath, targetAccess, target, overwrite)
                 if (clip.isCut) {
                     sourceAccess.deleteRecursively(clip.sourcePath)
-                    remapExpandedPath(clip.sourcePath, target)
+                    if (sameBrowseScope(scope, browseScope)) remapExpandedPath(clip.sourcePath, target)
                 }
             }
             true
@@ -1448,30 +1692,19 @@ class AIAgentViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, Pair(null, null))
 
-    /** [messagesState] 的组合入参：区分本地、插件外部会话与云端三种消息来源。 */
-    private data class MessagesSource(
-        val localSessionId: String?,
-        val limit: Int,
-        val externalState: ChatMessagesState?,
-        val cloud: CloudChatState,
-    )
-
     /**
-     * 当前会话的消息状态：本地走 Room 分页流，外部会话与云端会话走各自的内存状态。
+     * 当前会话的消息状态：Room/AgentMessageDao 分页流。
      */
     val messagesState: StateFlow<ChatMessagesState> = combine(
         _currentSessionId,
         _messageLimit,
         _activeExternalSession,
-        _externalMessagesState,
-        cloudChat.state
-    ) { id, limitMap, ext, extState, cloud ->
-        MessagesSource(id, limitMap[id] ?: defaultLimit, if (ext != null) extState else null, cloud)
+        _externalMessagesState
+    ) { id, limitMap, ext, extState ->
+        Triple(id, limitMap[id] ?: defaultLimit, if (ext != null) extState else null)
     }
-        .flatMapLatest { (id, limit, extState, cloud) ->
-            if (cloud.session != null) {
-                flowOf(ChatMessagesState(cloud.session.id, cloud.messages, loaded = !cloud.loading))
-            } else if (extState != null) {
+        .flatMapLatest { (id, limit, extState) ->
+            if (extState != null) {
                 flowOf(extState)
             } else if (id == null) {
                 flowOf(ChatMessagesState(null, emptyList(), loaded = false))
@@ -1596,6 +1829,10 @@ class AIAgentViewModel @Inject constructor(
 
     val pendingUserQuestion = askUserQuestionManager.pendingQuestion
 
+    /** 插件外部会话中等待用户回答的结构化问题；页面按当前外部会话 id 过滤展示。 */
+    val externalPendingQuestions: StateFlow<List<PendingExternalQuestion>> =
+        externalSessionQuestionService.pendingQuestions
+
     val queuedRequests: StateFlow<List<QueuedRequest>> = combine(_currentSessionId, agentRunManager.queuedRequests) { id, queues ->
         if (id == null) emptyList() else queues[id] ?: emptyList()
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -1621,16 +1858,45 @@ class AIAgentViewModel @Inject constructor(
         return agentRunManager.isSessionRunning(sid)
     }
 
-    fun hasRunningSessionsInCurrentWorkspace(): Boolean =
-        agentRunManager.hasActiveSessions(
-            sessions.value.map { it.id } + subSessionsByParent.value.values.flatten().map { it.id }
-        )
+    fun hasRunningSessionsInCurrentWorkspace(): Boolean {
+        val roots = sessions.value
+        val ids = roots.map { it.id } + roots.flatMap { root ->
+            subSessionsByParent.value[root.id].orEmpty().map { it.id }
+        }
+        return agentRunManager.hasActiveSessions(ids)
+    }
+
+    /** 内置后端同 backend 切区只换焦点，不再停任务/关终端；插件后端保留切换前停止的安全边界。 */
+    fun requiresWorkspaceSwitchStop(): Boolean {
+        val backendId = executionModeHolder.currentBackend().id
+        if (backendId.startsWith("builtin:")) return false
+        return hasRunningSessionsInCurrentWorkspace()
+    }
+
+    /** 插件后端切区前才需要停任务/关终端；内置后端同实例切区不再触发。 */
+    fun stopForWorkspaceSwitchIfNeeded() {
+        if (!executionModeHolder.currentBackend().id.startsWith("builtin:")) {
+            stopAllAndCloseTerminal()
+        }
+    }
+
+    /** 删除工作区前的占用检查：该 ref 下仍有运行/排队会话或打开的终端标签时阻止删除。 */
+    fun isWorkspaceBusy(ref: WorkspaceRef, workspacePath: String): Boolean {
+        val scope = currentQueryScope()
+            ?: buildQueryScope(workspaceRepository.workspaces.value, WorkspaceFocus(ref, workspacePath))
+            ?: return false
+        val ids = backendSessionEntities.value
+            .filter { scope.belongsTo(it, ref, workspacePath) }
+            .map { it.id }
+        if (ids.any { agentRunManager.isSessionRunning(it) }) return true
+        if (ids.any { it in agentRunManager.runningCommandSessions.value }) return true
+        if (ids.any { agentRunManager.queuedRequests.value[it].orEmpty().isNotEmpty() }) return true
+        if (terminalSessionManager.tabs.value.any { it.workspaceRef == ref }) return true
+        return remoteTerminalSessionManager.tabs.value.any { it.workspaceRef == ref }
+    }
 
     private companion object {
         const val TAG = "AIAgentViewModel"
-
-        /** 云端新建会话的默认标题；控制面允许用户后续改名。 */
-        const val CLOUD_SESSION_TITLE = "云端会话"
         const val MAX_CACHED_TURN_KEY_SESSIONS = 8
         const val MAX_REASONING_SCROLL_STATES = 24
 
@@ -1647,6 +1913,8 @@ class AIAgentViewModel @Inject constructor(
 
         /** 文件树本机文件夹根的持久化 key 与编解码器。 */
         const val LOCAL_FOLDERS_KEY = "folders"
+        /** 空 legacy 列表的占位路径，避免 Room 生成空 IN 列表。 */
+        const val LEGACY_NONE_PATH = "\u0000"
         val localFolderJson = Json { ignoreUnknownKeys = true }
     }
 
@@ -1666,6 +1934,21 @@ class AIAgentViewModel @Inject constructor(
     }
 
     init {
+        // 当前工作区以 WorkspaceRepository 为唯一来源；同一实例内切区只换焦点，不重建 VM。
+        viewModelScope.launch {
+            workspaceRepository.current.collect { workspace ->
+                if (workspace == null) {
+                    if (restoreSavedSessionConfigured) clearCurrentWorkspace() else pendingInitialWorkspace = null
+                    return@collect
+                }
+                if (!restoreSavedSessionConfigured) {
+                    pendingInitialWorkspace = workspace
+                } else {
+                    applyCurrentWorkspace(workspace)
+                }
+            }
+        }
+
         // 恢复文件树添加的本机文件夹映射（宿主路径 → 显示路径的反向还原用）
         _localFolders.value.forEach { WorkspacePathMapper.registerLocalFolder(it.hostPath) }
 
@@ -1677,14 +1960,22 @@ class AIAgentViewModel @Inject constructor(
                 browseContainerRoot = root
                 if (scope == browseScope) {
                     // 只有容器名/图标变了：重排行即可，不重读目录
-                    if (rootChanged) browseCommands.send(BrowseReload())
+                    if (rootChanged) sendBrowse(BrowseReload())
                     return@collect
                 }
                 browseScope = scope
-                // 切到新工作区：恢复该工作区上次持久化的展开状态（无记录则只展开根），旧缓存整体作废。
-                _expandedPaths.value = loadExpansion(scope.workspace)
+                // 切到新工作区：取消旧作用域的目录监听，恢复该工作区上次持久化的展开状态（无记录则只展开根），旧缓存整体作废。
+                // 未确认的剪贴板/覆盖确认属于旧作用域，清掉以防写进另一个工作区。
+                browseWatchJobs.values.forEach { it.cancel() }
+                browseWatchJobs.clear()
+                _expandingPath.value = null
+                _fileOpPaths.value = emptySet()
+                _browseClipboard.value = null
+                _pasteConflict.value = null
+                pendingUploadAction = null
+                _expandedPaths.value = loadExpansion(scope)
                 _browseState.value = FileBrowseState.Loading
-                browseCommands.send(BrowseReload(full = true))
+                sendBrowse(BrowseReload(full = true))
             }
         }
 
@@ -1698,29 +1989,66 @@ class AIAgentViewModel @Inject constructor(
             _currentWorkspace.collect { slashCommandRegistry.refresh() }
         }
 
+        // 外部会话源刷新可能移除摘要或改变 backend/workspace：尽早停掉被动订阅，不触碰本机轮次与历史。
         viewModelScope.launch {
-            _currentWorkspace.collectLatest { path ->
+            externalSessionStore.groups.collect { groups ->
+                val active = _activeExternalSession.value ?: return@collect
+                val current = groups.asSequence()
+                    .flatMap { it.sessions.asSequence() }
+                    .firstOrNull { it.id == active.id }
+                if (!isExternalSessionBound(active, current)) {
+                    externalWatchJob?.cancel()
+                    externalWatchJob = null
+                    externalWatchState?.invalidate()
+                }
+            }
+        }
+
+        // 本机外部轮次启动时立即取消空闲长流，不等下一块；结束后由 onFinished 重取快照并重接。
+        viewModelScope.launch {
+            agentRunManager.agentStates.collect {
+                val active = _activeExternalSession.value ?: return@collect
+                if (!agentRunManager.isSessionRunning(active.id)) return@collect
+                if (externalWatchJob?.isActive == true) {
+                    externalWatchJob?.cancel()
+                    externalWatchJob = null
+                    externalWatchState?.invalidate()
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            _workspaceFocus.collectLatest { focus ->
+                val path = focus.path
+                val ref = focus.ref ?: return@collectLatest
                 if (path.isBlank()) return@collectLatest
                 _activeExternalSession.value = null
                 externalLoadJob?.cancel()
-                val pending = pendingFollowSession?.takeIf { it.first == path }
-                if (pending != null) {
-                    pendingFollowSession = null
+                externalWatchJob?.cancel()
+                externalWatchJob = null
+                externalWatchState?.invalidate()
+                externalWatchState = null
+                val roots = workspaceSessionsSnapshot(focus)
+                val pending = pendingFollowSession?.takeIf {
+                    it.workspacePath == path && it.ref == ref
                 }
-                val recent = sessionUseCase.getMostRecentSessionOfWorkspace(path)
+                val pendingNew = pendingNewSessionWorkspace?.takeIf { it.first == ref && it.second == path }
+                val pendingSession = pending?.sessionId?.let { sessionInWorkspace(focus, it) }
+                if (pending != null) pendingFollowSession = null
+                if (pendingNew != null) pendingNewSessionWorkspace = null
+                val recent = roots.maxByOrNull { it.updatedAt }
                 // Activity 被回收重建时，若原会话仍在运行，优先回到它，而不是跳去新会话。
                 val saved = sessionSelectionStore.load()
-                val savedId = saved.first?.takeIf { saved.second == path }?.takeIf {
-                    sessionUseCase.getSessionById(it) != null
+                val savedId = saved.first?.takeIf { saved.second == path }?.takeIf { id ->
+                    sessionInWorkspace(focus, id) != null
                 }
-                val pendingSessionId = pending?.second?.takeIf {
-                    sessionUseCase.getSessionById(it)?.workspacePath == path
-                }
+                val pendingSessionId = pendingSession?.id
                 val restoreSavedSession = restoreSavedSessionOnInitialWorkspace
                 restoreSavedSessionOnInitialWorkspace = false
                 val savedSessionRunning = savedId?.let(agentRunManager::isSessionRunning) == true
                 val startupSessionMode = if (
-                    pendingSessionId == null && !(restoreSavedSession && savedId != null) && !savedSessionRunning
+                    pendingSessionId == null && pendingNew == null &&
+                    !(restoreSavedSession && savedId != null) && !savedSessionRunning
                 ) {
                     generalSettingsRepository.startupSessionMode()
                 } else {
@@ -1729,21 +2057,44 @@ class AIAgentViewModel @Inject constructor(
                 val emptyRecentSessionId = recent?.id?.takeIf {
                     startupSessionMode == StartupSessionMode.NEW_SESSION && sessionUseCase.isSessionEmpty(it)
                 }
-                val targetId = resolveStartupSessionId(
-                    pendingSessionId = pendingSessionId,
-                    savedSessionId = savedId,
-                    restoreSavedSession = restoreSavedSession,
-                    savedSessionRunning = savedSessionRunning,
-                    recentSessionId = recent?.id,
-                    emptyRecentSessionId = emptyRecentSessionId,
-                    startupSessionMode = startupSessionMode
-                ) ?: createAndUpsertSession(path)
+                val targetId = if (pendingNew != null) {
+                    mcpManager.reconnectUnconnectedAsync()
+                    val newId = createAndUpsertSession(ref, path)
+                    pluginObservations.sessionCreated(newId, source = "user", workspaceRef = ref)
+                    newId
+                } else {
+                    resolveStartupSessionId(
+                        pendingSessionId = pendingSessionId,
+                        savedSessionId = savedId,
+                        restoreSavedSession = restoreSavedSession,
+                        savedSessionRunning = savedSessionRunning,
+                        recentSessionId = recent?.id,
+                        emptyRecentSessionId = emptyRecentSessionId,
+                        startupSessionMode = startupSessionMode
+                    ) ?: createAndUpsertSession(ref, path)
+                }
                 updateSelectedSessionId(targetId)
+                if (targetId == pendingSessionId) pending?.messageId?.let { revealChatMessage(targetId, it) }
 
-                // 异步回收多余的空会话（保留当前 targetId），在后台执行，不卡主线程与首帧渲染。
-                if (recent != null) {
+                // 空会话回收每个工作区首次进入时执行一次；删除前重查 busy 家族与消息，避免刮掉刚开始执行的会话。
+                val staleEmptyIds = if (recycledWorkspaceKeys.add(ref.stableKey)) {
+                    roots.filter { it.id != targetId && !agentMessageDao.hasMessages(it.id) }.map { it.id }
+                } else {
+                    emptyList()
+                }
+                if (staleEmptyIds.isNotEmpty()) {
                     launch(Dispatchers.IO) {
-                        sessionUseCase.recycleEmptySessions(path, keepId = targetId)
+                        staleEmptyIds.forEach { id ->
+                            val family = listOf(id) + chatSessionDao.getSubSessionsByParentOnce(id).map { it.id }
+                            val busy = family.any { sessionId ->
+                                agentRunManager.isSessionRunning(sessionId) ||
+                                    sessionId in agentRunManager.runningCommandSessions.value ||
+                                    agentRunManager.queuedRequests.value[sessionId].orEmpty().isNotEmpty()
+                            }
+                            if (!busy && !agentMessageDao.hasMessages(id)) {
+                                sessionUseCase.deleteSession(id)
+                            }
+                        }
                     }
                 }
             }
@@ -1811,16 +2162,22 @@ class AIAgentViewModel @Inject constructor(
         isAutoTrigger: Boolean = false,
         persistUserMessage: Boolean = true,
         targetSessionId: String? = null
-    ) {
-        // 云端会话：请求直接投给控制面，本地队列与运行器不参与。
-        if (targetSessionId == null && cloudChat.state.value.session != null) {
-            cloudChat.send(request)
-            return
-        }
+    ): EnqueueAgentRequestResult {
         val ext = _activeExternalSession.value
         if (ext != null && (targetSessionId == null || targetSessionId == ext.id)) {
-            sendExternalTurn(ext, request, modelRequest, projectRoot)
-            return
+            if (agentRunManager.isSessionRunning(ext.id)) {
+                return EnqueueAgentRequestResult.ExternalSessionBusy
+            }
+            if ((inputImages.isNotEmpty() || inputAttachments.isNotEmpty()) &&
+                !externalWorkflowSupportsAttachments(ext)
+            ) {
+                return EnqueueAgentRequestResult.AttachmentsUnsupported
+            }
+            sendExternalTurn(ext, request, modelRequest, projectRoot, inputImages, inputAttachments)
+            return EnqueueAgentRequestResult.Accepted
+        }
+        if ((inputImages.isNotEmpty() || inputAttachments.isNotEmpty()) && currentSessionRejectsAttachments()) {
+            return EnqueueAgentRequestResult.AttachmentsUnsupported
         }
         agentRunManager.enqueueAgentRequest(
             request = request,
@@ -1834,6 +2191,33 @@ class AIAgentViewModel @Inject constructor(
             persistUserMessage = persistUserMessage,
             targetSessionId = targetSessionId ?: _currentSessionId.value
         )
+        return EnqueueAgentRequestResult.Accepted
+    }
+
+    /** 外部会话所选工作流是否接收附件；内建工作流支持图片，插件工作流按清单能力协商。 */
+    private fun externalWorkflowSupportsAttachments(session: ExternalSessionSummary): Boolean {
+        val workflowId = session.workflowId
+        if (workflowId.isNullOrBlank() || workflowId == AgentWorkflowRegistry.BUILTIN_WORKFLOW_ID) return true
+        val descriptor = workflowRegistry.findDescriptor(workflowId) ?: return false
+        return descriptor.pluginId == null || descriptor.capabilities.attachments
+    }
+
+    /** 当前会话是否选中了声明附件能力的插件工作流；用于选择器改走 App 私有草稿缓存。 */
+    fun currentSessionUsesPluginAttachmentWorkflow(): Boolean {
+        val ext = _activeExternalSession.value
+        val workflowId = ext?.workflowId ?: currentSessionState.value?.workflowId
+        if (workflowId.isNullOrBlank() || workflowId == AgentWorkflowRegistry.BUILTIN_WORKFLOW_ID) return false
+        val descriptor = workflowRegistry.findDescriptor(workflowId) ?: return false
+        return descriptor.pluginId != null && descriptor.capabilities.attachments
+    }
+
+    /** 当前本地会话明确选中了不支持附件的插件工作流时，在入队前拒绝以保留草稿。 */
+    private fun currentSessionRejectsAttachments(): Boolean {
+        if (_activeExternalSession.value != null) return false
+        val workflowId = currentSessionState.value?.workflowId
+        if (workflowId.isNullOrBlank() || workflowId == AgentWorkflowRegistry.BUILTIN_WORKFLOW_ID) return false
+        val descriptor = workflowRegistry.findDescriptor(workflowId) ?: return true
+        return descriptor.pluginId != null && !descriptor.capabilities.attachments
     }
 
     /** 从当前会话队列移除指定条目（队列面板删除按钮）。 */
@@ -1867,6 +2251,11 @@ class AIAgentViewModel @Inject constructor(
         askUserQuestionManager.resolve(id, answer)
     }
 
+    fun resolveExternalQuestion(id: String, answer: UserQuestionAnswer): Boolean {
+        val selectedSessionId = _activeExternalSession.value?.id ?: return false
+        return externalSessionQuestionService.resolve(id, selectedSessionId, answer)
+    }
+
     /** 停止当前工作区所有正在运行的 AI 会话并关闭所有终端标签（切换工作区/后端前调用）。 */
     fun stopAllAndCloseTerminal() {
         stopAllAgents()
@@ -1884,10 +2273,6 @@ class AIAgentViewModel @Inject constructor(
      * 并把「执行中」的工具占位行收尾为「已停止」，避免悬挂的 spinner 与孤儿记录。
      */
     fun stopAgent() {
-        if (cloudChat.state.value.session != null) {
-            cloudChat.stop()
-            return
-        }
         val sessionId = _currentSessionId.value ?: return
         stopAgentSession(sessionId)
     }
@@ -1918,14 +2303,21 @@ class AIAgentViewModel @Inject constructor(
     /** 新建会话；工作区里已有空会话时直接切过去复用（当前会话为空则优先），避免堆积空会话。 */
     fun newSession() = viewModelScope.launch {
         leaveExternalSessionForLocalSwitch()
-        closeCloudSession()
-        val ws = _currentWorkspace.value
-        if (ws.isBlank()) return@launch
+        val focus = _workspaceFocus.value
+        val ref = focus.ref
+        val ws = focus.path
+        if (ws.isBlank() || ref == null) return@launch
         val curId = _currentSessionId.value
-        val reusableId = if (curId != null && sessionUseCase.isSessionEmpty(curId)) {
+        val scope = currentQueryScope()
+        val currentBelongs = curId?.let { id ->
+            sessionUseCase.getSessionById(id)?.let { scope?.belongsTo(it, ref, ws) == true }
+        } == true
+        val reusableId = if (curId != null && currentBelongs && sessionUseCase.isSessionEmpty(curId)) {
             curId
         } else {
-            sessionUseCase.getEmptySessionOfWorkspace(ws)?.id
+            workspaceSessionsSnapshot(focus)
+                .filter { !agentMessageDao.hasMessages(it.id) }
+                .maxByOrNull { it.updatedAt }?.id
         }
         if (reusableId != null) {
             updateSelectedSessionId(reusableId)
@@ -1934,21 +2326,23 @@ class AIAgentViewModel @Inject constructor(
         // 新会话时异步重连未连接的 MCP server，让 manageMcp 新增的配置真正生效；
         // 不阻塞会话创建——MCP 环境未就绪/超时时不能卡住「新建会话」。
         mcpManager.reconnectUnconnectedAsync()
-        val sid = createAndUpsertSession(ws)
+        val sid = createAndUpsertSession(ref, ws)
+        pluginObservations.sessionCreated(sid, source = "user", workspaceRef = ref)
         updateSelectedSessionId(sid)
     }
 
     fun setCurrentSessionId(id: String) {
         leaveExternalSessionForLocalSwitch()
-        closeCloudSession()
         if (_currentSessionId.value == id) return
         updateSelectedSessionId(id)
     }
 
     fun setSessionMode(mode: AgentMode) {
         val sid = _currentSessionId.value ?: return
+        val workspaceRef = pluginObservations.captureWorkspaceRef()
         viewModelScope.launch {
-            sessionUseCase.updateMode(sid, mode.name)
+            val previous = sessionUseCase.updateMode(sid, mode.name) ?: return@launch
+            pluginObservations.modeChanged(sid, previous.name, mode.name, source = "user", workspaceRef = workspaceRef)
             // 工作期间切换：把新模式作为系统事件投递给运行中的 agent，本轮即时生效（见 StatefulAgentWorkflow）。
             // 连续切换时队列只保留最新一次，AI 只看到最终模式而非中间状态。
             // 空闲时无需投递——下一轮开轮会按新模式注入一次提醒。
@@ -2012,16 +2406,6 @@ class AIAgentViewModel @Inject constructor(
     }
 
     fun setSessionProviderModel(providerId: String, model: String) {
-        if (cloudChat.state.value.session != null) {
-            viewModelScope.launch {
-                providerRepository.getProviderById(providerId)?.let { provider ->
-                    cloudChat.switchModel(provider.copy(selectedModel = model)) { message ->
-                        if (!message.isNullOrBlank()) _cloudModelNotice.value = message
-                    }
-                }
-            }
-            return
-        }
         val ext = _activeExternalSession.value
         if (ext != null) {
             val updated = ext.copy(providerId = providerId, model = model)
@@ -2033,8 +2417,10 @@ class AIAgentViewModel @Inject constructor(
         }
         val sid = _currentSessionId.value ?: return
         agentRunManager.clearContextUsage(sid)
+        val workspaceRef = pluginObservations.captureWorkspaceRef()
         viewModelScope.launch {
-            sessionUseCase.updateProviderModel(sid, providerId, model)
+            val previous = sessionUseCase.changeProviderModel(sid, providerId, model) ?: return@launch
+            pluginObservations.modelChanged(sid, previous.providerId, previous.model, providerId, model, workspaceRef)
             agentRunManager.clearContextUsage(sid)
             // 空会话中的选择视为「新会话默认模型」，供下次新建会话沿用
             if (sessionUseCase.isSessionEmpty(sid)) {
@@ -2156,167 +2542,9 @@ class AIAgentViewModel @Inject constructor(
 
     fun selectSession(id: String) {
         leaveExternalSessionForLocalSwitch()
-        closeCloudSession()
         if (_currentSessionId.value == id) return
         updateSelectedSessionId(id)
     }
-
-    // region 云端会话
-
-    /** 侧边栏浏览的容器；[profileId] 为 null 表示本地容器。 */
-    data class CloudContainerTarget(val profileId: String, val name: String)
-
-    private val _cloudSessions = MutableStateFlow<List<CloudSessionSummary>>(emptyList())
-    val cloudSessions: StateFlow<List<CloudSessionSummary>> = _cloudSessions.asStateFlow()
-
-    private val _cloudContainers = MutableStateFlow<List<CloudContainer>>(emptyList())
-    val cloudContainers: StateFlow<List<CloudContainer>> = _cloudContainers.asStateFlow()
-
-    private val _containerTarget = MutableStateFlow<CloudContainerTarget?>(null)
-
-    /** 当前浏览的容器：null 为本地容器，非空为某个云端容器（按 profileId 区分）。 */
-    val containerTarget: StateFlow<CloudContainerTarget?> = _containerTarget.asStateFlow()
-
-    private val _cloudSessionsLoading = MutableStateFlow(false)
-    val cloudSessionsLoading: StateFlow<Boolean> = _cloudSessionsLoading.asStateFlow()
-
-    private val _cloudSessionsError = MutableStateFlow<String?>(null)
-    val cloudSessionsError: StateFlow<String?> = _cloudSessionsError.asStateFlow()
-
-    val activeCloudSession: StateFlow<CloudSessionSummary?> = cloudChat.state
-        .map { it.session }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    val cloudPendingApproval: StateFlow<CloudPendingApproval?> = cloudChat.state
-        .map { it.pendingApproval }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    private val _cloudModelNotice = MutableStateFlow<String?>(null)
-
-    /** 云端切模型失败的提示，由聊天页取走展示后清空。 */
-    val cloudModelNotice: StateFlow<String?> = _cloudModelNotice.asStateFlow()
-
-    fun consumeCloudModelNotice() {
-        _cloudModelNotice.value = null
-    }
-
-    val cloudChatRunning: StateFlow<Boolean> = cloudChat.state
-        .map { it.running }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-
-    private var cloudApi: CloudSessionApi? = null
-
-    private fun cloudApi(): CloudSessionApi =
-        cloudApi ?: CloudSessionApi(context).also { cloudApi = it }
-
-    fun isCloudConfigured(): Boolean = cloudApi().isConfigured
-
-    /** 拉取控制面上的云容器列表，供新建会话时选择运行位置。 */
-    fun refreshCloudContainers(onResult: (List<com.mini.bot.feature.cloud.data.CloudContainer>) -> Unit = {}) {
-        if (!cloudApi().isConfigured) return
-        viewModelScope.launch {
-            runCatching { cloudApi().listContainers() }
-                .onSuccess { containers ->
-                    _cloudContainers.value = containers
-                    onResult(containers)
-                }
-                .onFailure { FileLogger.w(TAG, "读取云端容器失败", it) }
-        }
-    }
-
-    fun refreshCloudSessions() {
-        if (!cloudApi().isConfigured) {
-            _cloudSessions.value = emptyList()
-            return
-        }
-        if (_cloudSessionsLoading.value) return
-        _cloudSessionsLoading.value = true
-        viewModelScope.launch {
-            runCatching { cloudApi().listSessions() }
-                .onSuccess {
-                    _cloudSessions.value = it
-                    _cloudSessionsError.value = null
-                }
-                .onFailure {
-                    _cloudSessionsError.value = it.message ?: it.javaClass.simpleName
-                }
-            _cloudSessionsLoading.value = false
-        }
-    }
-
-    /**
-     * 切换侧边栏要浏览的容器。切走时先退出当前云会话，避免会话 id 与容器归属不一致；
-     * 切到云端容器会顺手刷新该容器的会话列表。
-     */
-    fun selectContainer(profileId: String?, name: String) {
-        leaveExternalSessionForLocalSwitch()
-        closeCloudSession()
-        _containerTarget.value = profileId?.let { CloudContainerTarget(it, name) }
-        if (profileId != null) refreshCloudSessions()
-    }
-
-    fun openCloudSession(session: CloudSessionSummary) {
-        leaveExternalSessionForLocalSwitch()
-        _containerTarget.value = CloudContainerTarget(
-            profileId = session.profileId,
-            name = _cloudContainers.value.firstOrNull { it.profile.id == session.profileId }?.profile?.name
-                ?.ifBlank { null } ?: session.profileId,
-        )
-        cloudChat.open(session)
-    }
-
-    fun closeCloudSession() {
-        cloudChat.close()
-    }
-
-    fun resolveCloudApproval(approve: Boolean) {
-        cloudChat.decideApproval(approve)
-    }
-
-    /**
-     * 在指定云端容器里新建会话：先把本地提供商同步成云端绑定，再建会话并直接打开。
-     * 模型与本地一样按会话保存，后续可在会话里切换。
-     */
-    fun createCloudSession(
-        profileId: String,
-        providerId: String,
-        model: String,
-        onError: (String) -> Unit = {},
-    ) {
-        val api = cloudApi()
-        viewModelScope.launch {
-            val provider = runCatching { providerRepository.getProviderById(providerId) }.getOrNull()
-            if (provider == null) {
-                onError("找不到该提供商")
-                return@launch
-            }
-            val prepared = if (model.isNotBlank() && model != provider.selectedModel) {
-                provider.copy(selectedModel = model)
-            } else {
-                provider
-            }
-            val binding = runCatching { api.syncModel(prepared, profileId) }
-                .getOrElse {
-                    onError(it.message ?: it.javaClass.simpleName)
-                    return@launch
-                }
-            // 先让服务端试打一次模型地址，避免会话建好后第一句话才失败
-            val reachable = runCatching { api.probeBinding(profileId, binding.id) }
-            if (reachable.isFailure) {
-                onError(cloudModelFailureText(reachable.exceptionOrNull()?.message.orEmpty()))
-                return@launch
-            }
-            val session = runCatching { api.createSession(profileId, CLOUD_SESSION_TITLE, binding.id) }
-                .getOrElse {
-                    onError(it.message ?: it.javaClass.simpleName)
-                    return@launch
-                }
-            openCloudSession(session)
-            refreshCloudSessions()
-        }
-    }
-
-    // endregion
 
     // region 外部会话源
 
@@ -2332,10 +2560,22 @@ class AIAgentViewModel @Inject constructor(
     }
 
     fun openExternalSession(session: ExternalSessionSummary) {
-        if (_activeExternalSession.value == null) {
+        val previous = _activeExternalSession.value
+        if (previous == null) {
             localSessionIdBeforeExternal = _currentSessionId.value
+        } else if (previous.id != session.id) {
+            val oldDir = externalAttachmentCacheDir(previous, externalSelectionGeneration)
+            viewModelScope.launch(Dispatchers.IO) { oldDir.deleteRecursively() }
         }
+        externalSelectionGeneration += 1
+        val generation = externalSelectionGeneration
         externalLoadJob?.cancel()
+        externalWatchJob?.cancel()
+        externalWatchJob = null
+        externalWatchState?.invalidate()
+        val watchState = ExternalSessionWatchState(session.sourceKey, session.sessionId)
+        externalWatchState = watchState
+        val updateEpoch = watchState.beginEpoch()
         externalNextCursor = null
         externalRawMessages = emptyList()
         _activeExternalSession.value = session
@@ -2349,7 +2589,23 @@ class AIAgentViewModel @Inject constructor(
             limit = 0
         )
         externalLoadJob = viewModelScope.launch(Dispatchers.IO) {
-            loadExternalMessagesPage(session, cursor = null, appendOlder = false)
+            val page = loadExternalMessagesPage(
+                session = session,
+                cursor = null,
+                appendOlder = false,
+                selectionGeneration = generation,
+                updateEpoch = updateEpoch,
+                preserveExisting = false,
+                startWatchAfterSnapshot = false
+            )
+            if (page != null) {
+                startExternalWatch(
+                    session = session,
+                    selectionGeneration = generation,
+                    updateEpoch = updateEpoch,
+                    snapshotJustLoaded = true
+                )
+            }
         }
     }
 
@@ -2411,6 +2667,14 @@ class AIAgentViewModel @Inject constructor(
     private fun clearExternalSessionState(restoreLocalSessionId: Boolean) {
         externalLoadJob?.cancel()
         externalLoadJob = null
+        externalWatchJob?.cancel()
+        externalWatchJob = null
+        externalWatchState?.invalidate()
+        externalWatchState = null
+        _activeExternalSession.value?.let { session ->
+            val dir = externalAttachmentCacheDir(session, externalSelectionGeneration)
+            viewModelScope.launch(Dispatchers.IO) { dir.deleteRecursively() }
+        }
         externalNextCursor = null
         externalRawMessages = emptyList()
         _activeExternalSession.value = null
@@ -2428,17 +2692,238 @@ class AIAgentViewModel @Inject constructor(
         val state = _externalMessagesState.value
         val cursor = externalNextCursor ?: return
         if (state.sessionId != session.id || !state.loaded || !state.hasMore || state.isLoadingMore) return
+        if (_activeExternalSession.value?.id != session.id) return
+        val watchState = externalWatchState ?: return
+        val generation = externalSelectionGeneration
+        val updateEpoch = watchState.currentEpoch()
         _externalMessagesState.value = state.copy(isLoadingMore = true)
         externalLoadJob = viewModelScope.launch(Dispatchers.IO) {
-            loadExternalMessagesPage(session, cursor = cursor, appendOlder = true)
+            loadExternalMessagesPage(
+                session = session,
+                cursor = cursor,
+                appendOlder = true,
+                selectionGeneration = generation,
+                updateEpoch = updateEpoch
+            )
         }
     }
 
+    /** 外部历史附件是否仍属于当前打开的会话与已加载消息；供点击时二次确认。 */
+    fun isExternalAttachmentCurrent(attachment: AgentAttachment): Boolean {
+        if (!attachment.hasExternalSource) return false
+        val active = _activeExternalSession.value ?: return false
+        if (active.id != attachment.externalSessionId || active.sourceKey != attachment.externalSourceKey) {
+            return false
+        }
+        if (attachment.externalPluginId != active.pluginId) return false
+        if (attachment.externalSelectionToken != externalSelectionToken(active)) return false
+        val registered = externalSessionStore.findSession(active.id) ?: return false
+        if (registered.pluginId != attachment.externalPluginId) return false
+        return loadedAttachmentBlock(attachment) != null
+    }
+
+    /**
+     * 用户点击外部历史附件后按块回读并落到私有缓存；失败返回 null，由 UI 提示，不写入聊天历史。
+     *
+     * 每次读取前后都校验会话身份与当前已加载消息块，避免会话 A/B 切换或来源移除后复用旧缓存。
+     */
+    suspend fun loadExternalAttachment(attachment: AgentAttachment): File? {
+        if (!attachment.hasExternalSource || !isExternalAttachmentCurrent(attachment)) return null
+        val sourceKey = attachment.externalSourceKey ?: return null
+        val pluginId = attachment.externalPluginId ?: return null
+        val sessionId = attachment.externalSessionId ?: return null
+        val messageId = attachment.externalMessageId ?: return null
+        val attachmentId = attachment.externalAttachmentId ?: return null
+        val source = externalSessionStore.findSource(sourceKey) ?: return null
+        if (source.pluginId != pluginId || source.handlers.readAttachment.isNullOrBlank()) return null
+        val block = loadedAttachmentBlock(attachment) ?: return null
+        val declaredSize = (block.size ?: 0L).takeIf { it > 0L }
+            ?: attachment.sizeBytes.takeIf { it > 0L }
+        if ((declaredSize ?: 0L) > MAX_EXTERNAL_ATTACHMENT_BYTES) return null
+        val selectionToken = externalSelectionToken(_activeExternalSession.value ?: return null)
+        if (attachment.externalSelectionToken != selectionToken) return null
+        val dir = externalAttachmentCacheDir(
+            sourceKey = sourceKey,
+            sessionId = sessionId,
+            selectionToken = selectionToken
+        )
+        if (!dir.isDirectory && !dir.mkdirs()) return null
+        val file = File(dir, "attachment-${UUID.randomUUID()}")
+        return try {
+            file.outputStream().use { output ->
+                var offset = 0L
+                var totalSize = declaredSize ?: 0L
+                while (true) {
+                    val chunk = externalSessionService.readAttachment(
+                        sourceKey = sourceKey,
+                        sessionId = sessionId,
+                        messageId = messageId,
+                        attachmentId = attachmentId,
+                        offset = offset,
+                        maxBytes = EXTERNAL_ATTACHMENT_CHUNK_BYTES
+                    )
+                    if (!isExternalAttachmentCurrent(attachment)) {
+                        throw IllegalStateException("external session changed")
+                    }
+                    if (chunk.offset != offset) throw IllegalStateException("attachment offset mismatch")
+                    if (chunk.size > MAX_EXTERNAL_ATTACHMENT_BYTES) {
+                        throw IllegalStateException("attachment too large")
+                    }
+                    if (totalSize == 0L) totalSize = chunk.size
+                    if (chunk.size > 0L && totalSize != chunk.size) throw IllegalStateException("attachment size changed")
+                    if (chunk.data.isEmpty() && !chunk.eof) throw IllegalStateException("empty attachment chunk")
+                    output.write(chunk.data)
+                    offset += chunk.data.size
+                    if (offset > MAX_EXTERNAL_ATTACHMENT_BYTES) throw IllegalStateException("attachment too large")
+                    if (chunk.eof) {
+                        if (offset == 0L) throw IllegalStateException("empty attachment")
+                        if (totalSize > 0L && offset != totalSize) {
+                            throw IllegalStateException("attachment ended early")
+                        }
+                        break
+                    }
+                }
+            }
+            if (!isExternalAttachmentCurrent(attachment)) {
+                file.delete()
+                return null
+            }
+            val latestSource = externalSessionStore.findSource(sourceKey)
+            if (latestSource?.pluginId != pluginId || latestSource.handlers.readAttachment.isNullOrBlank()) {
+                file.delete()
+                return null
+            }
+            file
+        } catch (e: CancellationException) {
+            file.delete()
+            throw e
+        } catch (e: Exception) {
+            file.delete()
+            FileLogger.w(TAG, "读取外部会话附件失败: ${attachment.fileName}", e)
+            null
+        }
+    }
+
+    private fun loadedAttachmentBlock(attachment: AgentAttachment): ExternalMessageBlock.Attachment? {
+        val message = externalRawMessages.firstOrNull { it.id == attachment.externalMessageId } ?: return null
+        return message.blocks.filterIsInstance<ExternalMessageBlock.Attachment>()
+            .firstOrNull { it.id == attachment.externalAttachmentId }
+    }
+
+    private fun externalAttachmentCacheDir(
+        session: ExternalSessionSummary,
+        generation: Long
+    ): File = externalAttachmentCacheDir(session.sourceKey, session.id, generation.toString())
+
+    private fun externalAttachmentCacheDir(
+        sourceKey: String,
+        sessionId: String,
+        selectionToken: String
+    ): File {
+        val key = UUID.nameUUIDFromBytes(
+            "$sourceKey\u0000$sessionId\u0000$selectionToken".toByteArray()
+        )
+        return File(context.cacheDir, "external-session-attachments/$key")
+    }
+
+    private fun externalSelectionToken(session: ExternalSessionSummary): String =
+        "${session.sourceKey}#${session.pluginId}@${session.pluginVersion}#${session.id}#$externalSelectionGeneration"
+
+    private fun isExternalSelectionCurrent(
+        session: ExternalSessionSummary,
+        selectionGeneration: Long
+    ): Boolean =
+        externalSelectionGeneration == selectionGeneration &&
+            _activeExternalSession.value?.id == session.id
+
+    /** 来源仍活跃不代表会话仍属于原 provider/工作区；摘要被移除或改挂时丢弃旧正文。 */
+    private fun isExternalSessionBound(
+        request: ExternalSessionSummary,
+        current: ExternalSessionSummary?
+    ): Boolean {
+        if (current == null) return false
+        if (current.id != request.id ||
+            current.sourceKey != request.sourceKey ||
+            current.sessionId != request.sessionId ||
+            current.pluginId != request.pluginId
+        ) {
+            return false
+        }
+        if (request.backendId != null && current.backendId != request.backendId) return false
+        if (request.workspaceId != null && current.workspaceId != request.workspaceId) return false
+        return true
+    }
+
+    private fun isExternalSessionStillBound(request: ExternalSessionSummary): Boolean =
+        isExternalSessionBound(request, externalSessionStore.findSession(request.id))
+
+    /** 快照/分页回包同时受选中代际与会话绑定约束，旧代际不能把正文写进新选中会话。 */
+    private fun isExternalPageRequestCurrent(
+        session: ExternalSessionSummary,
+        selectionGeneration: Long
+    ): Boolean =
+        isExternalSelectionCurrent(session, selectionGeneration) &&
+            isExternalSessionStillBound(session)
+
+    /** 回包可省略 backend/workspace 等元数据，合并时保留已登记值，避免后续路由丢失。 */
+    private fun mergeExternalSessionSummary(
+        request: ExternalSessionSummary,
+        response: ExternalSessionSummary
+    ): ExternalSessionSummary = response.copy(
+        backendId = response.backendId ?: request.backendId,
+        workspaceId = response.workspaceId ?: request.workspaceId,
+        workflowId = response.workflowId ?: request.workflowId,
+        providerId = response.providerId ?: request.providerId,
+        model = response.model ?: request.model,
+        pluginVersion = response.pluginVersion.ifBlank { request.pluginVersion }
+    )
+
+    private fun isExternalWatchCurrent(
+        session: ExternalSessionSummary,
+        watchState: ExternalSessionWatchState,
+        selectionGeneration: Long,
+        updateEpoch: Long
+    ): Boolean =
+        isExternalSelectionCurrent(session, selectionGeneration) &&
+            isExternalSessionStillBound(session) &&
+            externalWatchState === watchState &&
+            watchState.isCurrent(updateEpoch)
+
+    private fun externalAttachmentContext(session: ExternalSessionSummary): ExternalAttachmentContext =
+        ExternalAttachmentContext(
+            sourceKey = session.sourceKey,
+            pluginId = session.pluginId,
+            sessionId = session.id,
+            selectionToken = externalSelectionToken(session),
+            readSupported = externalSessionService.supportsAttachmentRead(session.sourceKey)
+        )
+
+    private class ExternalWatchBudgetExceededException : Exception()
+
+    /** 只接受与请求 id/source 完全一致的 readMessages 会话摘要，不能让普通回包重定向当前选中会话。 */
+    private fun externalSessionSummaryMatches(
+        request: ExternalSessionSummary,
+        response: ExternalSessionSummary
+    ): Boolean =
+        response.id == request.id &&
+            response.sessionId == request.sessionId &&
+            response.sourceKey == request.sourceKey &&
+            response.pluginId == request.pluginId
+
+    /**
+     * 拉取快照或更早一页。网络在 IO，状态应用与 UI 投影切回主线程，避免与 open/close/分页交叉写回。
+     * 快照与分页共用 WatchState 的 epoch，迟到的旧结果直接丢弃；重取快照时保留用户已翻得的
+     * 更早页面与深分页 cursor，且不覆盖快照读取期间被动流已更新的正文。
+     */
     private suspend fun loadExternalMessagesPage(
         session: ExternalSessionSummary,
         cursor: kotlinx.serialization.json.JsonElement?,
-        appendOlder: Boolean
-    ) {
+        appendOlder: Boolean,
+        selectionGeneration: Long = externalSelectionGeneration,
+        updateEpoch: Long = externalWatchState?.currentEpoch() ?: 0L,
+        preserveExisting: Boolean = !appendOlder && cursor == null,
+        startWatchAfterSnapshot: Boolean = !appendOlder && cursor == null
+    ): ExternalSessionPage? {
         try {
             val page = externalSessionService.readMessages(
                 sourceKey = session.sourceKey,
@@ -2446,54 +2931,245 @@ class AIAgentViewModel @Inject constructor(
                 cursor = cursor,
                 maxMessages = 50
             )
-            if (_activeExternalSession.value?.id != session.id) return
-            page.session?.let { refreshed ->
-                _activeExternalSession.value = refreshed
+            return withContext(Dispatchers.Main.immediate) {
+                val watchState = externalWatchState ?: return@withContext null
+                if (!isExternalPageRequestCurrent(session, selectionGeneration)) return@withContext null
+                val applied = if (appendOlder) {
+                    watchState.applyOlderPage(updateEpoch, page.messages)
+                } else {
+                    watchState.applySnapshot(
+                        epoch = updateEpoch,
+                        messages = page.messages,
+                        watchCursor = page.watchCursor,
+                        preserveExisting = preserveExisting
+                    )
+                }
+                if (!applied) return@withContext null
+                page.session?.let { refreshed ->
+                    if (externalSessionSummaryMatches(session, refreshed)) {
+                        _activeExternalSession.value = mergeExternalSessionSummary(session, refreshed)
+                    }
+                }
+                externalRawMessages = watchState.messages()
+                val nextCursor = when {
+                    appendOlder -> page.nextCursor
+                    !preserveExisting -> page.nextCursor
+                    else -> externalNextCursor ?: page.nextCursor
+                }
+                externalNextCursor = nextCursor
+                val hasMore = when {
+                    appendOlder || !preserveExisting -> page.hasMore && page.nextCursor != null
+                    else -> nextCursor != null || (page.hasMore && page.nextCursor != null)
+                }
+                val uiMessages = ExternalSessionUiMapper.toUiMessages(
+                    externalRawMessages,
+                    externalAttachmentContext(session)
+                )
+                _externalMessagesState.value = _externalMessagesState.value.copy(
+                    sessionId = session.id,
+                    messages = uiMessages,
+                    loaded = true,
+                    hasMore = hasMore,
+                    isLoadingMore = false,
+                    limit = _externalMessagesState.value.limit + 1
+                )
+                if (startWatchAfterSnapshot) {
+                    startExternalWatch(
+                        session = session,
+                        selectionGeneration = selectionGeneration,
+                        updateEpoch = updateEpoch,
+                        snapshotJustLoaded = true
+                    )
+                }
+                page
             }
-            val mergedRaw = if (appendOlder) page.messages + externalRawMessages else page.messages
-            externalRawMessages = mergedRaw
-            externalNextCursor = page.nextCursor
-            val uiMessages = ExternalSessionUiMapper.toUiMessages(mergedRaw)
-            _externalMessagesState.value = _externalMessagesState.value.copy(
-                sessionId = session.id,
-                messages = uiMessages,
-                loaded = true,
-                hasMore = page.hasMore && page.nextCursor != null,
-                isLoadingMore = false,
-                limit = _externalMessagesState.value.limit + 1
-            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             FileLogger.w(TAG, "读取外部会话消息失败: ${session.id}", e)
-            if (_activeExternalSession.value?.id != session.id) return
-            _externalMessagesState.value = _externalMessagesState.value.copy(
-                sessionId = session.id,
-                loaded = true,
-                isLoadingMore = false
-            )
+            withContext(Dispatchers.Main.immediate) {
+                if (!isExternalPageRequestCurrent(session, selectionGeneration)) return@withContext
+                _externalMessagesState.value = _externalMessagesState.value.copy(
+                    sessionId = session.id,
+                    loaded = true,
+                    isLoadingMore = false
+                )
+            }
+            return null
         }
     }
+
+    /**
+     * 被动订阅只在没有本机外部轮次时保持。打开会话先读快照，再用 watchCursor 接续；
+     * 断流用最后 cursor 重连，无 cursor 先重取快照。所有事件在写入前校验选中代际与状态 epoch。
+     */
+    private fun startExternalWatch(
+        session: ExternalSessionSummary,
+        selectionGeneration: Long,
+        updateEpoch: Long,
+        snapshotJustLoaded: Boolean
+    ) {
+        val watchState = externalWatchState ?: return
+        if (!isExternalWatchCurrent(session, watchState, selectionGeneration, updateEpoch)) return
+        if (agentRunManager.isSessionRunning(session.id)) return
+        val source = externalSessionStore.findSource(session.sourceKey) ?: return
+        if (source.handlers.watchMessages.isNullOrBlank()) return
+        externalWatchJob?.cancel()
+        externalWatchJob = viewModelScope.launch(Dispatchers.IO) {
+            var failures = 0
+            var needsSnapshot = !snapshotJustLoaded
+            while (isActive) {
+                if (!isExternalWatchCurrent(session, watchState, selectionGeneration, updateEpoch)) return@launch
+                if (agentRunManager.isSessionRunning(session.id)) return@launch
+                if (needsSnapshot) {
+                    loadExternalMessagesPage(
+                        session = session,
+                        cursor = null,
+                        appendOlder = false,
+                        selectionGeneration = selectionGeneration,
+                        updateEpoch = updateEpoch,
+                        preserveExisting = true,
+                        startWatchAfterSnapshot = false
+                    ) ?: return@launch
+                    needsSnapshot = false
+                }
+                var received = false
+                try {
+                    externalSessionService.watchMessages(
+                        sourceKey = session.sourceKey,
+                        sessionId = session.sessionId,
+                        afterCursor = watchState.lastCursor()
+                    ).collect { event ->
+                        val result = withContext(Dispatchers.Main.immediate) {
+                            if (!isExternalWatchCurrent(session, watchState, selectionGeneration, updateEpoch)) {
+                                return@withContext ExternalSessionWatchApply.STALE
+                            }
+                            if (agentRunManager.isSessionRunning(session.id)) {
+                                return@withContext ExternalSessionWatchApply.STALE
+                            }
+                            val applied = watchState.applyUpsert(updateEpoch, event)
+                            if (applied == ExternalSessionWatchApply.ADDED ||
+                                applied == ExternalSessionWatchApply.UPDATED
+                            ) {
+                                publishExternalMessages(session, watchState, selectionGeneration, updateEpoch)
+                                runCatching {
+                                    externalSessionService.registerWatchAttachments(
+                                        sourceKey = session.sourceKey,
+                                        sessionId = session.sessionId,
+                                        messages = listOf(event.message)
+                                    )
+                                }.onFailure {
+                                    FileLogger.w(TAG, "登记外部订阅附件失败: ${session.id}", it)
+                                }
+                            }
+                            applied
+                        }
+                        when (result) {
+                            ExternalSessionWatchApply.STALE ->
+                                throw CancellationException("stale external watch epoch")
+                            ExternalSessionWatchApply.OVER_BUDGET ->
+                                throw ExternalWatchBudgetExceededException()
+                            ExternalSessionWatchApply.ADDED,
+                            ExternalSessionWatchApply.UPDATED -> received = true
+                            ExternalSessionWatchApply.DUPLICATE,
+                            ExternalSessionWatchApply.REPLAYED,
+                            ExternalSessionWatchApply.INVALID -> Unit
+                        }
+                    }
+                } catch (e: ExternalWatchBudgetExceededException) {
+                    FileLogger.i(TAG, "外部会话订阅超出被动窗口，重取快照: ${session.id}")
+                    needsSnapshot = true
+                    failures = 0
+                    delay(ExternalSessionWatchRetry.backoffMs(1))
+                    continue
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (ExternalSessionWatchProtocol.shouldFallBackToHistory(e)) {
+                        FileLogger.i(TAG, "外部会话被动订阅不可用，保留历史分页: ${session.id}")
+                        return@launch
+                    }
+                    FileLogger.w(TAG, "外部会话订阅断流，准备重连: ${session.id} [${watchErrorSummary(e)}]")
+                }
+                if (!isExternalWatchCurrent(session, watchState, selectionGeneration, updateEpoch)) return@launch
+                if (agentRunManager.isSessionRunning(session.id)) return@launch
+                if (received) failures = 0 else failures += 1
+                if (failures >= ExternalSessionWatchRetry.MAX_FAILURES_WITHOUT_PROGRESS) {
+                    FileLogger.w(TAG, "外部会话订阅连续无进展，停止重试: ${session.id}")
+                    return@launch
+                }
+                if (watchState.lastCursor() == null) needsSnapshot = true
+                delay(ExternalSessionWatchRetry.backoffMs(if (received) 1 else failures))
+            }
+        }
+    }
+
+    private fun publishExternalMessages(
+        session: ExternalSessionSummary,
+        watchState: ExternalSessionWatchState,
+        selectionGeneration: Long,
+        updateEpoch: Long
+    ): Boolean {
+        if (!isExternalWatchCurrent(session, watchState, selectionGeneration, updateEpoch)) return false
+        externalRawMessages = watchState.messages()
+        val uiMessages = ExternalSessionUiMapper.toUiMessages(
+            externalRawMessages,
+            externalAttachmentContext(session)
+        )
+        _externalMessagesState.value = _externalMessagesState.value.copy(
+            sessionId = session.id,
+            messages = uiMessages,
+            loaded = true
+        )
+        return true
+    }
+
+    private fun watchErrorSummary(error: Throwable): String =
+        (error as? PluginProcessException)?.code
+            ?: error.message?.take(120)
+            ?: error.javaClass.simpleName
 
     private fun sendExternalTurn(
         session: ExternalSessionSummary,
         displayRequest: String,
         modelRequest: String,
-        projectRoot: String
+        projectRoot: String,
+        inputImages: List<AgentImage> = emptyList(),
+        inputAttachments: List<AgentAttachment> = emptyList()
     ) {
+        if (agentRunManager.isSessionRunning(session.id)) return
+        val selectionGeneration = externalSelectionGeneration
         val now = System.currentTimeMillis()
         val userMsgId = "ext-user-$now-${UUID.randomUUID()}"
         val historySnapshot = ExternalSessionUiMapper.toAgentHistory(externalRawMessages)
+        val pluginWorkflowAttachments = !session.workflowId.isNullOrBlank() &&
+            session.workflowId != AgentWorkflowRegistry.BUILTIN_WORKFLOW_ID &&
+            externalWorkflowSupportsAttachments(session)
+        val hasAttachments = inputImages.isNotEmpty() || inputAttachments.isNotEmpty()
+        val requestForTurn = if (pluginWorkflowAttachments && hasAttachments) displayRequest else modelRequest
         val userUiMessage = AgentUIMessage(
             id = userMsgId,
             role = MessageRole.USER,
             content = displayRequest,
-            timestamp = now
+            timestamp = now,
+            attachments = inputAttachments
         )
         externalRawMessages = externalRawMessages + ExternalSessionMessage(
             id = userMsgId,
             role = "user",
-            blocks = listOf(com.mini.bot.feature.plugin.domain.session.ExternalMessageBlock.Text(displayRequest)),
+            blocks = buildList {
+                if (displayRequest.isNotBlank()) add(ExternalMessageBlock.Text(displayRequest))
+                inputAttachments.forEach { attachment ->
+                    add(
+                        ExternalMessageBlock.Attachment(
+                            name = attachment.fileName,
+                            mimeType = attachment.mimeType,
+                            size = attachment.sizeBytes,
+                            isImage = attachment.isImage
+                        )
+                    )
+                }
+            },
             timestamp = now
         )
         if (_activeExternalSession.value?.id == session.id) {
@@ -2507,15 +3183,26 @@ class AIAgentViewModel @Inject constructor(
         agentRunManager.launchExternalTurn(
             externalSessionId = session.id,
             workflowId = session.workflowId,
-            request = modelRequest,
+            request = requestForTurn,
             workspacePath = workspacePath,
             history = historySnapshot,
             providerId = session.providerId,
             model = session.model,
             workspaceId = session.workspaceId,
             backendId = session.backendId,
+            sessionRef = SessionRef.External(
+                owner = session.pluginId,
+                opaqueId = session.id,
+                sourceKey = session.sourceKey
+            ),
+            inputImages = inputImages,
+            inputAttachments = inputAttachments,
             onCommittedEvent = { event ->
-                if (_activeExternalSession.value?.id != session.id) return@launchExternalTurn
+                if (externalSelectionGeneration != selectionGeneration ||
+                    _activeExternalSession.value?.id != session.id
+                ) {
+                    return@launchExternalTurn
+                }
                 val appended = when (event) {
                     is AgentEvent.AssistantText -> AgentUIMessage(
                         id = event.messageId,
@@ -2578,17 +3265,7 @@ class AIAgentViewModel @Inject constructor(
         }
 
         if (_currentSessionId.value in allDeletedIds) {
-            val ws = _currentWorkspace.value
-            if (ws.isBlank()) {
-                updateSelectedSessionId(null)
-            } else {
-                val remaining = sessionUseCase.getFirstSessionOfWorkspace(ws)
-                if (remaining != null) {
-                    updateSelectedSessionId(remaining.id)
-                } else {
-                    updateSelectedSessionId(createAndUpsertSession(ws))
-                }
-            }
+            updateSelectedSessionId(nextSessionIdInCurrentWorkspace())
         }
     }
 
@@ -2606,17 +3283,7 @@ class AIAgentViewModel @Inject constructor(
         }
 
         if (_currentSessionId.value in deletedIds) {
-            val ws = _currentWorkspace.value
-            if (ws.isBlank()) {
-                updateSelectedSessionId(null)
-            } else {
-                val remaining = sessionUseCase.getFirstSessionOfWorkspace(ws)
-                if (remaining != null) {
-                    updateSelectedSessionId(remaining.id)
-                } else {
-                    updateSelectedSessionId(createAndUpsertSession(ws))
-                }
-            }
+            updateSelectedSessionId(nextSessionIdInCurrentWorkspace())
         }
 
         stoppedSubAgent?.let { sub ->
@@ -2710,18 +3377,28 @@ class AIAgentViewModel @Inject constructor(
         }
     }
 
+    private suspend fun nextSessionIdInCurrentWorkspace(): String? {
+        val focus = _workspaceFocus.value
+        val ref = focus.ref ?: return null
+        if (focus.path.isBlank()) return null
+        return workspaceSessionsSnapshot(focus).firstOrNull()?.id
+            ?: createAndUpsertSession(ref, focus.path)
+    }
+
     private suspend fun ensureSession(): String {
         _currentSessionId.value?.let { return it }
-        val ws = _currentWorkspace.value
-        if (ws.isBlank()) return ""
-        val id = sessionUseCase.getFirstSessionOfWorkspace(ws)?.id ?: createAndUpsertSession(ws)
+        val focus = _workspaceFocus.value
+        val ref = focus.ref
+        if (focus.path.isBlank() || ref == null) return ""
+        val id = workspaceSessionsSnapshot(focus).firstOrNull()?.id
+            ?: createAndUpsertSession(ref, focus.path)
         updateSelectedSessionId(id)
         return id
     }
 
     /** 新建会话并落库，返回 id。 */
-    private suspend fun createAndUpsertSession(workspacePath: String): String {
-        val s = createSession(workspacePath)
+    private suspend fun createAndUpsertSession(workspaceRef: WorkspaceRef, workspacePath: String): String {
+        val s = createSession(workspaceRef, workspacePath)
         sessionUseCase.upsertSession(s)
         return s.id
     }
@@ -2730,7 +3407,7 @@ class AIAgentViewModel @Inject constructor(
      * 创建新会话并按「新会话默认模型」绑定 provider/model；未设置默认时回退全局 active provider。
      * 所有新建会话的入口（冷启动、新建、删除兜底、ensureSession）都走这里。
      */
-    private suspend fun createSession(workspacePath: String): ChatSessionEntity {
+    private suspend fun createSession(workspaceRef: WorkspaceRef, workspacePath: String): ChatSessionEntity {
         val providerId = defaultModelSettingsRepository.getDefaultProviderId().takeIf { it.isNotBlank() }
         val model = defaultModelSettingsRepository.getDefaultModel().takeIf { it.isNotBlank() }
         val effort = if (providerId != null && model != null) {
@@ -2739,6 +3416,7 @@ class AIAgentViewModel @Inject constructor(
             ReasoningEffort.MEDIUM.name
         }
         return sessionUseCase.newSessionEntity(
+            workspaceRef = workspaceRef,
             workspacePath = workspacePath,
             providerId = providerId,
             model = model,
@@ -2833,6 +3511,9 @@ class AIAgentViewModel @Inject constructor(
     }
 
 }
+
+private const val MAX_EXTERNAL_ATTACHMENT_BYTES = 32L * 1024 * 1024
+private const val EXTERNAL_ATTACHMENT_CHUNK_BYTES = 256 * 1024
 
 internal fun resolveStartupSessionId(
     pendingSessionId: String?,

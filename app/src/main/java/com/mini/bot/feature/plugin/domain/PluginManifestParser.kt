@@ -13,7 +13,7 @@ import kotlinx.serialization.json.intOrNull
 
 /** 宿主实现的插件 API 版本；清单 `engines.pluginApi` 的范围必须包含它。 */
 object PluginApi {
-    val VERSION = SemVer(1, 0, 0)
+    val VERSION = SemVer(1, 1, 0)
 }
 
 sealed interface ManifestParseResult {
@@ -53,7 +53,8 @@ object PluginManifestParser {
     private val CONTRIBUTION_KEYS = setOf("id", "file")
     private val TOOL_KEYS = setOf("id", "title", "description", "inputSchema", "handler")
     private val HOOK_KEYS = setOf("id", "event", "handler", "mode")
-    private val UI_ENTRY_KEYS = setOf("id", "slot", "title", "page", "handler", "confirm", "icon")
+    private val UI_ENTRY_KEYS = setOf("id", "slot", "title", "page", "handler", "confirm", "icon", "when")
+    private val UI_ENTRY_WHEN_KEYS = setOf("extensions", "filenames")
     private val WORKSPACE_TOOL_KEYS = setOf("id", "title", "description", "icon", "category", "pageFile")
     private val PROVIDER_KEYS = setOf("id", "name", "description", "format", "baseUrl")
     private val EXECUTION_BACKEND_KEYS = setOf("id", "title", "description", "capabilities", "handlers")
@@ -66,11 +67,12 @@ object PluginManifestParser {
         "workspaceList", "workspaceCreate", "workspaceDelete", "workspaceSelect"
     )
     private val WORKFLOW_KEYS = setOf("id", "title", "description", "capabilities", "handlers")
-    private val WORKFLOW_CAPABILITY_KEYS = setOf("streaming", "tools", "compaction", "titleGeneration")
+    private val WORKFLOW_CAPABILITY_KEYS = setOf("streaming", "tools", "compaction", "titleGeneration", "attachments")
     private val WORKFLOW_HANDLER_KEYS = setOf("startTurn", "cancelTurn", "compact", "generateTitle")
     private val SESSION_KEYS = setOf("id", "title", "description", "handlers")
     private val SESSION_HANDLER_KEYS = setOf(
-        "refresh", "readMessages", "createSession", "deleteSession", "renameSession", "pinSession"
+        "refresh", "readMessages", "createSession", "deleteSession", "renameSession", "pinSession",
+        "watchMessages", "readAttachment"
     )
     private val SHIZUKU_KEYS = setOf("purpose")
     private val BACKUP_KEYS = setOf("purpose")
@@ -84,6 +86,8 @@ object PluginManifestParser {
     private val HANDLER_NAME = Regex("^[A-Za-z][A-Za-z0-9_.-]{0,63}$")
     private val BUILTIN_ICON = Regex("^[a-z][a-z0-9-]{0,31}$")
     private val LANGUAGE_TAG = Regex("^[a-z]{2,3}(-[a-z0-9]{2,8})*$")
+    private val FILE_EXTENSION = Regex("^[a-z0-9_+-]{1,20}$")
+    private val FILE_NAME = Regex("^[A-Za-z0-9_.+-]{1,64}$")
 
     private const val MAX_NAME = 80
     private const val MAX_DESCRIPTION = 600
@@ -93,6 +97,9 @@ object PluginManifestParser {
     private const val MAX_REPOSITORY = 300
     private const val MAX_LOCALES = 16
     private const val MAX_IDS_PER_TYPE = 64
+    private const val MAX_THEMES = 8
+    private const val MAX_LANGUAGE_EXTENSIONS = 16
+    private const val MAX_LANGUAGE_FILENAMES = 16
     private const val MAX_EXECUTION_BACKENDS = 32
     private const val MAX_WORKFLOWS = 32
     private const val MAX_SESSIONS = 32
@@ -135,6 +142,21 @@ object PluginManifestParser {
             errors += PluginError(code, detail)
         }
 
+        private val languageContributions = PluginLanguageContributionReader(
+            localId = LOCAL_ID,
+            maxName = MAX_NAME,
+            onError = { code, detail -> err(code, detail) },
+            parseLocalized = { raw, path, maxLength, allowNewlines ->
+                parseLocalized(raw, path, maxLength, allowNewlines)
+            },
+            readExtensions = { raw, path, lowercase, trim ->
+                readLanguageList(raw, path, FILE_EXTENSION, MAX_LANGUAGE_EXTENSIONS, lowercase, trim)
+            },
+            readFilenames = { raw, path, lowercase, trim ->
+                readLanguageList(raw, path, FILE_NAME, MAX_LANGUAGE_FILENAMES, lowercase, trim)
+            }
+        )
+
         fun read(obj: JsonObject): ManifestParseResult {
             obj.keys.filter { it !in TOP_LEVEL_KEYS }.forEach { err(PluginErrorCode.UNSUPPORTED_FIELD, it) }
 
@@ -174,6 +196,9 @@ object PluginManifestParser {
                     pluginApi = requireNotNull(engines),
                     skills = requireNotNull(contributes).skills,
                     agents = contributes.agents,
+                    languages = contributes.languages,
+                    completions = contributes.completions,
+                    languageServers = contributes.languageServers,
                     workspaceTools = contributes.workspaceTools,
                     uiEntries = contributes.uiEntries,
                     runtime = runtime,
@@ -188,6 +213,7 @@ object PluginManifestParser {
                     overlay = contributes.overlay,
                     backup = contributes.backup,
                     modelAccess = contributes.modelAccess,
+                    themes = contributes.themes,
                     configPage = contributes.configPage ?: readConfigPage(obj["configPage"], "configPage"),
                     icon = icon
                 )
@@ -417,6 +443,9 @@ object PluginManifestParser {
         private class Contributes(
             val skills: List<PluginContributionRef>,
             val agents: List<PluginContributionRef>,
+            val languages: List<PluginLanguageRef>,
+            val completions: List<PluginCompletionRef>,
+            val languageServers: List<PluginLanguageServerRef>,
             val workspaceTools: List<PluginWorkspaceToolRef>,
             val uiEntries: List<PluginUiEntryRef>,
             val tools: List<PluginToolRef>,
@@ -430,6 +459,7 @@ object PluginManifestParser {
             val overlay: PluginOverlayRef?,
             val backup: PluginBackupRef?,
             val modelAccess: PluginModelAccessRef?,
+            val themes: List<PluginContributionRef>,
             val configPage: String?
         )
 
@@ -437,8 +467,20 @@ object PluginManifestParser {
             val raw = obj["contributes"] ?: return null.also { missing("contributes") }
             val contributes = raw as? JsonObject ?: return null.also { invalid("contributes") }
             var ok = true
+            if ("themes" in contributes) {
+                listOf("runtime", "configPage").filter { it in obj }.forEach {
+                    invalid(it)
+                    ok = false
+                }
+                contributes.keys.filter { it != "themes" }.forEach {
+                    err(PluginErrorCode.UNSUPPORTED_CONTRIBUTION, "contributes.$it")
+                    ok = false
+                }
+                if (!ok) return null
+            }
             contributes.keys.filter {
-                it != "skills" && it != "agents" && it != "workspaceTools" && it != "uiEntries" &&
+                it != "themes" && it != "skills" && it != "agents" && it != "languages" && it != "completions" &&
+                    it != "languageServers" && it != "workspaceTools" && it != "uiEntries" &&
                     it != "tools" && it != "hooks" && it != "mcp" && it != "providers" &&
                     it != "executionBackends" && it != "workflows" && it != "sessions" &&
                     it != "shizuku" && it != "overlay" &&
@@ -449,6 +491,12 @@ object PluginManifestParser {
             }
             val skills = readContributionList(contributes["skills"], "contributes.skills") ?: run { ok = false; emptyList() }
             val agents = readContributionList(contributes["agents"], "contributes.agents") ?: run { ok = false; emptyList() }
+            val languages = readLanguages(contributes["languages"], "contributes.languages")
+                ?: run { ok = false; emptyList() }
+            val completions = readCompletions(contributes["completions"], "contributes.completions")
+                ?: run { ok = false; emptyList() }
+            val languageServers = readLanguageServers(contributes["languageServers"], "contributes.languageServers")
+                ?: run { ok = false; emptyList() }
             val workspaceTools = readWorkspaceTools(contributes["workspaceTools"], "contributes.workspaceTools") ?: run { ok = false; emptyList() }
             val uiEntries = readUiEntries(contributes["uiEntries"], "contributes.uiEntries")
                 ?: run { ok = false; emptyList() }
@@ -500,7 +548,10 @@ object PluginManifestParser {
                 }
             }
             val configPage = readConfigPage(contributes["configPage"], "contributes.configPage")
-            if (ok && skills.isEmpty() && agents.isEmpty() && workspaceTools.isEmpty() && uiEntries.isEmpty() &&
+            val themes = readContributionList(contributes["themes"], "contributes.themes", ".json", 1..MAX_THEMES)
+                ?: run { ok = false; emptyList() }
+            if (ok && themes.isEmpty() && skills.isEmpty() && agents.isEmpty() && languages.isEmpty() && completions.isEmpty() &&
+                languageServers.isEmpty() && workspaceTools.isEmpty() && uiEntries.isEmpty() &&
                 tools.isEmpty() && hooks.isEmpty() && mcp.isEmpty() && providers.isEmpty() &&
                 executionBackends.isEmpty() && workflows.isEmpty() && sessions.isEmpty() &&
                 shizuku == null && overlay == null &&
@@ -510,8 +561,8 @@ object PluginManifestParser {
                 ok = false
             }
             return if (ok) Contributes(
-                skills, agents, workspaceTools, uiEntries, tools, hooks, mcp, providers,
-                executionBackends, workflows, sessions, shizuku, overlay, backup, modelAccess, configPage
+                skills, agents, languages, completions, languageServers, workspaceTools, uiEntries, tools, hooks, mcp,
+                providers, executionBackends, workflows, sessions, shizuku, overlay, backup, modelAccess, themes, configPage
             ) else null
         }
 
@@ -524,7 +575,51 @@ object PluginManifestParser {
             return value
         }
 
-        /** 缺省视为空列表；每项必须有合法局部 ID、标题、JSON Schema 文件与 handler 名。 */
+        /** 缺省视为空列表；每项声明合法 scope 与包内 grammar，扩展名/文件名至少有一个。 */
+        private fun readLanguages(raw: JsonElement?, path: String): List<PluginLanguageRef>? =
+            languageContributions.readLanguages(raw, path)
+
+        /**
+         * `contributes.completions`：每项指定一份包内 JSON 词表，并按扩展名 / 文件名匹配文件。
+         * 词表不绑定 grammar，插件也可以给内置语言补充候选。
+         */
+        private fun readCompletions(raw: JsonElement?, path: String): List<PluginCompletionRef>? =
+            languageContributions.readCompletions(raw, path)
+
+        /**
+         * `contributes.languageServers`：纯声明式本地 LSP server，不需要 runtime。
+         * 命令只接受容器 PATH 中的简单可执行名与不含路径的 argv，避免借清单启动包内文件。
+         */
+        private fun readLanguageServers(raw: JsonElement?, path: String): List<PluginLanguageServerRef>? =
+            languageContributions.readLanguageServers(raw, path)
+
+        /** extensions / filenames 的公共校验：小写扩展名或精确文件名，去重且有数量上限。 */
+        private fun readLanguageList(
+            raw: JsonElement?,
+            path: String,
+            pattern: Regex,
+            maxItems: Int,
+            lowercase: Boolean,
+            trim: Boolean = true
+        ): List<String>? {
+            if (raw == null) return emptyList()
+            val array = raw as? JsonArray ?: return null.also { invalid(path) }
+            if (array.size > maxItems) return null.also { invalid(path) }
+            val result = mutableListOf<String>()
+            var ok = true
+            array.forEachIndexed { index, element ->
+                val value = element.stringOrNull()?.let { if (trim) it.trim() else it }
+                    ?.let { if (lowercase) it.lowercase() else it }
+                if (value == null || !pattern.matches(value) || value in result) {
+                    invalid("$path[$index]")
+                    ok = false
+                } else {
+                    result += value
+                }
+            }
+            return if (ok) result else null
+        }
+
         private fun readTools(raw: JsonElement?, path: String): List<PluginToolRef>? {
             if (raw == null) return emptyList()
             val array = raw as? JsonArray ?: return null.also { invalid(path) }
@@ -873,13 +968,15 @@ object PluginManifestParser {
             val tools = readBool("tools", true)
             val compaction = readBool("compaction", false)
             val titleGeneration = readBool("titleGeneration", false)
+            val attachments = readBool("attachments", false)
 
             return if (ok) {
                 PluginWorkflowCapabilitiesRef(
                     streaming = streaming,
                     tools = tools,
                     compaction = compaction,
-                    titleGeneration = titleGeneration
+                    titleGeneration = titleGeneration,
+                    attachments = attachments
                 )
             } else null
         }
@@ -1056,6 +1153,8 @@ object PluginManifestParser {
             val deleteSession = readOptionalHandler("deleteSession")
             val renameSession = readOptionalHandler("renameSession")
             val pinSession = readOptionalHandler("pinSession")
+            val watchMessages = readOptionalHandler("watchMessages")
+            val readAttachment = readOptionalHandler("readAttachment")
 
             return if (ok && readMessages != null) {
                 PluginExternalSessionHandlersRef(
@@ -1064,7 +1163,9 @@ object PluginManifestParser {
                     createSession = createSession,
                     deleteSession = deleteSession,
                     renameSession = renameSession,
-                    pinSession = pinSession
+                    pinSession = pinSession,
+                    watchMessages = watchMessages,
+                    readAttachment = readAttachment
                 )
             } else null
         }
@@ -1442,6 +1543,9 @@ object PluginManifestParser {
                 val confirmRaw = item["confirm"]
                 val confirm = if (confirmRaw != null) (confirmRaw as? JsonPrimitive)?.booleanOrNull else false
                 val icon = item["icon"]?.stringOrNull()?.trim() ?: "book"
+                val whenFilter = if (item["when"] != null) {
+                    readUiEntryWhen(item["when"], "$itemPath.when") ?: run { ok = false; null }
+                } else null
                 if (id == null) { invalid("$itemPath.id"); ok = false }
                 if (title == null) { invalid("$itemPath.title"); ok = false }
                 if (slot == null) { invalid("$itemPath.slot"); ok = false }
@@ -1482,6 +1586,10 @@ object PluginManifestParser {
                     invalid("$itemPath.icon")
                     ok = false
                 }
+                if (whenFilter != null && slot != PluginUiSlots.EDITOR_SELECTION_MENU) {
+                    invalid("$itemPath.when")
+                    ok = false
+                }
                 if (ok && id != null && title != null && slot != null) {
                     if (result.any { it.id == id }) {
                         err(PluginErrorCode.DUPLICATE_ID, "$path.$id")
@@ -1494,7 +1602,8 @@ object PluginManifestParser {
                             page = page,
                             handler = handler,
                             confirm = confirm == true,
-                            icon = icon
+                            icon = icon,
+                            whenFilter = whenFilter
                         )
                     }
                 }
@@ -1502,15 +1611,34 @@ object PluginManifestParser {
             return if (ok) result else null
         }
 
+        /** `when` 仅允许编辑器选区菜单使用；扩展名/文件名至少一个。 */
+        private fun readUiEntryWhen(raw: JsonElement?, path: String): PluginUiEntryWhenRef? {
+            if (raw == null) return null
+            val obj = raw as? JsonObject ?: return null.also { invalid(path) }
+            obj.keys.filter { it !in UI_ENTRY_WHEN_KEYS }.forEach {
+                err(PluginErrorCode.UNSUPPORTED_FIELD, "$path.$it")
+            }
+            val extensions = readLanguageList(
+                obj["extensions"], "$path.extensions", FILE_EXTENSION, MAX_LANGUAGE_EXTENSIONS, lowercase = true
+            )
+            val filenames = readLanguageList(
+                obj["filenames"], "$path.filenames", FILE_NAME, MAX_LANGUAGE_FILENAMES, lowercase = false
+            )
+            if (extensions == null || filenames == null) return null
+            if (extensions.isEmpty() && filenames.isEmpty()) return null.also { invalid(path) }
+            return PluginUiEntryWhenRef(extensions, filenames)
+        }
+
         /** 缺省视为空列表；存在但格式不合法返回 null。 */
         private fun readContributionList(
             raw: JsonElement?,
             path: String,
-            extension: String = ".md"
+            extension: String = ".md",
+            size: IntRange = 0..MAX_IDS_PER_TYPE
         ): List<PluginContributionRef>? {
             if (raw == null) return emptyList()
             val array = raw as? JsonArray ?: return null.also { invalid(path) }
-            if (array.size > MAX_IDS_PER_TYPE) return null.also { invalid(path) }
+            if (array.size !in size) return null.also { invalid(path) }
             val result = mutableListOf<PluginContributionRef>()
             var ok = true
             array.forEachIndexed { index, element ->

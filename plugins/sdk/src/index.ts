@@ -8,6 +8,8 @@ import {
 } from './ipc.js';
 import type {
   DeprecatedHostMethodMap,
+  ExternalSessionQuestionCancelParams,
+  ExternalSessionQuestionRequestParams,
   ExternalSessionSummary,
   HostCallArgs,
   HostMethod,
@@ -15,6 +17,7 @@ import type {
   HostParamsOf,
   HostResultOf,
   JsonValue,
+  PluginObservationPayloads,
   ToolDelegateContext,
   ToolDelegateEvent,
   WorkflowStreamEvent,
@@ -24,6 +27,7 @@ import type {
 // 宿主方法表与共用结构统一从 types/host.d.ts 导出，避免与页面桥两份定义各自漂移。
 // 必须用 `export type *`：host.d.ts 是纯类型文件，运行时没有可解析的模块。
 export type * from '../types/host';
+export type * from '../types/manifest';
 export {
   CoalescedEventSender,
   DEFAULT_CHUNK_BYTES,
@@ -56,6 +60,9 @@ export type {
 
 export type PluginArgs = Record<string, unknown>;
 
+export type PluginObservationPayload<Event extends keyof PluginObservationPayloads> =
+  PluginObservationPayloads[Event];
+
 export type HostParams = Record<string, unknown>;
 
 export const permissions = {
@@ -87,8 +94,36 @@ export const sessions = {
     hostCall(
       'host.sessions.setThinking',
       text === undefined ? { sourceId, sessionId, visible } : { sourceId, sessionId, visible, text }
-    )
+    ),
+  requestQuestion: (params: ExternalSessionQuestionRequestParams) =>
+    hostCall('host.sessions.requestQuestion', params),
+  cancelQuestion: (params: ExternalSessionQuestionCancelParams) =>
+    hostCall('host.sessions.cancelQuestion', params)
 };
+
+/** 读取工作流本轮附件（需清单声明 `capabilities.attachments`）；按块返回，句柄仅本轮有效。 */
+export const workflows = {
+  readAttachment: (
+    attachmentId: string,
+    turnId: string,
+    options?: { offset?: number; maxBytes?: number }
+  ) => hostCall('host.workflows.readAttachment', { attachmentId, turnId, ...options })
+};
+
+/** 编辑器动作返回的一处替换；行列 1 基，end 为半开区间。 */
+export interface UiActionEdit {
+  startLine: number;
+  startColumn: number;
+  endLine: number;
+  endColumn: number;
+  newText: string;
+}
+
+/** `ui.invoke` handler 的返回值：`message` 交给宿主提示，`edits` 仅编辑器选区动作生效。 */
+export interface UiActionResult {
+  message?: string;
+  edits?: UiActionEdit[];
+}
 
 export type PluginHandler = (
   args: PluginArgs,

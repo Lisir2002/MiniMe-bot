@@ -4,7 +4,7 @@ import com.mini.bot.core.util.FileLogger
 import com.mini.bot.core.watch.FileChangeHub
 import com.mini.bot.feature.agent.domain.container.ContainerInstaller
 import com.mini.bot.feature.workspace.data.repository.WorkspaceRepository
-import com.mini.bot.feature.workspace.domain.ProjectMiniBotRoot
+import com.mini.bot.feature.workspace.domain.ProjectAicodeRoot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -59,7 +59,7 @@ data class McpServerEntry(
 class McpConfigRepository @Inject constructor(
     private val containerInstaller: ContainerInstaller,
     private val workspaceRepository: WorkspaceRepository,
-    private val projectMiniBotRoot: ProjectMiniBotRoot,
+    private val projectAicodeRoot: ProjectAicodeRoot,
     private val fileChangeHub: FileChangeHub
 ) {
     private companion object {
@@ -77,7 +77,7 @@ class McpConfigRepository @Inject constructor(
 
     /** 当前工作区的项目级配置文件：`workspacePath/.minibot/mcp.json`。 */
     private fun projectFileForPath(workspacePath: String): File =
-        File(projectMiniBotRoot.forPath(workspacePath), CONFIG_FILE)
+        File(projectAicodeRoot.forPath(workspacePath), CONFIG_FILE)
 
     private val globalState = MutableStateFlow<String?>(null)
     private val projectStates = ConcurrentHashMap<String, MutableStateFlow<String?>>()
@@ -92,7 +92,7 @@ class McpConfigRepository @Inject constructor(
      * 才由 [FileChangeHub] 监听两个配置文件所在目录，无人订阅时零开销。
      */
     val externalChanges: SharedFlow<Unit> = merge(
-        fileChangeHub.watchMiniBot(),
+        fileChangeHub.watchAicode(),
         fileChangeHub.watchWorkspace("${FileChangeHub.CONTAINER_ROOT}/$MINIBOT_DIR_NAME")
     ).mapNotNull { batch ->
         val globalPath = globalFile.absolutePath
@@ -243,6 +243,7 @@ class McpConfigRepository @Inject constructor(
                         }
                     } else {
                         put("url", server.url ?: "")
+                        if (server.type == McpTransportType.SSE) put("type", "sse")
                         if (server.headers.isNotEmpty()) {
                             putJsonObject("headers") {
                                 server.headers.forEach { (key, value) -> put(key, value) }

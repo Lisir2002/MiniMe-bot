@@ -36,10 +36,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mini.bot.R
+import com.mini.bot.core.theme.Radius
 import com.mini.bot.core.theme.Spacing
 import com.mini.bot.core.theme.semanticColors
 import com.mini.bot.core.ui.AppSwitch
 import com.mini.bot.feature.plugin.domain.InstalledPlugin
+import com.mini.bot.feature.plugin.domain.PluginErrorCode
 import com.mini.bot.feature.plugin.domain.PluginStatus
 import com.mini.bot.feature.settings.presentation.component.LazyGroupItem
 import com.mini.bot.feature.settings.presentation.component.McpPill
@@ -96,9 +98,9 @@ internal fun DevPluginsPage(
                     items = projects,
                     key = { _, project -> project.dirName },
                     contentType = { _, _ -> "dev-row" }
-                ) { index, project ->
+                ) { _, project ->
                     val installed = plugins.firstOrNull { it.id == project.pluginId }
-                    LazyGroupItem(index = index, lastIndex = projects.lastIndex) {
+                    LazyGroupItem {
                         DevPluginRow(
                             project = project,
                             installed = installed,
@@ -129,18 +131,18 @@ private fun DevPluginRow(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(44.dp)
                 .background(
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(8.dp)
+                    shape = RoundedCornerShape(Radius.mdLarge)
                 ),
             contentAlignment = Alignment.Center
         ) {
             PluginIconContent(
                 icon = installed?.content?.icon,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                iconSize = 22.dp,
-                shape = RoundedCornerShape(8.dp)
+                iconSize = 24.dp,
+                shape = RoundedCornerShape(Radius.mdLarge)
             )
         }
 
@@ -155,23 +157,42 @@ private fun DevPluginRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (project.version.isNotBlank()) {
-                    McpPill(
-                        text = "v${project.version}",
-                        textColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
-                    )
-                }
                 McpPill(
                     text = projectStatusText(project, installed),
                     textColor = if (project.error != null) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     backgroundColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                )
+                val meta = listOfNotNull(
+                    project.publisher?.takeIf { it.isNotBlank() },
+                    project.version.takeIf { it.isNotBlank() }?.let { "v$it" }
+                ).joinToString(" · ")
+                if (meta.isNotBlank()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            val description = project.descriptionText(languageTag)
+            if (!description.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.semanticColors.subtleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -197,6 +218,7 @@ private fun DevPluginRow(
 
 @Composable
 private fun projectStatusText(project: PluginDevProject, installed: InstalledPlugin?): String = when {
+    project.error == PluginErrorCode.THEME_DEV_UNSUPPORTED -> stringResource(R.string.plugin_theme_contribution_title)
     project.error != null -> stringResource(R.string.plugins_dev_invalid)
     installed != null -> stringResource(R.string.plugins_dev_installed, installed.record.version)
     else -> stringResource(R.string.plugins_dev_not_installed)
@@ -270,7 +292,10 @@ internal fun PluginDevDetailSection(
 
         if (project.error != null) {
             Text(
-                text = stringResource(R.string.plugins_dev_invalid),
+                text = stringResource(
+                    if (project.error == PluginErrorCode.THEME_DEV_UNSUPPORTED) R.string.plugin_theme_dev_unsupported
+                    else R.string.plugins_dev_invalid
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.padding(top = Spacing.md, start = Spacing.xs, end = Spacing.xs)

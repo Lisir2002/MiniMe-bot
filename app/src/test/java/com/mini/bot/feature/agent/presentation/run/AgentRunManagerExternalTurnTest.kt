@@ -7,6 +7,8 @@ import com.mini.bot.feature.agent.data.local.dao.ChatSessionDao
 import com.mini.bot.feature.agent.data.local.dao.LlmCallRecordDao
 import com.mini.bot.feature.agent.domain.checkpoint.CheckpointManager
 import com.mini.bot.feature.agent.domain.command.SlashCommandRegistry
+import com.mini.bot.feature.agent.domain.container.ExecutionBackend
+import com.mini.bot.feature.agent.domain.container.ExecutionBackendRegistry
 import com.mini.bot.feature.agent.domain.container.LinuxContainerEngine
 import com.mini.bot.feature.agent.domain.model.AgentContext
 import com.mini.bot.feature.agent.domain.model.AgentMessage
@@ -30,6 +32,7 @@ import com.mini.bot.feature.agent.domain.workflow.AgentWorkflowRegistry
 import com.mini.bot.feature.agent.domain.workflow.WorkflowDescriptor
 import com.mini.bot.feature.agent.presentation.AgentUIState
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager
+import com.mini.bot.feature.workspace.domain.model.Workspace
 import com.mini.bot.feature.agent.presentation.notification.AgentLiveNotificationManager
 import com.mini.bot.feature.settings.data.repository.AgentSoundSettingsRepository
 import com.mini.bot.feature.settings.data.repository.ApprovalNotificationSettingsRepository
@@ -97,6 +100,17 @@ class AgentRunManagerExternalTurnTest {
     private val context = mockk<Context>(relaxed = true)
     private val powerManager = mockk<PowerManager>(relaxed = true)
     private val wakeLock = mockk<PowerManager.WakeLock>(relaxed = true)
+    private val backend = mockk<ExecutionBackend>(relaxed = true) {
+        every { id } returns ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
+        every { instanceId } returns ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
+        every { environmentCacheKey() } returns "test-environment"
+        every { displayName } returns "test"
+    }
+    private val backendRegistry = mockk<ExecutionBackendRegistry>(relaxed = true) {
+        every { currentBackend() } returns backend
+        every { backends } returns MutableStateFlow(listOf(backend))
+        every { find(any()) } returns backend
+    }
 
     private lateinit var manager: AgentRunManager
 
@@ -118,7 +132,7 @@ class AgentRunManagerExternalTurnTest {
             toolPermissionManager = toolPermissionManager,
             askUserQuestionManager = askUserQuestionManager,
             containerEngine = containerEngine,
-            executionBackendRegistry = mockk(relaxed = true),
+            executionBackendRegistry = backendRegistry,
             sessionUseCase = sessionUseCase,
             messagePersistenceUseCase = messagePersistenceUseCase,
             checkpointManager = checkpointManager,
@@ -139,9 +153,21 @@ class AgentRunManagerExternalTurnTest {
             subAgentEventBus = subAgentEventBus,
             agentNotificationCenter = agentNotificationCenter,
             agentDefinitionRepository = agentDefinitionRepository,
+            pluginObservations = mockk(relaxed = true),
             workspaceRepository = mockk {
                 every { current } returns MutableStateFlow(null)
-                every { bindBrowserWorkspace(null) } returns null
+                every { bindBrowserWorkspace(any()) } returns null
+                every { resolveWorkspace(any()) } returns null
+                every { resolveLegacyWorkspace(any()) } answers {
+                    val path = invocation.args[0] as String
+                    Workspace(
+                        name = path.trimEnd('/').substringAfterLast('/'),
+                        path = path,
+                        id = path,
+                        backendId = ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID,
+                        instanceId = ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID
+                    )
+                }
             },
             context = context
         )

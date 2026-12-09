@@ -6,7 +6,7 @@ const semver = require('semver');
 const root = path.join(__dirname, '..');
 const schema = JSON.parse(fs.readFileSync(path.join(__dirname, 'plugin.schema.json'), 'utf8'));
 const validateSchema = new Ajv2020({ allErrors: true, strict: false }).compile(schema);
-const HOST_API_VERSION = '1.0.0';
+const HOST_API_VERSION = '1.1.0';
 
 function validateManifest(manifest) {
   const errors = [];
@@ -21,6 +21,29 @@ function validateManifest(manifest) {
   const needsRuntime = ['tools', 'hooks', 'executionBackends', 'workflows', 'sessions']
     .some((key) => contributes[key]?.length > 0) || contributes.uiEntries?.some((entry) => entry.handler);
   if (needsRuntime && !manifest.runtime) errors.push('runtime: required by runtime contributions');
+  if (Array.isArray(contributes.themes)) {
+    const ids = new Set();
+    for (const theme of contributes.themes) {
+      if (typeof theme?.id !== 'string') continue;
+      if (ids.has(theme.id)) errors.push(`contributes.themes: duplicate id ${theme.id}`);
+      ids.add(theme.id);
+    }
+  }
+  if (Array.isArray(contributes.languageServers)) {
+    const ids = new Set();
+    for (const server of contributes.languageServers) {
+      if (typeof server?.id !== 'string') continue;
+      if (ids.has(server.id)) errors.push(`contributes.languageServers: duplicate id ${server.id}`);
+      ids.add(server.id);
+      for (const key of ['initializationOptions', 'settings']) {
+        const value = server?.[key];
+        if (value && typeof value === 'object' && !Array.isArray(value) &&
+            Buffer.byteLength(JSON.stringify(value), 'utf8') > 32 * 1024) {
+          errors.push(`contributes.languageServers ${server.id}: ${key} exceeds 32 KiB`);
+        }
+      }
+    }
+  }
   return errors;
 }
 

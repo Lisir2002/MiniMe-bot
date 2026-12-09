@@ -2,16 +2,19 @@ package com.mini.bot.feature.plugin.runtime
 
 import com.mini.bot.core.util.FileLogger
 import com.mini.bot.feature.agent.domain.model.AgentContext
+import com.mini.bot.feature.agent.domain.model.AgentImage
 import com.mini.bot.feature.agent.domain.model.AgentMessage
 import com.mini.bot.feature.agent.domain.model.AgentMode
 import com.mini.bot.feature.agent.domain.provider.RetryErrorInfo
 import com.mini.bot.feature.agent.domain.provider.RetryErrorKind
 import com.mini.bot.feature.agent.domain.workflow.SessionRef
+import com.mini.bot.feature.agent.domain.workflow.TurnAttachment
 import com.mini.bot.feature.agent.domain.workflow.WorkflowTurnContext
 import com.mini.bot.feature.agent.domain.tool.AgentTool
 import com.mini.bot.feature.agent.domain.tool.ToolCall
 import com.mini.bot.feature.agent.domain.workflow.AgentEvent
 import com.mini.bot.feature.agent.domain.workflow.AgentWorkflow
+import com.mini.bot.feature.plugin.domain.PluginHostException
 import com.mini.bot.feature.plugin.domain.PluginWorkflowDefinition
 import java.util.Locale
 import java.util.UUID
@@ -50,7 +53,9 @@ import kotlinx.serialization.json.put
 class PluginAgentWorkflowAdapter(
     val definition: PluginWorkflowDefinition,
     private val runtimeManager: PluginRuntimeManager,
-    private val workflowEventBus: PluginWorkflowEventBus
+    private val workflowEventBus: PluginWorkflowEventBus,
+    private val hookDispatcher: PluginHookDispatcher,
+    private val attachmentRegistry: PluginWorkflowAttachmentRegistry
 ) : AgentWorkflow {
 
     override fun executeEvents(
@@ -65,17 +70,86 @@ class PluginAgentWorkflowAdapter(
             null -> context.sessionId
         }
         val turnId = turn?.runId ?: UUID.randomUUID().toString()
+        val sessionKey = sessionKeyOf(turn?.sessionRef)
+        val attachmentMaterials = buildAttachmentMaterials(turn?.attachments.orEmpty(), context.inputImages)
+        var attachmentRunOpen = false
+        val attachmentDescriptors = if (attachmentMaterials.isEmpty()) {
+            JsonArray(emptyList())
+        } else {
+            if (!definition.capabilities.attachments) {
+                send(
+                    AgentEvent.Failed(
+                        error = "This workflow does not support attachments",
+                        reasonCode = "PLUGIN_ATTACHMENTS_UNSUPPORTED"
+                    )
+                )
+                return@channelFlow
+            }
+            val opened = try {
+                attachmentRegistry.openTurn(
+                    pluginId = definition.pluginId,
+                    sessionKey = sessionKey,
+                    runId = turnId,
+                    materials = attachmentMaterials
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PluginHostException) {
+                send(AgentEvent.Failed(e.message ?: "Attachment transfer failed", e.code))
+                return@channelFlow
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "[${definition.key}] 附件暂存失败", e)
+                send(AgentEvent.Failed(e.message ?: "Attachment transfer failed", "ATTACHMENT_IO_ERROR"))
+                return@channelFlow
+            }
+            attachmentRunOpen = true
+            buildJsonArray {
+                opened.forEach { item ->
+                    add(buildJsonObject {
+                        put("id", item.id)
+                        put("name", item.name)
+                        put("mimeType", item.mimeType)
+                        put("size", item.size)
+                        put("isImage", item.isImage)
+                    })
+                }
+            }
+        }
+        val effectiveUserRequest = if (attachmentMaterials.isNotEmpty() && definition.capabilities.attachments) {
+            turn?.rawUserRequest ?: userRequest
+        } else {
+            userRequest
+        }
         val args = buildStartTurnArgs(
             turnId = turnId,
-            userRequest = userRequest,
+            userRequest = effectiveUserRequest,
             context = context,
             workspacePath = context.projectRoot,
             providerId = turn?.providerId,
             model = turn?.model,
-            workflowState = turn?.workflowState
+            workflowState = turn?.workflowState,
+            attachments = attachmentDescriptors
         )
 
         val state = TurnStreamState(sessionId = sessionId)
+        val hookSessionId = context.sessionId ?: (turn?.sessionRef as? SessionRef.Room)?.opaqueId
+        val hookRunId = UUID.randomUUID().toString()
+        val hookScope = if (context.agentDefinition == null) "main" else "subagent"
+        val hookAgentName = context.agentDefinition?.name
+        val toolCallIds = HashSet<String>()
+        var status = "success"
+        suspend fun forward(event: AgentEvent) {
+            when (event) {
+                is AgentEvent.ToolCallStarted -> toolCallIds.add(event.id)
+                is AgentEvent.ToolCallFinished -> toolCallIds.add(event.id)
+                is AgentEvent.Failed -> status = "error"
+                else -> Unit
+            }
+            send(event)
+        }
+        if (hookSessionId != null) {
+            hookDispatcher.dispatchRunStarted(hookSessionId, hookRunId, context.mode.name, hookScope, hookAgentName)
+        }
 
         try {
             var terminalEmitted = false
@@ -88,7 +162,7 @@ class PluginAgentWorkflowAdapter(
                     args = args
                 ).collect { chunk ->
                     val eventObj = extractChunkEvent(chunk) ?: return@collect
-                    if (emitMappedEvent(eventObj, state, ::send, turn)) {
+                    if (emitMappedEvent(eventObj, state, ::forward, turn)) {
                         terminalEmitted = true
                     }
                 }
@@ -101,15 +175,16 @@ class PluginAgentWorkflowAdapter(
                         turnId = turnId,
                         args = args,
                         state = state,
-                        emit = ::send,
+                        emit = ::forward,
                         turnContext = turn
                     )
                 } else {
                     FileLogger.w(TAG, "[${definition.key}] 工作流流式调用失败: ${e.message}", e)
-                    send(AgentEvent.Failed(e.message.ifBlank { "Plugin workflow failed" }, e.code))
+                    forward(AgentEvent.Failed(e.message.ifBlank { "Plugin workflow failed" }, e.code))
                 }
             }
         } catch (e: CancellationException) {
+            status = "cancelled"
             withContext(NonCancellable) {
                 runCatching {
                     runtimeManager.invokeWorkflow(
@@ -131,7 +206,20 @@ class PluginAgentWorkflowAdapter(
             throw e
         } catch (e: Exception) {
             FileLogger.w(TAG, "[${definition.key}] 工作流执行异常: ${e.message}", e)
-            send(AgentEvent.Failed(e.message ?: "Plugin workflow failed"))
+            forward(AgentEvent.Failed(e.message ?: "Plugin workflow failed"))
+        } finally {
+            if (attachmentRunOpen) {
+                withContext(NonCancellable) {
+                    runCatching { attachmentRegistry.closeRun(definition.pluginId, turnId) }
+                        .onFailure { FileLogger.w(TAG, "[${definition.key}] 附件句柄清理失败: turnId=$turnId", it) }
+                }
+            }
+            if (hookSessionId != null) {
+                hookDispatcher.dispatchRunFinished(
+                    hookSessionId, hookRunId, context.mode.name, hookScope, hookAgentName, status,
+                    toolCallIds.size, if (status == "error") "PLUGIN_WORKFLOW_FAILED" else null
+                )
+            }
         }
     }
 
@@ -511,7 +599,8 @@ class PluginAgentWorkflowAdapter(
         workspacePath: String,
         providerId: String?,
         model: String?,
-        workflowState: String?
+        workflowState: String?,
+        attachments: JsonArray
     ): JsonObject = buildJsonObject {
         put("sessionId", when (val ref = context.turn?.sessionRef) {
             is SessionRef.Room -> ref.opaqueId
@@ -526,8 +615,64 @@ class PluginAgentWorkflowAdapter(
         model?.takeIf { it.isNotBlank() }?.let { put("model", it) }
         context.reasoningEffort?.takeIf { it.isNotBlank() }?.let { put("reasoningEffort", it) }
         workflowState?.let { put("workflowState", encodeWorkflowStateElement(it)) }
+        if (attachments.isNotEmpty()) put("attachments", attachments)
         put("recentMessages", buildRecentMessages(context.history))
     }
+
+    /**
+     * 汇总本轮附件：以用户实际选中的 `inputAttachments` 为准，再补上仅存在于
+     * `inputImages` 的内联图片；同一份素材同时出现在两个列表时按路径去重，避免重复下发。
+     */
+    private fun buildAttachmentMaterials(
+        attachments: List<TurnAttachment>,
+        images: List<AgentImage>
+    ): List<PluginWorkflowAttachmentRegistry.Material> {
+        val materials = attachments.map { attachment ->
+            PluginWorkflowAttachmentRegistry.Material(
+                fileName = attachment.fileName,
+                mimeType = attachment.mimeType,
+                localPath = attachment.localPath.takeIf { it.isNotBlank() },
+                isImage = attachment.isImage
+            )
+        }.toMutableList()
+        val coveredPaths = attachments
+            .flatMap { listOf(it.containerPath, it.localPath) }
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+        val coveredInline = HashSet<String>()
+        images.forEachIndexed { index, image ->
+            val path = image.path.trim()
+            if (path.isNotEmpty() && path in coveredPaths) return@forEachIndexed
+            if (path.isNotEmpty() && !coveredPaths.add(path)) return@forEachIndexed
+            val inline = image.base64Data.takeIf { it.isNotBlank() }
+            if (inline != null && !coveredInline.add(inline)) return@forEachIndexed
+            val name = if (path.isNotEmpty()) {
+                path.substringAfterLast('/').takeIf { it.isNotBlank() }
+            } else null
+            materials += PluginWorkflowAttachmentRegistry.Material(
+                fileName = name ?: "image-${index + 1}.${imageExtension(image.mimeType)}",
+                mimeType = image.mimeType,
+                localPath = null,
+                inlineBase64 = inline,
+                isImage = true
+            )
+        }
+        return materials
+    }
+
+    private fun imageExtension(mimeType: String): String = when (mimeType.trim().lowercase(Locale.ROOT)) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        else -> "jpg"
+    }
+
+    private fun sessionKeyOf(ref: SessionRef?): String = when (ref) {
+        is SessionRef.Room -> "room:${ref.opaqueId}"
+        is SessionRef.External -> "external:${ref.owner}:${ref.opaqueId}"
+        null -> "unknown"
+    }
+
 
     private fun buildRecentMessages(history: List<AgentMessage>): JsonArray {
         val trimmed = if (history.size > MAX_RECENT_MESSAGES) {

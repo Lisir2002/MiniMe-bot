@@ -1,13 +1,20 @@
 package com.mini.bot.core.watch
 
 import android.os.FileObserver
+import com.mini.bot.feature.agent.domain.container.BackendCapabilities
+import com.mini.bot.feature.agent.domain.container.BackendExecutionContext
 import com.mini.bot.feature.agent.domain.container.BuiltinLocalProotBackend
 import com.mini.bot.feature.agent.domain.container.BuiltinRemoteSshBackend
+import com.mini.bot.feature.agent.domain.container.CommandEngine
 import com.mini.bot.feature.agent.domain.container.ContainerInstaller
+import com.mini.bot.feature.agent.domain.container.ExecutionBackend
+import com.mini.bot.feature.agent.domain.container.ExecutionBackendRegistry
 import com.mini.bot.feature.settings.data.repository.ExecutionMode
 import com.mini.bot.feature.settings.data.repository.ExecutionModeHolder
 import com.mini.bot.feature.workspace.data.repository.WorkspaceRepository
+import com.mini.bot.feature.workspace.domain.FileAccessProvider
 import com.mini.bot.feature.workspace.domain.WorkspacePathMapper
+import com.mini.bot.feature.workspace.domain.model.Workspace
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
@@ -21,6 +28,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
@@ -34,8 +42,10 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -63,6 +73,15 @@ class FileChangeHubTest {
     private val pathMapper = mockk<WorkspacePathMapper>()
     private val executionModeHolder = mockk<ExecutionModeHolder>()
     private val remoteFileWatchHub = mockk<RemoteFileWatchHub>()
+    private val executionBackendRegistry = mockk<ExecutionBackendRegistry>()
+    private val activeBackend = MutableStateFlow(
+        backend(
+            id = ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID,
+            instanceId = "${ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID}:initial",
+            capabilities = BuiltinLocalProotBackend.CAPABILITIES
+        )
+    )
+    private val foregroundWorkspace = MutableStateFlow<Workspace?>(null)
     private lateinit var mainDispatcher: TestDispatcher
 
     @get:Rule
@@ -73,6 +92,10 @@ class FileChangeHubTest {
         mainDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(mainDispatcher)
         RecordingFileObserver.reset()
+        every { executionBackendRegistry.activeBackend } returns activeBackend
+        every { executionBackendRegistry.currentBackend() } answers { activeBackend.value }
+        every { executionBackendRegistry.isWorkspaceCurrent(any()) } returns true
+        every { workspaceRepository.current } returns foregroundWorkspace
     }
 
     @After
@@ -95,6 +118,7 @@ class FileChangeHubTest {
         every { workspaceRepository.currentPath() } returns workspace
         return FileChangeHub(
             workspaceRepository,
+            executionBackendRegistry,
             containerInstaller,
             pathMapper,
             executionModeHolder,
@@ -103,6 +127,30 @@ class FileChangeHubTest {
             observerDispatcher
         )
     }
+
+    private fun backend(
+        id: String = ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID,
+        instanceId: String = id,
+        capabilities: BackendCapabilities = BuiltinLocalProotBackend.CAPABILITIES
+    ): ExecutionBackend {
+        val backend = mockk<ExecutionBackend>(relaxed = true)
+        every { backend.id } returns id
+        every { backend.instanceId } returns instanceId
+        every { backend.displayName } returns id
+        every { backend.capabilities } returns capabilities
+        every { backend.environmentCacheKey() } returns instanceId
+        every { backend.commandEngine } returns mockk<CommandEngine>(relaxed = true)
+        every { backend.fileAccess } returns mockk<FileAccessProvider>(relaxed = true)
+        every { backend.terminalSessionProvider } returns null
+        return backend
+    }
+
+    private fun workspace(name: String, path: String, backend: ExecutionBackend): Workspace = Workspace(
+        name = name,
+        path = path,
+        backendId = backend.id,
+        instanceId = backend.instanceId
+    )
 
     private fun batch(vararg paths: String, truncated: Boolean = false) = FileChangeBatch(
         paths.map { path -> FileChange(ChangeRoot.OTHER, path, path, ChangeKind.MODIFIED) },
@@ -207,6 +255,265 @@ class FileChangeHubTest {
 
         assertEquals(listOf(batch("$WORKSPACE/alpha/notes.md")), batches)
         verify(exactly = 1) { remoteFileWatchHub.watch("$WORKSPACE/alpha", true) }
+    }
+
+    @Test
+    fun boundWorkspaceWatch_endsNormallyWhenActiveBackendChanges() = runTest {
+        val root = temporaryFolder.newFolder("bound-root")
+        val foreground = temporaryFolder.newFolder("foreground-root")
+        val local = backend()
+        val remote = backend(
+            id = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID,
+            capabilities = BuiltinRemoteSshBackend.CAPABILITIES
+        )
+        activeBackend.value = local
+        val boundWorkspace = workspace("bound", root.absolutePath, local)
+        val foregroundFlow = MutableStateFlow<Workspace?>(boundWorkspace)
+        every { workspaceRepository.current } returns foregroundFlow
+        every { pathMapper.toHostFile(FileChangeHub.CONTAINER_ROOT, root.absolutePath) } returns root
+        val fileChangeHub = hub()
+        every { workspaceRepository.currentPath() } answers {
+            val binding = BackendExecutionContext.binding()
+            check(binding == null || binding.isAvailable(executionBackendRegistry)) {
+                "Execution backend is no longer available"
+            }
+            foreground.absolutePath
+        }
+        val errors = mutableListOf<Throwable>()
+        val watcher = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(BackendExecutionContext.bind(local, boundWorkspace)) {
+                    fileChangeHub.watchWorkspace(
+                        recursive = true,
+                        fallbackPoll = false
+                    ).collect()
+                }
+            } catch (error: Throwable) {
+                errors += error
+            }
+        }
+        runCurrent()
+        assertTrue(RecordingFileObserver.active.containsKey(root.absolutePath))
+
+        activeBackend.value = remote
+        foregroundFlow.value = workspace("remote", "/srv/remote", remote)
+        runCurrent()
+        watcher.join()
+        runCurrent()
+
+        assertTrue(errors.toString(), errors.isEmpty())
+        assertTrue("bound watcher should end after backend switch", watcher.isCompleted)
+        assertTrue(RecordingFileObserver.active.isEmpty())
+        assertTrue(RecordingFileObserver.active.keys.none { it == foreground.absolutePath })
+        verify(exactly = 0) { workspaceRepository.currentPath() }
+    }
+
+    @Test
+    fun boundWorkspaceWatch_dropsBatchCapturedBeforeBackendInvalidation() = runTest {
+        val root = temporaryFolder.newFolder("bound-root")
+        val local = backend()
+        val remote = backend(
+            id = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID,
+            capabilities = BuiltinRemoteSshBackend.CAPABILITIES
+        )
+        activeBackend.value = local
+        val boundWorkspace = workspace("bound", root.absolutePath, local)
+        every { workspaceRepository.current } returns MutableStateFlow<Workspace?>(boundWorkspace)
+        every { pathMapper.toHostFile(FileChangeHub.CONTAINER_ROOT, root.absolutePath) } returns root
+        val fileChangeHub = hub()
+        val received = mutableListOf<FileChangeBatch>()
+        val watcher = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(BackendExecutionContext.bind(local, boundWorkspace)) {
+                fileChangeHub.watchWorkspace(
+                    recursive = false,
+                    fallbackPoll = false,
+                    batchWindowMs = 0
+                ).collect { received += it }
+            }
+        }
+        runCurrent()
+        val observer = RecordingFileObserver.active.getValue(root.absolutePath)
+
+        // 事件已进入订阅队列但尚未投递时后端失效，这一批不能流到下游。
+        observer.onEvent(FileObserver.CLOSE_WRITE, "notes.md")
+        activeBackend.value = remote
+        runCurrent()
+        watcher.join()
+        runCurrent()
+
+        assertTrue(received.isEmpty())
+        assertTrue(watcher.isCompleted)
+        assertTrue(RecordingFileObserver.active.isEmpty())
+    }
+
+    @Test
+    fun staleBoundWorkspaceWatch_doesNotFallBackToHostPath() = runTest {
+        val local = backend()
+        val remote = backend(
+            id = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID,
+            capabilities = BuiltinRemoteSshBackend.CAPABILITIES
+        )
+        activeBackend.value = local
+        val staleWorkspace = workspace("stale", "/srv/stale-remote", remote)
+        val fileChangeHub = hub()
+        every { workspaceRepository.currentPath() } throws
+            IllegalStateException("stale binding must not be re-read")
+        val errors = mutableListOf<Throwable>()
+        val watcher = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(BackendExecutionContext.bind(local, staleWorkspace)) {
+                    fileChangeHub.watchWorkspace(recursive = true, fallbackPoll = false).collect()
+                }
+            } catch (error: Throwable) {
+                errors += error
+            }
+        }
+        runCurrent()
+        watcher.join()
+        runCurrent()
+
+        assertTrue(errors.toString(), errors.isEmpty())
+        assertTrue("stale binding should end the watch", watcher.isCompleted)
+        assertTrue(RecordingFileObserver.active.isEmpty())
+        verify(exactly = 0) { workspaceRepository.currentPath() }
+    }
+
+    @Test
+    fun remoteBoundWorkspaceWatch_staleAfterSwitchToLocal_doesNotFallBackToHostPath() = runTest {
+        val local = backend()
+        val remote = backend(
+            id = ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID,
+            instanceId = "${ExecutionBackendRegistry.BUILTIN_REMOTE_SSH_ID}:test",
+            capabilities = BuiltinRemoteSshBackend.CAPABILITIES
+        )
+        val remoteWorkspace = workspace("remote", "/srv/remote-project", remote)
+        assertEquals(remote.instanceId, remoteWorkspace.ref.backendInstanceId)
+        activeBackend.value = local
+        every { workspaceRepository.current } returns MutableStateFlow<Workspace?>(remoteWorkspace)
+        val fileChangeHub = hub()
+        every { workspaceRepository.currentPath() } throws
+            IllegalStateException("Execution backend is no longer available")
+        val errors = mutableListOf<Throwable>()
+        val watcher = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                withContext(BackendExecutionContext.bind(remote, remoteWorkspace)) {
+                    fileChangeHub.watchWorkspace(recursive = true, fallbackPoll = false).collect()
+                }
+            } catch (error: Throwable) {
+                errors += error
+            }
+        }
+        runCurrent()
+        watcher.join()
+        runCurrent()
+
+        assertTrue(errors.toString(), errors.isEmpty())
+        assertTrue("stale remote binding should end the watch", watcher.isCompleted)
+        assertTrue(RecordingFileObserver.active.isEmpty())
+        verify(exactly = 0) { workspaceRepository.currentPath() }
+    }
+
+    @Test
+    fun boundWorkspaceWatch_doesNotFollowForegroundWorkspaceSwitch() = runTest {
+        val root = temporaryFolder.newFolder("bound-root")
+        val other = temporaryFolder.newFolder("other-root")
+        val local = backend()
+        activeBackend.value = local
+        val boundWorkspace = workspace("bound", root.absolutePath, local)
+        val otherWorkspace = workspace("other", other.absolutePath, local)
+        val foregroundFlow = MutableStateFlow<Workspace?>(boundWorkspace)
+        every { workspaceRepository.current } returns foregroundFlow
+        every { pathMapper.toHostFile(FileChangeHub.CONTAINER_ROOT, root.absolutePath) } returns root
+        every { pathMapper.toHostFile(FileChangeHub.CONTAINER_ROOT, other.absolutePath) } returns other
+        val fileChangeHub = hub()
+        val watcher = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(BackendExecutionContext.bind(local, boundWorkspace)) {
+                fileChangeHub.watchWorkspace(recursive = true, fallbackPoll = false).collect()
+            }
+        }
+        runCurrent()
+        assertTrue(RecordingFileObserver.active.containsKey(root.absolutePath))
+
+        foregroundFlow.value = otherWorkspace
+        runCurrent()
+        runCurrent()
+
+        assertFalse(watcher.isCompleted)
+        assertTrue(RecordingFileObserver.active.containsKey(root.absolutePath))
+        assertFalse(RecordingFileObserver.active.containsKey(other.absolutePath))
+        verify(exactly = 0) { pathMapper.toHostFile(FileChangeHub.CONTAINER_ROOT, other.absolutePath) }
+
+        watcher.cancelAndJoin()
+        runCurrent()
+        runCurrent()
+        assertTrue(RecordingFileObserver.active.isEmpty())
+    }
+
+    @Test
+    fun foregroundWorkspaceWatch_usesEmittedPathAndFollowsSwitch() = runTest {
+        val first = temporaryFolder.newFolder("first-root")
+        val second = temporaryFolder.newFolder("second-root")
+        val local = backend()
+        activeBackend.value = local
+        val firstWorkspace = workspace("first", first.absolutePath, local)
+        val secondWorkspace = workspace("second", second.absolutePath, local)
+        val foregroundFlow = MutableStateFlow<Workspace?>(firstWorkspace)
+        every { workspaceRepository.current } returns foregroundFlow
+        every { pathMapper.toHostFile(FileChangeHub.CONTAINER_ROOT, first.absolutePath) } returns first
+        every { pathMapper.toHostFile(FileChangeHub.CONTAINER_ROOT, second.absolutePath) } returns second
+        val fileChangeHub = hub()
+        every { workspaceRepository.currentPath() } throws
+            IllegalStateException("foreground path must come from the workspace emission")
+        val watcher = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            fileChangeHub.watchWorkspace(recursive = true, fallbackPoll = false).collect()
+        }
+        runCurrent()
+        assertTrue(RecordingFileObserver.active.containsKey(first.absolutePath))
+
+        foregroundFlow.value = secondWorkspace
+        runCurrent()
+        runCurrent()
+
+        assertFalse(RecordingFileObserver.active.containsKey(first.absolutePath))
+        assertTrue(RecordingFileObserver.active.containsKey(second.absolutePath))
+        watcher.cancelAndJoin()
+        runCurrent()
+        runCurrent()
+        assertTrue(RecordingFileObserver.active.isEmpty())
+    }
+
+    @Test
+    fun foregroundWorkspaceWatch_restartsWhenBackendInstanceChangesForSamePath() = runTest {
+        val root = temporaryFolder.newFolder("shared-root")
+        val first = backend(instanceId = "${ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID}:first")
+        val second = backend(instanceId = "${ExecutionBackendRegistry.BUILTIN_LOCAL_PROOT_ID}:second")
+        activeBackend.value = first
+        val firstWorkspace = workspace("first", root.absolutePath, first)
+        val secondWorkspace = workspace("second", root.absolutePath, second)
+        val foregroundFlow = MutableStateFlow<Workspace?>(firstWorkspace)
+        every { workspaceRepository.current } returns foregroundFlow
+        every { pathMapper.toHostFile(FileChangeHub.CONTAINER_ROOT, root.absolutePath) } returns root
+        val fileChangeHub = hub()
+        every { workspaceRepository.currentPath() } throws
+            IllegalStateException("foreground path must come from the workspace emission")
+        val watcher = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            fileChangeHub.watchWorkspace(recursive = true, fallbackPoll = false).collect()
+        }
+        runCurrent()
+        assertEquals(1, RecordingFileObserver.started.count { it == root.absolutePath })
+
+        activeBackend.value = second
+        foregroundFlow.value = secondWorkspace
+        runCurrent()
+        runCurrent()
+
+        assertEquals(2, RecordingFileObserver.started.count { it == root.absolutePath })
+        assertEquals(1, RecordingFileObserver.stopped.count { it == root.absolutePath })
+        assertEquals(1, RecordingFileObserver.active.keys.count { it == root.absolutePath })
+        watcher.cancelAndJoin()
+        runCurrent()
+        runCurrent()
+        assertTrue(RecordingFileObserver.active.isEmpty())
     }
 
     @Test
@@ -354,9 +661,9 @@ class FileChangeHubTest {
         advanceTimeBy(6000)
         runCurrent()
 
-        assertEquals(listOf(root.absolutePath), RecordingFileObserver.started)
-        assertEquals(listOf(root.absolutePath), RecordingFileObserver.stopped)
-        assertTrue(RecordingFileObserver.active.isEmpty())
+        assertEquals(listOf(root.absolutePath), RecordingFileObserver.started.filter { it == root.absolutePath })
+        assertEquals(listOf(root.absolutePath), RecordingFileObserver.stopped.filter { it == root.absolutePath })
+        assertTrue(RecordingFileObserver.active.keys.none { it == root.absolutePath })
     }
 
     @Test
@@ -452,18 +759,21 @@ class FileChangeHubTest {
 
         observerScheduler.runCurrent()
 
-        assertEquals(listOf(root.absolutePath), RecordingFileObserver.started)
-        assertTrue(RecordingFileObserver.stopped.isEmpty())
+        assertEquals(listOf(root.absolutePath), RecordingFileObserver.started.filter { it == root.absolutePath })
+        assertTrue(RecordingFileObserver.stopped.none { it == root.absolutePath })
         second.cancelAndJoin()
         observerScheduler.runCurrent()
-        assertEquals(listOf(root.absolutePath), RecordingFileObserver.stopped)
-        assertTrue(RecordingFileObserver.active.isEmpty())
+        assertEquals(listOf(root.absolutePath), RecordingFileObserver.stopped.filter { it == root.absolutePath })
+        assertTrue(RecordingFileObserver.active.keys.none { it == root.absolutePath })
     }
 
     @Test
     fun queuedStopOfOldWatch_doesNotStopReplacementObserver() = runTest {
         val observerScheduler = TestCoroutineScheduler()
         val root = directory("/watch/replaced")
+        fun started() = RecordingFileObserver.started.count { it == root.absolutePath }
+        fun stopped() = RecordingFileObserver.stopped.count { it == root.absolutePath }
+        fun active() = RecordingFileObserver.active.keys.count { it == root.absolutePath }
         val fileChangeHub = hub(observerDispatcher = StandardTestDispatcher(observerScheduler))
         val flow = fileChangeHub.watchHostDir(root, filter = LOCAL_FILTER, fallbackPoll = false)
         val first = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { flow.collect() }
@@ -474,22 +784,27 @@ class FileChangeHubTest {
 
         observerScheduler.runCurrent()
         oldObserver.onEvent(IN_IGNORED, null)
-        runCurrent()
-        observerScheduler.runCurrent()
+        repeat(2) {
+            runCurrent()
+            observerScheduler.runCurrent()
+        }
 
-        assertEquals(2, RecordingFileObserver.started.size)
-        assertEquals(1, RecordingFileObserver.stopped.size)
-        assertEquals(1, RecordingFileObserver.active.size)
+        assertEquals(2, started())
+        assertEquals(1, stopped())
+        assertEquals(1, active())
         second.cancelAndJoin()
         observerScheduler.runCurrent()
-        assertEquals(2, RecordingFileObserver.stopped.size)
-        assertTrue(RecordingFileObserver.active.isEmpty())
+        assertEquals(2, stopped())
+        assertEquals(0, active())
     }
 
     @Test
     fun replacementStartBeforeQueuedStop_waitsForOldObserverToFinishStopping() = runTest {
         val dispatcher = QueuedObserverDispatcher()
         val root = directory("/watch/replaced")
+        fun started() = RecordingFileObserver.started.count { it == root.absolutePath }
+        fun stopped() = RecordingFileObserver.stopped.count { it == root.absolutePath }
+        fun active() = RecordingFileObserver.active.keys.count { it == root.absolutePath }
         val fileChangeHub = hub(observerDispatcher = dispatcher)
         val flow = fileChangeHub.watchHostDir(root, filter = LOCAL_FILTER, fallbackPoll = false)
         val first = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { flow.collect() }
@@ -498,17 +813,17 @@ class FileChangeHubTest {
         val second = backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) { flow.collect() }
 
         dispatcher.runLast()
-        assertEquals(1, RecordingFileObserver.started.size)
-        assertTrue(RecordingFileObserver.stopped.isEmpty())
+        assertEquals(1, started())
+        assertEquals(0, stopped())
         dispatcher.runNext()
         dispatcher.runNext()
 
-        assertEquals(2, RecordingFileObserver.started.size)
-        assertEquals(1, RecordingFileObserver.stopped.size)
-        assertEquals(1, RecordingFileObserver.active.size)
+        assertEquals(2, started())
+        assertEquals(1, stopped())
+        assertEquals(1, active())
         second.cancelAndJoin()
         dispatcher.runNext()
-        assertTrue(RecordingFileObserver.active.isEmpty())
+        assertEquals(0, active())
     }
 
     @Test
@@ -580,8 +895,14 @@ class FileChangeHubTest {
 
         @Implementation
         fun stopWatching() {
+            if (Thread.currentThread().name == "Finalizer") {
+                // 真实 FileObserver 被 GC 回收时由 finalizer 调 stopWatching 释放 native 句柄，
+                // 时机不定；只回收它自己的登记，不记进 stopped，否则会污染其他用例的断言。
+                active.remove(path, realObserver)
+                return
+            }
             stopped += path
-            active.remove(path)
+            active.remove(path, realObserver)
         }
 
         companion object {
