@@ -5,7 +5,7 @@
 ## 组成
 
 - **静态片段**：`00-identity`、`10-communication`、`15-project-rules`、`20-coding-discipline`、`30-comments`、`40-approach`、`50-safety`、`60-tools-and-paths`、`70-skills-and-mcp`、`99-runtime-context`，按编号顺序拼接。
-- **运行期上下文**：当前工作区 `/workspace`、云端环境、日期，以及记忆、项目规则、技能清单和可用子代理。
+- **运行期上下文**：当前工作区路径（如 `/workspace/隆鼻`）、云端环境、日期，以及记忆、项目规则、技能清单和可用子代理。
 - **项目规则**：profile 的 `AGENTS.md`（没有则 `CLAUDE.md`）与当前工作区根的 `AGENTS.md`（没有则 `CLAUDE.md`），工作区规则覆盖全局规则。
 - **自定义片段**：工作区 `.minibot/prompts.custom/` 或 profile 的 `prompts.custom/`，规则与本地一致：顶层 `NN-名称.md` 按编号覆盖或新增，`agent/` 按精确同名覆盖；存在 `.no-builtin` 时只用自定义片段。
 - **技能**：profile 的 `skills/` 与工作区 `.minibot/skills/` 会生成名称和描述清单；模型需要正文时调用 `loadSkill`，不会把全部技能正文塞进系统提示。
