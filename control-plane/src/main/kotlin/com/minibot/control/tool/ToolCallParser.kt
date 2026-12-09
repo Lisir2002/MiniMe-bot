@@ -182,7 +182,8 @@ object ToolCallParser {
         val path = resolvePath(arguments.string("path"), session)
         val content = arguments.string("content")
             ?: throw ToolException("invalid_arguments", "content is required")
-        if (content.toByteArray(Charsets.UTF_8).size > MAX_WRITE_BYTES) {
+        val contentBytes = content.toByteArray(Charsets.UTF_8).size
+        if (contentBytes > MAX_WRITE_BYTES) {
             throw ToolException("content_too_large", "单次写入不能超过 32KB，请拆成多次或改用 Bash")
         }
         if (content.lineSequence().any { it.trim() == HEREDOC }) {
@@ -196,7 +197,18 @@ object ToolCallParser {
         } else {
             "if [ -e ${quote(path)} ]; then echo ${quote("File already exists: $path")} >&2; exit 17; fi; "
         }
-        val command = "${existsGuard}mkdir -p -- ${quote(parent)} && cat > ${quote(path)} <<'$HEREDOC'\n$content\n$HEREDOC"
+        // 写完回显字节数。cat 本身不产生 stdout，直接返回空结果会让模型和用户误以为没有写入。
+        val command = buildString {
+            append(existsGuard)
+            append("mkdir -p -- ").append(quote(parent))
+            append(" && cat > ").append(quote(path)).append(" <<'").append(HEREDOC).append('\n')
+            append(content)
+            append('\n').append(HEREDOC).append('\n')
+            append("rc=\$?\n")
+            append("if [ \"\$rc\" -eq 0 ]; then printf 'Wrote %s (%s bytes)\\n' ")
+            append(quote(path)).append(' ').append(contentBytes).append("; fi\n")
+            append("exit \"\$rc\"")
+        }
         return request(call, canonical, turn, session, command, root, 60_000L)
     }
 

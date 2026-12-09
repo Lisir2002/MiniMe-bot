@@ -239,6 +239,8 @@ class ToolCallParserTest {
         )
         assertTrue(request.command.contains("if [ -e '/workspace/a.txt' ]"))
         assertTrue(request.command.contains("exit 17"))
+        assertTrue(request.command.contains("Wrote %s (%s bytes)"))
+        assertTrue(request.command.contains("'/workspace/a.txt' 1; fi"))
     }
 
     @Test
