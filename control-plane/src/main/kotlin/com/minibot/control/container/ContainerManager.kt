@@ -34,6 +34,7 @@ class ContainerManager(
     private val serverId: String,
 ) : ContainerService {
     private val profileLocks = ConcurrentHashMap<String, ReentrantLock>()
+    private val securedHomes = ConcurrentHashMap.newKeySet<String>()
 
     override fun deploy(request: DeployContainerRequest): ContainerSummary {
         validateDeployRequest(request)
@@ -80,6 +81,7 @@ class ContainerManager(
             )
             store.updateInstance(profileId, ContainerPhase.PROVISIONING, containerId = containerId)
             engine.startContainer(containerId)
+            secureContainerHome(containerId)
             store.updateInstance(
                 profileId = profileId,
                 phase = ContainerPhase.RUNNING,
@@ -109,6 +111,34 @@ class ContainerManager(
                     message = "Failed to deploy container: $detail",
                     status = 500,
                 ),
+            )
+        }
+    }
+
+    /**
+     * 工具命令以工作区 UID 运行，容器默认 uid=1000 的 home 里可能有历史项目与配置。
+     * 容器启动后把 home 收紧到 owner-only，避免任何工作区身份读到别的项目数据。
+     */
+    private fun secureContainerHome(containerId: String) {
+        if (!securedHomes.add(containerId)) return
+        val result = runCatching {
+            engine.exec(
+                containerId = containerId,
+                command = "chmod 700 /home/minibot",
+                cwd = "/",
+                timeoutMs = 15_000L,
+                user = "0:0",
+            ) { _, _ -> }
+        }.getOrElse {
+            securedHomes.remove(containerId)
+            throw ContainerException(
+                ContainerError("workspace_isolation_unavailable", "无法收紧容器 home 权限：${it.message.orEmpty()}", 500),
+            )
+        }
+        if (result.exitCode != 0) {
+            securedHomes.remove(containerId)
+            throw ContainerException(
+                ContainerError("workspace_isolation_unavailable", "无法收紧容器 home 权限", 500),
             )
         }
     }
@@ -146,6 +176,7 @@ class ContainerManager(
                     if (!state.running) {
                         engine.startContainer(existingContainerId)
                     }
+                    secureContainerHome(existingContainerId)
                     store.updateInstance(profileId, ContainerPhase.RUNNING, containerId = existingContainerId)
                     return@withLock summary(profile, store.findInstance(profileId))
                 }
@@ -177,6 +208,7 @@ class ContainerManager(
                 ),
             )
             engine.startContainer(containerId)
+            secureContainerHome(containerId)
             store.updateInstance(profileId, ContainerPhase.RUNNING, containerId = containerId)
             return@withLock summary(profile, store.findInstance(profileId))
         }
