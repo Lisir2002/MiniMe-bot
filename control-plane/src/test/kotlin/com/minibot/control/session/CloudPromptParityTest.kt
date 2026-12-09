@@ -21,6 +21,7 @@ class CloudPromptParityTest {
         )
         Files.createDirectories(workspace.resolve(".minibot/prompts.custom"))
         Files.writeString(workspace.resolve(".minibot/prompts.custom/20-coding-discipline.md"), "自定义编码纪律")
+        Files.writeString(workspace.resolve(".minibot/prompts.custom/05-parity.md"), "# 自定义片段\n自定义提示词标记：CUSTOM-PROMPT-OK-20261209")
         Files.writeString(workspace.resolve("AGENTS.md"), "项目规则：先读代码")
 
         val env = TestEnvironment(profile, workspace)
@@ -29,6 +30,7 @@ class CloudPromptParityTest {
 
         assertContains(prompt, "## 身份")
         assertContains(prompt, "自定义编码纪律")
+        assertContains(prompt, "CUSTOM-PROMPT-OK-20261209")
         assertContains(prompt, "项目规则：先读代码")
         assertContains(prompt, "demo: 演示技能")
         assertContains(prompt, "/workspace/demo")

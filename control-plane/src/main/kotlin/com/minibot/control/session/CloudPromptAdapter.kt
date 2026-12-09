@@ -36,7 +36,7 @@ object CloudPromptAdapter {
 
     private fun dropSection(text: String, title: String): String =
         text.replace(
-            Regex("(?ms)^## ${Regex.escape(title)}\\n.*?(?=^## |\\z)"),
+            Regex("(?ms)^## ${Regex.escape(title)}\\n.*?(?=^#{1,2} |\\z)"),
             "",
         )
 }
