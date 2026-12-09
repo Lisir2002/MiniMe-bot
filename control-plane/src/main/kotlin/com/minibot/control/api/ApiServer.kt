@@ -104,6 +104,7 @@ fun Application.apiModule(
     containerRootFiles: ContainerRootFileService? = null,
     browserRequests: CloudBrowserService? = null,
     interactions: com.minibot.control.tool.CloudInteractionService? = null,
+    workspaceContainers: com.minibot.control.container.WorkspaceContainerManager? = null,
 ) {
     val shareLinks = containerFiles?.let { ShareLinkService(it) }
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
@@ -449,6 +450,7 @@ fun Application.apiModule(
                         ?: false
                     // 删除会同步清理整棵工作区目录与会话树，必须离开 Ktor 事件循环线程。
                     withContext(Dispatchers.IO) {
+                        workspaceContainers?.stop(profileId, workspaceId, remove = true)
                         workspaces.delete(profileId, workspaceId, deleteSessions)
                     }
                     call.respond(HttpStatusCode.NoContent)

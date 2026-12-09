@@ -90,6 +90,17 @@ class WorkspaceContainerManager(
         }
     }
 
+    /** 停掉或删除单个工作区容器；删除工作区目录前必须先调用。 */
+    fun stop(profileId: String, workspaceId: String, remove: Boolean) {
+        engine.listManagedContainers(LABEL_WORKSPACE, workspaceId)
+            .filter { it.labels[LABEL_PROFILE] == profileId }
+            .forEach { state ->
+                runCatching { engine.stopContainer(state.id) }
+                if (remove) runCatching { engine.removeContainer(state.id, removeVolumes = false) }
+            }
+        handles.remove("$profileId:$workspaceId")
+    }
+
     /** 停掉或删除某个 profile 下的全部工作区容器；profile 停容器和归档时必须一起清理。 */
     fun stopAll(profileId: String, remove: Boolean) {
         engine.listManagedContainers(LABEL_KIND, "workspace")

@@ -260,6 +260,7 @@ fun main(args: Array<String>) {
             containerRootFiles = ContainerRootFileService(dockerEngine, containerManager),
             browserRequests = browserService,
             interactions = interactionService,
+            workspaceContainers = workspaceContainers,
         )
     }.start(wait = true)
 }
