@@ -17,9 +17,9 @@ class CloudPromptService(
     private val memories: CloudMemoryService? = null,
 ) {
     private val mainPreamble: String by lazy { load("prompts/cloud-main.md") }
-    private val cloudOnlyNote = """
+    private fun cloudOnlyNote(workspace: String) = """
         ## 云端运行边界
-        - 你运行在云端工作区容器，项目根固定为 `/workspace`；不要假设能访问用户手机本地文件或宿主 Android 系统。
+        - 你运行在云端工作区容器，当前项目根为 `$workspace`；不要假设能访问用户手机本地文件或宿主 Android 系统。
         - 云端不提供 Android 宿主工具、目标循环和 MCP 连接管理；涉及这些能力的本地说明不适用于当前环境。
         - 云端技能由控制面扫描 profile 与工作区的 `skills/` 目录；需要正文时调用 `loadSkill`。
         - 云端容器以 root 身份运行，删除、覆盖、系统包安装等操作仍按谨慎执行规则处理，不能因为工具自动批准就跳过确认。
@@ -29,9 +29,10 @@ class CloudPromptService(
         val base = if (session.subagentDepth > 0) subagentPrompt(session) else mainPrompt(session)
         val adapted = CloudPromptAdapter.adapt(base)
         val modeBlock = if (session.mode == "PLAN") planBlock(session) else ""
+        val workspace = session.workspacePath?.takeIf { it.isNotBlank() } ?: "/workspace"
         return buildString {
             append(adapted.trim())
-            append("\n\n").append(cloudOnlyNote)
+            append("\n\n").append(cloudOnlyNote(workspace))
             if (modeBlock.isNotBlank()) append("\n\n").append(modeBlock.trim())
             if (!vision) append("\n\n").append(visionBlock())
         }.trim()
@@ -54,7 +55,7 @@ class CloudPromptService(
             "MINIBOT_MEMORY_PROJECT" to (memory?.project ?: "（暂无）"),
             "MINIBOT_PROJECT_RULES_GLOBAL" to (rules.first ?: "（无）"),
             "MINIBOT_PROJECT_RULES_PROJECT" to (rules.second ?: "（无）"),
-            "MINIBOT_WORKSPACE" to "/workspace",
+            "MINIBOT_WORKSPACE" to (session.workspacePath?.takeIf { it.isNotBlank() } ?: "/workspace"),
             "MINIBOT_ENVIRONMENT" to "云端工作区容器（root，工作区隔离）",
             "MINIBOT_DATE" to LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE),
             "MINIBOT_GOAL" to "",
@@ -70,7 +71,7 @@ class CloudPromptService(
         val context = catalog.renderAgent("agent/subagent-context.md", session)
         val values = mapOf(
             "MINIBOT_SUBAGENT_NAME" to (session.subagentType?.ifBlank { "通用子代理" } ?: "通用子代理"),
-            "MINIBOT_WORKSPACE" to "/workspace",
+            "MINIBOT_WORKSPACE" to (session.workspacePath?.takeIf { it.isNotBlank() } ?: "/workspace"),
             "MINIBOT_ENVIRONMENT" to "云端工作区容器（root，工作区隔离）",
             "MINIBOT_DATE" to LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE),
         )

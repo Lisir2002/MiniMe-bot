@@ -31,7 +31,7 @@ class CloudPromptParityTest {
         assertContains(prompt, "自定义编码纪律")
         assertContains(prompt, "项目规则：先读代码")
         assertContains(prompt, "demo: 演示技能")
-        assertContains(prompt, "/workspace")
+        assertContains(prompt, "/workspace/demo")
         assertFalse(prompt.contains("Shizuku"))
         assertFalse(prompt.contains("manageMcp"))
         assertFalse(prompt.contains("{{MINIBOT_"))
@@ -72,7 +72,7 @@ class CloudPromptParityTest {
         id = "s",
         profileId = "p",
         workspaceId = "w",
-        workspacePath = "/workspace",
+        workspacePath = "/workspace/demo",
         title = "t",
         modelBindingId = null,
         lastSeq = 0,
