@@ -1252,6 +1252,9 @@ fun AppNavigation(
                         }
                     },
                     activeCloudProfileId = selectedCloudProfileId,
+                    activeCloudWorkspaceId = selectedCloudWorkspaceId,
+                    activeCloudContainerName = containerTarget?.name.orEmpty(),
+                    activeCloudWorkspaceName = cloudBrowseWorkspaceName,
                     onOpenCloudSession = { session ->
                         agentViewModel.openCloudSession(session)
                         navController.popBackStack()

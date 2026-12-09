@@ -20,10 +20,11 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 /**
- * 云端技能设置页：读取/修改当前云端容器与当前工作区里的技能。
+ * 云端技能数据源：读取/修改当前选择的云端容器与工作区里的技能。
  *
  * 本地技能走 App 自己的 FileAccessProvider；云端技能必须走控制面，因为全局技能目录
- * 在容器里只读，控制面从宿主卷写入。两者共用同一套 SkillUiEntry 和编辑页。
+ * 在容器里只读，控制面从宿主卷写入。两者共用同一套 SkillUiEntry 和编辑页，
+ * 设置页只保留一个技能入口，由 [selectTarget] 跟随当前容器切换数据源。
  */
 @HiltViewModel
 class CloudSkillsViewModel @Inject constructor(
@@ -37,19 +38,55 @@ class CloudSkillsViewModel @Inject constructor(
 
     private var profileId: String? = null
     private var workspaceId: String? = null
+    private var targetContainerName = ""
+    private var targetWorkspaceName = ""
 
-    init { refresh() }
+    /** 切换容器/工作区会快速连发多次请求，只有最后一次的结果能写回界面。 */
+    private var loadToken = 0
+
+    /**
+     * 绑定当前选择的目标。容器或工作区变化时清空旧列表并立即重读，
+     * 避免设置页停在上一个容器的技能上。
+     */
+    fun selectTarget(
+        profileId: String?,
+        workspaceId: String?,
+        containerName: String = "",
+        workspaceName: String = "",
+    ) {
+        val targetChanged =
+            profileId != this.profileId ||
+                workspaceId != this.workspaceId ||
+                containerName != targetContainerName ||
+                workspaceName != targetWorkspaceName
+        this.profileId = profileId
+        this.workspaceId = workspaceId
+        targetContainerName = containerName
+        targetWorkspaceName = workspaceName
+        if (targetChanged) {
+            _state.value = CloudSkillsUiState(
+                loading = true,
+                containerName = containerName,
+                workspaceName = workspaceName,
+            )
+            refresh()
+        }
+    }
 
     fun refresh() {
+        val token = ++loadToken
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null)
             try {
-                withContext(Dispatchers.IO) { loadSkills() }
+                val loaded = withContext(Dispatchers.IO) { querySkills() }
+                if (token == loadToken) _state.value = loaded
             } catch (error: Exception) {
-                _state.value = _state.value.copy(
-                    loading = false,
-                    error = error.friendlyMessage(),
-                )
+                if (token == loadToken) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        error = error.friendlyMessage(),
+                    )
+                }
             }
         }
     }
@@ -58,11 +95,12 @@ class CloudSkillsViewModel @Inject constructor(
         if (_state.value.saveState is SkillSaveState.Saving) return
         _state.value = _state.value.copy(saveState = SkillSaveState.Saving)
         viewModelScope.launch {
+            val p = profileId
             val error = withContext(Dispatchers.IO) {
                 runCatching {
-                    if (profileId == null) throw CloudSessionException("not_ready", "请先选择云端容器")
+                    if (p == null) throw CloudSessionException("not_ready", "请先选择云端容器")
                     api.saveSkill(
-                        profileId = profileId!!,
+                        profileId = p,
                         workspaceId = workspaceId,
                         name = form.name,
                         description = form.description,
@@ -134,24 +172,32 @@ class CloudSkillsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadSkills() {
+    private suspend fun querySkills(): CloudSkillsUiState {
         if (!api.isConfigured) {
             throw CloudSessionException("not_paired", "请先在部署向导完成云端配对")
         }
-        val profile = prefs.containerProfileId() ?: api.listContainers().firstOrNull()?.profile?.id
+        val prefProfile = prefs.containerProfileId()
+        val profile = profileId ?: prefProfile ?: api.listContainers().firstOrNull()?.profile?.id
             ?: throw CloudSessionException("no_container", "云端还没有容器")
-        var workspace = prefs.workspaceId()
+        // 只有偏好里的工作区属于同一个容器时才复用，避免切换容器后拿到上一个容器的工作区 id。
+        var workspace = workspaceId ?: prefs.workspaceId().takeIf { prefProfile == profile }
         if (workspace.isNullOrBlank()) {
             workspace = api.listWorkspaces(profile).firstOrNull()?.id
         }
         if (workspace.isNullOrBlank()) {
             throw CloudSessionException("no_workspace", "云端还没有工作区")
         }
-        profileId = profile
-        workspaceId = workspace
+
+        val containerName = targetContainerName.ifBlank {
+            api.listContainers().firstOrNull { it.profile.id == profile }?.profile?.name
+                ?: prefs.containerName()
+        }
+        val workspaceName = targetWorkspaceName.ifBlank {
+            prefs.workspaceName().takeIf { prefs.workspaceId() == workspace }
+        }.orEmpty().ifBlank { workspace }
+
         val entries = api.listSkills(profile, workspace)
-        val workspaceName = prefs.workspaceName().ifBlank { workspace }
-        _state.value = CloudSkillsUiState(
+        return CloudSkillsUiState(
             loading = false,
             entries = entries.map { entry ->
                 SkillUiEntry(
@@ -164,7 +210,7 @@ class CloudSkillsViewModel @Inject constructor(
                 )
             },
             projectName = workspaceName,
-            containerName = prefs.containerName().ifBlank { "当前云端容器" },
+            containerName = containerName.ifBlank { "当前云端容器" },
             workspaceName = workspaceName,
         )
     }

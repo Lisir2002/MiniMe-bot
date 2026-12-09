@@ -45,18 +45,31 @@ import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Settings
 
 /**
- * 云端技能设置页：数据来自当前云端容器/工作区，而不是 App 本地工作区。
+ * 技能设置页的云端数据源：数据来自当前选择的云端容器/工作区。
  *
- * 列表复用 [SkillsSection]，编辑复用 [SkillEditorScreen]；区别只在读写目标：
+ * 列表复用 [SkillsSection]，编辑复用 [SkillEditorScreen]；本地与云端共用同一个入口，
  * 本地走 FileAccessProvider，云端走控制面的 `/containers/{id}/skills`。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CloudSkillsScreen(
     onNavigateBack: () -> Unit,
+    targetProfileId: String,
+    targetWorkspaceId: String?,
+    targetContainerName: String = "",
+    targetWorkspaceName: String = "",
     viewModel: CloudSkillsViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    // 当前容器/工作区变化时立即换数据源，页面不会残留上一个容器的技能。
+    LaunchedEffect(targetProfileId, targetWorkspaceId, targetContainerName, targetWorkspaceName) {
+        viewModel.selectTarget(
+            profileId = targetProfileId,
+            workspaceId = targetWorkspaceId,
+            containerName = targetContainerName,
+            workspaceName = targetWorkspaceName,
+        )
+    }
     var screen by rememberSaveable { mutableStateOf("list") }
     var selectedName by rememberSaveable { mutableStateOf<String?>(null) }
     var creating by rememberSaveable { mutableStateOf(false) }
@@ -103,7 +116,7 @@ internal fun CloudSkillsScreen(
         containerColor = settingsPageBackground(),
         topBar = {
             TopAppBar(
-                title = { Text("云端技能") },
+                title = { Text(stringResource(R.string.settings_skills)) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = settingsPageBackground(),
                     titleContentColor = MaterialTheme.colorScheme.onBackground,
