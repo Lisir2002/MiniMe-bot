@@ -9,8 +9,13 @@ import java.time.Instant
 import java.util.UUID
 import javax.sql.DataSource
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * 云端 browser 工具的执行通道。
@@ -31,6 +36,7 @@ class CloudBrowserService(
         session: SessionRecord,
         request: BrowserActionRequest,
     ): BrowserExecutionOutcome {
+        rejectOutOfWorkspaceTargets(request)
         // 配了云端 sidecar 就直接在服务端执行，App 可以离线；
         // 未配置时保留旧的 WebView 桥接，方便老部署平滑升级。
         server?.let { return it.execute(session, request) }
@@ -100,6 +106,33 @@ class CloudBrowserService(
             errorMessage = "等待 App 执行浏览器操作超时（${timeoutMs / 1000} 秒），请确认 App 在前台并保持连接",
             timedOut = true,
         )
+    }
+
+
+    /**
+     * 浏览器是工作区之外的第二个文件入口：file:// 能直接读宿主挂载，截图 path 能写到兄弟目录。
+     * 云端浏览器只服务网页访问，因此这里拒绝本地协议、绝对路径和带 .. 的截图路径。
+     */
+    private fun rejectOutOfWorkspaceTargets(request: BrowserActionRequest) {
+        val args = runCatching { Json.parseToJsonElement(request.argumentsJson).jsonObject }
+            .getOrElse { return }
+        if (request.action == "navigate" || request.action == "newTab") {
+            val url = args["url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (url.isNotEmpty()) {
+                val scheme = url.substringBefore(':', "").lowercase()
+                if (url.startsWith("/") || url.startsWith("..") || scheme in BLOCKED_BROWSER_SCHEMES) {
+                    throw ToolException("browser_target_denied", "云端浏览器不允许访问本地路径或非网页协议：$url")
+                }
+            }
+        }
+        val path = args["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (path.isNotEmpty() && (path.startsWith("/") || path.split('/').any { it == ".." })) {
+            throw ToolException("browser_target_denied", "截图路径必须是当前工作区内的相对路径：$path")
+        }
+    }
+
+    private companion object {
+        val BLOCKED_BROWSER_SCHEMES = setOf("file", "data", "javascript", "blob", "about")
     }
 
     fun find(id: String): BrowserRequestRecord? = dataSource.connection.use { connection ->

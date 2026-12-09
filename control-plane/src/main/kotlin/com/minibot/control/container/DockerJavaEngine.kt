@@ -144,10 +144,11 @@ class DockerJavaEngine(
         command: String,
         cwd: String?,
         timeoutMs: Long,
+        user: String?,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult {
         return try {
-            client.execInContainer(containerId, command, cwd, timeoutMs, onChunk)
+            client.execInContainer(containerId, command, cwd, timeoutMs, user, onChunk)
         } catch (error: Exception) {
             throw DockerEngineException("Failed to execute command in $containerId", error)
         }
@@ -157,8 +158,9 @@ class DockerJavaEngine(
         containerId: String,
         cwd: String?,
         onOutput: (stream: String, chunk: ByteArray) -> Unit,
+        user: String?,
     ): InteractiveExec = try {
-        client.openInteractiveExec(containerId, cwd, onOutput)
+        client.openInteractiveExec(containerId, cwd, onOutput, user)
     } catch (error: Exception) {
         throw DockerEngineException("Failed to open interactive exec in $containerId", error)
     }

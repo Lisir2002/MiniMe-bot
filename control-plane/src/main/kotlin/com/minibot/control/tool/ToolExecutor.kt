@@ -4,6 +4,7 @@ import com.minibot.control.container.ContainerException
 import com.minibot.control.container.ContainerFileService
 import com.minibot.control.container.ContainerService
 import com.minibot.control.container.DockerEngine
+import com.minibot.control.container.WorkspaceService
 import com.minibot.control.session.EventStore
 import com.minibot.control.session.SessionRecord
 import com.minibot.control.session.TurnRecord
@@ -49,6 +50,7 @@ class DockerToolExecutor(
     private val interactions: CloudInteractionService? = null,
     private val media: CloudMediaService? = null,
     private val terminals: CloudTerminalService? = null,
+    private val workspaces: WorkspaceService? = null,
 ) : ToolExecutor {
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
@@ -290,14 +292,24 @@ class DockerToolExecutor(
                 callId = request.callId,
                 logDir = logDir,
             )
+            // 每条命令都落到独立工作区身份：父目录不可列举，兄弟工作区不可进入。
+            val workspaceId = session.workspaceId
+                ?: return failedResult(request.callId, startedAt, "workspace_unavailable")
+            val sandbox = try {
+                workspaces?.prepareSandbox(session.profileId, workspaceId)
+            } catch (error: Exception) {
+                return failedResult(request.callId, startedAt, "workspace_isolation_unavailable")
+            }
             val execResult = engine.exec(
                 containerId = containerId,
                 command = request.command,
                 cwd = request.cwd ?: session.workspacePath ?: "/workspace",
                 timeoutMs = timeoutMs,
-            ) { stream, chunk ->
-                output.accept(stream, chunk)
-            }
+                user = sandbox?.userSpec,
+                onChunk = { stream, chunk ->
+                    output.accept(stream, chunk)
+                },
+            )
             output.flushAll()
             val result = ToolResult(
                 callId = request.callId,

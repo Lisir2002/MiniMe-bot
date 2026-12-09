@@ -260,10 +260,12 @@ class CloudChatController(
         val current = snapshot.currentTurn
         val queued = snapshot.queue.any { TurnStates.isActive(it.status) }
         val active = current?.takeIf { TurnStates.isActive(it.status) }
+        // 会话记录本身不存模型名：快照优先用服务端解析值，旧服务端不返回时沿用当前显示，避免每轮刷新后掉回「未选择模型」。
+        val snapshotSession = snapshot.session.copy(model = modelForSnapshot(snapshot))
         if (active != null || queued) {
             runningTurnId = active?.id?.takeIf { it.isNotBlank() } ?: runningTurnId
             _state.value = _state.value.copy(
-                session = snapshot.session,
+                session = snapshotSession,
                 running = true,
                 modelBindingId = snapshot.modelBindingId,
                 todos = snapshot.todos,
@@ -273,7 +275,7 @@ class CloudChatController(
         } else {
             runningTurnId = null
             _state.value = _state.value.copy(
-                session = snapshot.session,
+                session = snapshotSession,
                 running = false,
                 modelBindingId = snapshot.modelBindingId,
                 todos = snapshot.todos,
@@ -281,6 +283,14 @@ class CloudChatController(
                 pendingPlanApproval = snapshot.pendingPlanApproval,
             )
         }
+    }
+
+    private fun modelForSnapshot(snapshot: CloudSnapshot): String? {
+        snapshot.model?.takeIf { it.isNotBlank() }?.let { return it }
+        return _state.value.session
+            ?.takeIf { it.id == snapshot.session.id }
+            ?.model
+            ?.takeIf { it.isNotBlank() }
     }
 
     private fun snapshotHasActiveTurn(snapshot: CloudSnapshot): Boolean =
@@ -294,7 +304,7 @@ class CloudChatController(
         runningTurnId = cache.runningTurnId
         fullyLoaded = true
         _state.value = CloudChatState(
-            session = session,
+            session = session.copy(model = session.model?.takeIf { it.isNotBlank() } ?: cache.session.model),
             messages = items.toUiMessages(),
             loading = false,
             connected = false,

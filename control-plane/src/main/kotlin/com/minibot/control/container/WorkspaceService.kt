@@ -5,12 +5,14 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import java.sql.ResultSet
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import javax.sql.DataSource
+import org.slf4j.LoggerFactory
 
 @Serializable
 data class WorkspaceRecord(
@@ -42,12 +44,20 @@ data class UpdateWorkspaceRequest(
  *   这样已有会话不需要改绑定；
  * - 所有路径都限制在 `/workspace` 子树内，容器系统目录不从这里暴露。
  */
+/** 工作区工具进程使用的独立身份；同一容器内不同工作区不共享。 */
+data class WorkspaceSandboxIdentity(val uid: Int, val gid: Int) {
+    val userSpec: String get() = "$uid:$gid"
+}
+
 class WorkspaceService(
     private val dataSource: DataSource,
     private val volumes: VolumeManager,
 ) {
     private val initialized = ConcurrentHashMap.newKeySet<String>()
     private val locks = ConcurrentHashMap<String, Any>()
+    private val sandboxPrepared = ConcurrentHashMap.newKeySet<String>()
+    private val sandboxLocks = ConcurrentHashMap<String, Any>()
+    private val logger = LoggerFactory.getLogger(WorkspaceService::class.java)
     /** 目录清理可能包含成千上万个文件，放到后台线程，避免删除接口把 Ktor 线程和 App 请求拖到来不及响应。 */
     private val cleanupExecutor = Executors.newSingleThreadExecutor { runner ->
         Thread(runner, "workspace-cleanup").apply { isDaemon = true }
@@ -94,6 +104,93 @@ class WorkspaceService(
             }
         }
         return find(profileId, id) ?: throw workspaceError("workspace_create_failed", "Workspace was not persisted", 500)
+    }
+
+    /**
+     * 把工作区文件树收进一个独立 UID 的沙箱视图。
+     *
+     * `/workspace` 保留 0711，只允许穿过；同层其它工作区一律 0700，当前工作区通过 ACL 授予独立
+     * UID 读写权限。工具进程用这个 UID 启动后，无法列出或进入兄弟工作区，但宿主控制面仍以
+     * 原所有者身份读写，不影响上传、预览和分享。
+     */
+    fun prepareSandbox(profileId: String, workspaceId: String): WorkspaceSandboxIdentity {
+        val key = "$profileId:$workspaceId"
+        val identity = sandboxIdentity(workspaceId)
+        if (key in sandboxPrepared) return identity
+        val lock = sandboxLocks.computeIfAbsent(key) { Any() }
+        synchronized(lock) {
+            if (key in sandboxPrepared) return identity
+            val workspace = resolve(profileId, workspaceId)
+            // UID 哈希碰撞会让两个工作区共享同一身份和 ACL，直接拒绝而不是静默共用。
+            if (queryWorkspaces(profileId).any { it.id != workspaceId && sandboxIdentity(it.id).uid == identity.uid }) {
+                throw workspaceError("workspace_isolation_unavailable", "工作区身份冲突，请调整工作区后重试", 500)
+            }
+            val volumeRoot = volumeRoot(profileId)
+            // 父目录只允许穿过不允许列举；每个工作区根目录只允许本工作区身份进入。
+            Files.setPosixFilePermissions(volumeRoot, PosixFilePermissions.fromString("rwx--x--x"))
+            val currentRoot = hostDir(profileId, workspace)
+            Files.newDirectoryStream(volumeRoot).use { stream ->
+                stream.forEach { child ->
+                    if (Files.isDirectory(child) && child.toAbsolutePath().normalize() != currentRoot) {
+                        // 只收紧 group/other，不动 ACL mask；否则会把同时在跑的其他工作区身份权限一起抹掉。
+                        runAcl(listOf("setfacl", "-m", "g::---,o::---", child.toString()), required = true)
+                    }
+                }
+            }
+            val root = currentRoot
+            Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"))
+            val owner = "u:${identity.uid}:rwx,u:${System.getProperty("user.name") ?: "minibot"}:rwx"
+            // 当前用户对根目录和默认 ACL 必须生效；失败时拒绝执行，绝不放回共享视图。
+            runAcl(listOf("setfacl", "-m", owner, root.toString()), required = true)
+            runAcl(listOf("setfacl", "-d", "-m", owner, root.toString()), required = true)
+            // 历史文件可能很多，只处理宿主当前用户拥有的文件；AI 新建文件会继承默认 ACL。
+            val hostUid = currentHostUid()
+            runAcl(
+                listOf(
+                    "find", root.toString(), "-user", hostUid, "-exec", "setfacl", "-m", owner, "{}", "+",
+                ),
+                required = false,
+            )
+            runAcl(
+                listOf(
+                    "find", root.toString(), "-type", "d", "-user", hostUid,
+                    "-exec", "setfacl", "-d", "-m", owner, "{}", "+",
+                ),
+                required = false,
+            )
+            sandboxPrepared.add(key)
+            logger.info("Workspace sandbox ready: profile={} workspace={} uid={}", profileId, workspaceId, identity.uid)
+            return identity
+        }
+    }
+
+    private fun runAcl(command: List<String>, required: Boolean) {
+        val process = runCatching {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        }.getOrElse {
+            if (required) throw workspaceError("workspace_isolation_unavailable", "工作区隔离工具不可用", 500)
+            logger.warn("Workspace ACL command failed to start: {}", command.firstOrNull(), it)
+            return
+        }
+        val output = process.inputStream.bufferedReader().readText()
+        val code = process.waitFor()
+        if (code == 0) return
+        if (required) {
+            throw workspaceError("workspace_isolation_unavailable", "工作区隔离设置失败：${output.take(200)}", 500)
+        }
+        logger.debug("Workspace ACL best-effort exited {}: {}", code, output.take(200))
+    }
+
+    private fun currentHostUid(): String =
+        runCatching {
+            ProcessBuilder("id", "-u").start().inputStream.bufferedReader().readText().trim()
+        }.getOrDefault(System.getProperty("user.name") ?: "1000")
+
+    /** 工作区身份从工作区 ID 稳定派生，重启后保持不变，且不与宿主用户或 root 冲突。 */
+    fun sandboxIdentity(workspaceId: String): WorkspaceSandboxIdentity {
+        val bucket = Math.floorMod(workspaceId.hashCode(), 800_000)
+        val uid = 200_000 + bucket
+        return WorkspaceSandboxIdentity(uid, uid)
     }
 
     fun rename(profileId: String, workspaceId: String, rawName: String): WorkspaceRecord {

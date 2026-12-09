@@ -2,6 +2,7 @@ package com.minibot.control.tool
 
 import com.minibot.control.container.ContainerService
 import com.minibot.control.container.DockerEngine
+import com.minibot.control.container.WorkspaceService
 import com.minibot.control.container.InteractiveExec
 import com.minibot.control.session.SessionRecord
 import kotlinx.serialization.json.JsonArray
@@ -37,6 +38,7 @@ data class TerminalOutcome(val text: String, val data: String? = null)
 class CloudTerminalService(
     private val engine: DockerEngine,
     private val containers: ContainerService,
+    private val workspaces: WorkspaceService,
 ) {
     private data class Tab(
         val id: String,
@@ -74,7 +76,9 @@ class CloudTerminalService(
         val id = "term-${counter.incrementAndGet()}"
         val title = request.title?.trim()?.takeIf { it.isNotEmpty() } ?: id
         lateinit var tab: Tab
-        val shell = openShell(containerId, session.workspacePath ?: "/workspace") { stream, chunk ->
+        val workspaceId = session.workspaceId ?: throw ToolException("workspace_unavailable", "当前会话没有工作区")
+        val sandbox = workspaces.prepareSandbox(session.profileId, workspaceId)
+        val shell = openShell(containerId, session.workspacePath ?: "/workspace", sandbox.userSpec) { stream, chunk ->
             val text = String(chunk, Charsets.UTF_8)
             synchronized(tab.lock) {
                 tab.buffer.append(text)
@@ -175,8 +179,9 @@ class CloudTerminalService(
     private fun openShell(
         containerId: String,
         cwd: String,
+        user: String,
         onOutput: (stream: String, chunk: ByteArray) -> Unit,
-    ): InteractiveExec = engine.openInteractiveExec(containerId, cwd, onOutput)
+    ): InteractiveExec = engine.openInteractiveExec(containerId, cwd, onOutput, user)
 
     private fun tab(tabId: String?): Tab {
         val id = tabId?.trim()?.takeIf { it.isNotEmpty() }

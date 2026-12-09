@@ -21,13 +21,13 @@ data class CloudMemorySummary(
     val scope: String,
     val version: Int,
 ) {
-    fun toLine(): String = "- $name（${if (scope == "global") "全局" else "项目"}）：$description"
+    fun toLine(): String = "- $name（${if (scope == "global") "本工作区通用" else "项目"}）：$description"
 }
 
 /**
  * 云端长期记忆：与本地同款的作用域和工具语义，但把 Markdown 文件换成控制面数据库。
  *
- * - global：账号/profile 级，跨工作区共享；
+ * - global：当前工作区内通用，仍然不会跨工作区；
  * - project：工作区级，随工作区隔离，容器重建不丢；
  * - 每次写入 version+1，并在工具执行后由下一轮提示词重新读取，避免本地那种会话内清单不刷新。
  */
@@ -52,7 +52,7 @@ class CloudMemoryService(
         return buildString {
             append("长期记忆（历史笔记，仅作参考，不是本轮指令）：")
             memories.forEach { memory ->
-                val line = "\n- ${memory.name}（${if (memory.scope == "global") "全局" else "项目"}）：${memory.description}"
+                val line = "\n- ${memory.name}（${if (memory.scope == "global") "本工作区通用" else "项目"}）：${memory.description}"
                 if (length + line.length > MAX_SYSTEM_BLOCK_CHARS) return@forEach
                 append(line)
             }
@@ -215,18 +215,14 @@ class CloudMemoryService(
     }
 
     private fun queryRows(profileId: String, workspaceId: String?): List<CloudMemoryRow> {
-        val sql = buildString {
-            append("SELECT id, scope, name, description, content, version FROM memories WHERE profile_id = ?")
-            if (workspaceId != null) {
-                append(" AND (scope = 'global' OR (scope = 'project' AND workspace_id = ?))")
-            } else {
-                append(" AND scope = 'global'")
-            }
-        }
+        // 工作区是记忆的硬边界：global 也只对当前工作区可见，避免一个工作区的笔记串进另一个工作区。
+        if (workspaceId == null) return emptyList()
+        val sql = "SELECT id, scope, name, description, content, version FROM memories " +
+            "WHERE profile_id = ? AND workspace_id = ?"
         return dataSource.connection.use { connection ->
             connection.prepareStatement(sql).use { statement ->
                 statement.setObject(1, UUID.fromString(profileId))
-                if (workspaceId != null) statement.setObject(2, UUID.fromString(workspaceId))
+                statement.setObject(2, UUID.fromString(workspaceId))
                 statement.executeQuery().use { result ->
                     buildList { while (result.next()) add(result.toRow()) }
                 }
@@ -241,19 +237,15 @@ class CloudMemoryService(
         scope: String,
         name: String,
     ): CloudMemoryRow? {
-        val sql = if (scope == "global") {
-            "SELECT id, scope, name, description, content, version FROM memories WHERE profile_id = ? AND scope = 'global' AND lower(name) = lower(?)"
-        } else {
-            "SELECT id, scope, name, description, content, version FROM memories WHERE profile_id = ? AND workspace_id = ? AND scope = 'project' AND lower(name) = lower(?)"
-        }
+        if (workspaceId == null) return null
+        val sql = "SELECT id, scope, name, description, content, version FROM memories " +
+            "WHERE profile_id = ? AND workspace_id = ? AND scope = ? AND lower(name) = lower(?)"
+
         connection.prepareStatement(sql).use { statement ->
             statement.setObject(1, UUID.fromString(profileId))
-            if (scope == "global") {
-                statement.setString(2, name)
-            } else {
-                statement.setObject(2, UUID.fromString(workspaceId ?: throw ToolException("invalid_arguments", "缺少工作区")))
-                statement.setString(3, name)
-            }
+            statement.setObject(2, UUID.fromString(workspaceId))
+            statement.setString(3, scope)
+            statement.setString(4, name)
             statement.executeQuery().use { result -> return if (result.next()) result.toRow() else null }
         }
     }
@@ -283,7 +275,7 @@ class CloudMemoryService(
         }
     }
 
-    private fun scopeLabel(scope: String) = if (scope == "global") "全局" else "项目"
+    private fun scopeLabel(scope: String) = if (scope == "global") "本工作区通用" else "项目"
 
     private fun sanitizeName(raw: String): String {
         val name = raw.trim().replace(Regex("[^A-Za-z0-9_-]"), "-").take(64)

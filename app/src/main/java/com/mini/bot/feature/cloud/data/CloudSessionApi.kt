@@ -129,6 +129,8 @@ data class CloudSnapshot(
     val lastSeq: Long = 0,
     val pendingApprovals: List<String> = emptyList(),
     val modelBindingId: String? = null,
+    /** 服务端解析出的当前模型名；旧服务端不返回时为空。 */
+    val model: String? = null,
     val currentTurn: CloudTurnRef? = null,
     val queue: List<CloudTurnRef> = emptyList(),
     val todos: List<CloudTodoItem> = emptyList(),

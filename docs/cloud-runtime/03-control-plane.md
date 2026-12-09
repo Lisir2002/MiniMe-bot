@@ -177,6 +177,8 @@ max_turns_per_container    默认 4
 
 部署约束：宿主机运行控制面的 `minibot` 用户 UID/GID 必须与基础镜像内执行用户一致，当前为 `1000:1000`。否则 bind mount 的 `/workspace`、`/home/minibot/.minibot/logs` 会出现“容器能跑但控制面写不了工具日志”的权限错位。
 
+工作区隔离：命令与终端按 `workspace_id` 派生独立 UID 运行，`/workspace` 固定为 0711（可穿过不可列举），各工作区根目录用 POSIX ACL 只向本工作区 UID 和宿主 `minibot` 授权；兄弟目录的 group/other 会被收紧，但保留其他活跃工作区的命名 ACL。宿主机必须提供 `setfacl`/`getfacl`，准备失败时工具直接拒绝执行，不降级为共享 `/workspace`。
+
 私有镜像仓库：可选配置 `MINIBOT_REGISTRY_HOST`、`MINIBOT_REGISTRY_USERNAME`、`MINIBOT_REGISTRY_TOKEN`。`install.sh` 会在重装时保留已有配置，也可在命令行环境里传入这三项覆盖。控制面只对 `imageRef` 前缀精确匹配该 registry 的拉取请求附加认证，不会把凭据发给其他镜像源。Token 只写入权限为 `0600` 的服务器环境文件，不进入数据库、API 响应或日志。
 
 ## 8. 崩溃恢复

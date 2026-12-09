@@ -2,6 +2,7 @@ package com.minibot.control.container
 
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
 import java.util.UUID
@@ -25,6 +26,8 @@ class VolumeManager(private val dataDir: Path) {
             setDirectoryPermissions(directory)
             alignOwnerWithContainerUser(directory)
         }
+        // /workspace 是各工作区的共同父目录：只允许穿过，不允许列举，避免任何身份看到兄弟工作区清单。
+        runCatching { Files.setPosixFilePermissions(workspace, PosixFilePermissions.fromString("rwx--x--x")) }
 
         return VolumeLayout(
             root = profileRoot.toString(),

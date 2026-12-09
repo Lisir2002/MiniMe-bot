@@ -114,7 +114,7 @@ class ToolExecutorTest {
 
     private fun fixture(approvalTimeoutMs: Long = 5_000): Fixture {
         val sessionStore = FakeSessionStore()
-        val session = sessionStore.createSession(PROFILE_ID, null, "session", null)
+        val session = sessionStore.createSession(PROFILE_ID, "workspace-test", "session", null)
         val turn = sessionStore.createTurn(session.id, "client-1", "test", "{}").turn
         val eventStore = EventStore(sessionStore, EventHub())
         val approvalStore = InMemoryApprovalStore()
@@ -159,6 +159,7 @@ private class FakeDockerEngine : DockerEngine {
         command: String,
         cwd: String?,
         timeoutMs: Long,
+        user: String?,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult {
         execCalls++
@@ -171,6 +172,7 @@ private class FakeDockerEngine : DockerEngine {
         containerId: String,
         cwd: String?,
         onOutput: (stream: String, chunk: ByteArray) -> Unit,
+        user: String?,
     ): com.minibot.control.container.InteractiveExec =
         throw UnsupportedOperationException("interactive exec not used in this test")
 

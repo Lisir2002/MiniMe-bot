@@ -265,6 +265,7 @@ class SessionService(
                 .orEmpty(),
             container = runCatching { containers.get(session.profileId) }.getOrNull(),
             modelBindingId = session.modelBindingId,
+            model = session.modelBindingId?.let { models?.bindingModelName(it) },
             todos = store.listTodos(sessionId),
             pendingQuestion = interactions?.pendingQuestion(sessionId),
             pendingPlanApproval = interactions?.pendingPlanApproval(sessionId),

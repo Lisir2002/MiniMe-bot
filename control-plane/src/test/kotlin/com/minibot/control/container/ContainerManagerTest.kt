@@ -115,6 +115,7 @@ private class FakeDockerEngine : DockerEngine {
         containerId: String,
         cwd: String?,
         onOutput: (stream: String, chunk: ByteArray) -> Unit,
+        user: String?,
     ): com.minibot.control.container.InteractiveExec =
         throw UnsupportedOperationException("interactive exec not used in this test")
 
@@ -159,6 +160,7 @@ private class FakeDockerEngine : DockerEngine {
         command: String,
         cwd: String?,
         timeoutMs: Long,
+        user: String?,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult = DockerExecResult(0, 0, false)
 

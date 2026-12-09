@@ -119,6 +119,14 @@ class ModelService(
         store.deleteBinding(id)
     }
 
+    /** 只读取绑定对应的模型名，供会话快照回显；失效绑定返回 null，不影响会话本身可用。 */
+    fun bindingModelName(bindingId: String?): String? {
+        val id = bindingId?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val parsed = runCatching { java.util.UUID.fromString(id) }.getOrNull() ?: return null
+        val binding = store.findBinding(parsed.toString()) ?: return null
+        return store.findDefinition(binding.modelDefinitionId)?.model
+    }
+
     fun resolve(bindingId: String, profileId: String): ResolvedModelBinding {
         val id = validUuid(bindingId, "binding_not_found")
         val binding = store.findBinding(id)

@@ -16,6 +16,7 @@ internal fun DockerClient.openInteractiveExec(
     containerId: String,
     cwd: String?,
     onOutput: (stream: String, chunk: ByteArray) -> Unit,
+    user: String? = null,
 ): InteractiveExec {
     val exec = execCreateCmd(containerId)
         .withAttachStdin(true)
@@ -23,6 +24,11 @@ internal fun DockerClient.openInteractiveExec(
         .withAttachStderr(true)
         .withCmd("sh")
         .also { cwd?.let { dir -> it.withWorkingDir(dir) } }
+        .also {
+            user?.takeIf { spec -> spec.isNotBlank() }?.let { spec ->
+                it.withUser(spec).withEnv(listOf("HOME=" + (cwd?.takeIf { it.isNotBlank() } ?: "/workspace"), "USER=minibot-workspace"))
+            }
+        }
         .exec()
     val input = PipedInputStream(64 * 1024)
     val writer = PipedOutputStream(input)

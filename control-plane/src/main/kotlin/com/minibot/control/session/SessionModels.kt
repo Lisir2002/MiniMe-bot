@@ -146,6 +146,8 @@ data class SessionSnapshot(
     val pendingApprovals: List<String>,
     val container: ContainerSummary?,
     val modelBindingId: String?,
+    /** 当前绑定解析后的模型名；会话本身只存绑定 ID，客户端标题栏需要这个名称。 */
+    val model: String? = null,
     val todos: List<TodoItemRecord> = emptyList(),
     val pendingQuestion: PendingQuestionRecord? = null,
     val pendingPlanApproval: PendingPlanApprovalRecord? = null,

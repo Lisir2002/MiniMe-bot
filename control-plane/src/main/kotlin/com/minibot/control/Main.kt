@@ -124,7 +124,7 @@ fun main(args: Array<String>) {
     val todoService = com.minibot.control.tool.CloudTodoService(sessionStore)
     val interactionStore = com.minibot.control.session.CloudInteractionStore(database.dataSource)
     val mediaService = com.minibot.control.tool.CloudMediaService(containerFileService)
-    val terminalService = com.minibot.control.tool.CloudTerminalService(dockerEngine, containerManager)
+    val terminalService = com.minibot.control.tool.CloudTerminalService(dockerEngine, containerManager, workspaceService)
     val interactionService = com.minibot.control.tool.CloudInteractionService(
         store = interactionStore,
         sessions = sessionStore,
@@ -149,6 +149,7 @@ fun main(args: Array<String>) {
         interactions = interactionService,
         media = mediaService,
         terminals = terminalService,
+        workspaces = workspaceService,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,

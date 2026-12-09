@@ -122,6 +122,7 @@ interface DockerEngine {
         command: String,
         cwd: String?,
         timeoutMs: Long,
+        user: String? = null,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult
 
@@ -130,5 +131,6 @@ interface DockerEngine {
         containerId: String,
         cwd: String?,
         onOutput: (stream: String, chunk: ByteArray) -> Unit,
+        user: String? = null,
     ): InteractiveExec
 }

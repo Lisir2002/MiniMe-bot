@@ -13,6 +13,7 @@ internal fun DockerClient.execInContainer(
     command: String,
     cwd: String?,
     timeoutMs: Long,
+    user: String? = null,
     onChunk: (stream: String, chunk: ByteArray) -> Unit,
 ): DockerExecResult {
     val startedAt = System.currentTimeMillis()
@@ -27,6 +28,9 @@ internal fun DockerClient.execInContainer(
         .withAttachStderr(true)
         .withCmd("sh", "-lc", inner)
     cwd?.let { create.withWorkingDir(it) }
+    user?.takeIf { it.isNotBlank() }?.let {
+        create.withUser(it).withEnv(listOf("HOME=" + (cwd?.takeIf { it.isNotBlank() } ?: "/workspace"), "USER=minibot-workspace"))
+    }
     val execId = create.exec().id
 
     val callback = ExecStartResultCallback(
