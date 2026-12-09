@@ -86,6 +86,8 @@ class CloudTerminalService(
         }
         tab = Tab(id, session.id, containerId, title, shell)
         tabs[id] = tab
+        // 工作区容器 root 的默认组是宿主 minibot，umask 0002 让新建文件保持同组可写，文件接口才能回改。
+        shell.write("umask 0002\n")
         val timeout = if (request.notify) 30_000L else 5_000L
         val result = submit(tab, command, true, timeout)
         val data = buildJsonObject {

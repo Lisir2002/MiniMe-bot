@@ -18,7 +18,7 @@ internal fun DockerClient.execInContainer(
 ): DockerExecResult {
     val startedAt = System.currentTimeMillis()
     val pidFile = "/tmp/minibot-exec-${UUID.randomUUID()}.pid"
-    val inner = "echo \$\$ > ${shellQuote(pidFile)}; exec sh -lc ${shellQuote(command)}"
+    val inner = "umask 0002; echo \$\$ > ${shellQuote(pidFile)}; exec sh -lc ${shellQuote(command)}"
 
     // Run the command as the exec shell itself so its pid is also the process
     // group leader. `setsid` may fork and exit immediately, which closes the

@@ -9,7 +9,7 @@ import org.slf4j.LoggerFactory
 data class WorkspaceContainerHandle(
     val containerId: String,
     val workspacePath: String,
-    val user: String = "0:0",
+    val user: String = "0:1000",
 )
 
 /**
@@ -49,8 +49,14 @@ class WorkspaceContainerManager(
                     ),
                 )
             }
-            val existing = engine.listManagedContainers(LABEL_WORKSPACE, workspaceId)
-                .firstOrNull { it.labels[LABEL_PROFILE] == profileId }
+            val candidates = engine.listManagedContainers(LABEL_WORKSPACE, workspaceId)
+                .filter { it.labels[LABEL_PROFILE] == profileId }
+            val existing = candidates.firstOrNull { it.labels[LABEL_RUN_AS] == RUN_AS }
+            // 旧容器可能是非 root 或 root:root 身份，先移除再用当前运行身份重建。
+            candidates.filter { it.id != existing?.id }.forEach { stale ->
+                runCatching { engine.stopContainer(stale.id) }
+                runCatching { engine.removeContainer(stale.id, removeVolumes = false) }
+            }
             if (existing != null) {
                 if (!existing.running) engine.startContainer(existing.id)
                 val handle = WorkspaceContainerHandle(existing.id, workspace.rootPath)
@@ -73,10 +79,11 @@ class WorkspaceContainerManager(
                         LABEL_PROFILE to profileId,
                         LABEL_WORKSPACE to workspaceId,
                         LABEL_KIND to "workspace",
+                        LABEL_RUN_AS to RUN_AS,
                     ),
                     environment = emptyMap(),
                     resourcePolicy = profile.resourcePolicy,
-                    user = "0:0",
+                    user = "0:1000",
                     workspaceTargetPath = workspace.rootPath,
                     mountProfileHome = false,
                     mountToolLogs = false,
@@ -119,5 +126,7 @@ class WorkspaceContainerManager(
         const val LABEL_PROFILE = "minibot.profile"
         const val LABEL_WORKSPACE = "minibot.workspace"
         const val LABEL_KIND = "minibot.kind"
+        const val LABEL_RUN_AS = "minibot.run-as"
+        const val RUN_AS = "root-gid-minibot"
     }
 }
