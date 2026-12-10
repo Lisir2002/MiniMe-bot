@@ -199,6 +199,8 @@ data class AgentUIMessage(
     val isBackgroundNotification: Boolean = false,
     /** 消息来源执行环境；云端会话消息用于工具卡来源标识与本地消息区分。 */
     val origin: MessageOrigin = MessageOrigin.LOCAL,
+    /** 仅 TOOL 消息：服务端预览达到上限被截断，卡片需明确说明。 */
+    val truncated: Boolean = false,
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
     // 仅 ASSISTANT 消息：本次调用输入中命中服务端缓存的 token 数，气泡下方据此算缓存命中率。

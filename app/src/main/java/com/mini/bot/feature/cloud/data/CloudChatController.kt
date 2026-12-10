@@ -62,6 +62,8 @@ data class CloudChatState(
     val pendingQuestion: CloudPendingQuestion? = null,
     /** 云端计划审查；App 面板复用本地 PlanApprovalPanel。 */
     val pendingPlanApproval: CloudPendingPlan? = null,
+    /** 服务端正在整理上下文：压缩是一次完整模型调用，挡在首字之前，界面必须说出来。 */
+    val compacting: Boolean = false,
 )
 
 /**
@@ -174,6 +176,7 @@ class CloudChatController(
                         items = seeded
                         _state.value = _state.value.copy(
                             messages = items.toUiMessages(),
+            compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
                             loading = false,
                             running = snapshotHasActiveTurn(snapshot),
                         )
@@ -186,7 +189,8 @@ class CloudChatController(
                     fullyLoaded = true
             loadSubagents(session)
                     loadPendingBrowserRequests(session)
-                    _state.value = _state.value.copy(messages = items.toUiMessages(), loading = false)
+                    _state.value = _state.value.copy(messages = items.toUiMessages(),
+            compacting = items.any { it.kind == CloudChatItem.Kind.Compaction }, loading = false)
                 } else {
                     _state.value = _state.value.copy(
                         loading = false,
@@ -234,6 +238,7 @@ class CloudChatController(
             if (fullyLoaded) {
                 _state.value = _state.value.copy(
                     messages = items.toUiMessages(),
+            compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
                     loading = false,
                     running = _state.value.running,
                 )
@@ -324,6 +329,7 @@ class CloudChatController(
         _state.value = CloudChatState(
             session = session.copy(model = session.model?.takeIf { it.isNotBlank() } ?: cache.session.model),
             messages = items.toUiMessages(),
+            compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
             loading = false,
             connected = false,
             running = cache.running,
@@ -398,6 +404,7 @@ class CloudChatController(
         }
         _state.value = _state.value.copy(
             messages = items.toUiMessages(),
+            compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
             running = running,
             subAgentCards = cards.toMap(),
             subagentSessions = sessions.toMap(),
@@ -947,6 +954,7 @@ class CloudChatController(
                 current.session
             },
             messages = items.toUiMessages(),
+            compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
             running = running,
             connected = true,
             pendingQuestion = pendingQuestion,
@@ -1021,6 +1029,7 @@ class CloudChatController(
                 isError = item.status == "FAILED",
                 attachments = item.attachments.map { attachment -> attachment.toAgentAttachment() },
                 origin = MessageOrigin.CLOUD,
+                truncated = item.truncated,
             )
             CloudChatItem.Kind.Notice -> AgentUIMessage(
                 id = item.id,
@@ -1032,6 +1041,8 @@ class CloudChatController(
             )
             // 审批不走消息流：由聊天页在输入框上方单独渲染决策条。
             CloudChatItem.Kind.Approval -> null
+            // 压缩进度走尾部状态行（compacting），不占消息位。
+            CloudChatItem.Kind.Compaction -> null
         }
     }
 

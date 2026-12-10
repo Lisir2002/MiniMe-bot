@@ -41,19 +41,14 @@ class WorkspaceContainerManager(
                 handles.remove(key)
             }
             val workspace = workspaces.resolve(profileId, workspaceId)
-            if (workspace.rootPath.trimEnd('/') == "/workspace") {
-                throw ContainerException(
-                    ContainerError(
-                        "workspace_isolation_unavailable",
-                        "旧工作区仍指向共享 /workspace，无法建立独立容器",
-                        500,
-                    ),
-                )
-            }
             val candidates = engine.listManagedContainers(LABEL_WORKSPACE, workspaceId)
                 .filter { it.labels[LABEL_PROFILE] == profileId }
+            // 只认当前挂载规范的容器：旧容器把同一宿主机目录挂了两次（/workspace 与 /workspace/<名字>），
+            // 工作区里会出现与工作区同名的嵌套目录，必须重建掉。
             val existing = candidates.firstOrNull {
-                it.labels[LABEL_RUN_AS] == RUN_AS && it.labels[LABEL_PROFILE_SKILLS] == "true"
+                it.labels[LABEL_RUN_AS] == RUN_AS &&
+                    it.labels[LABEL_PROFILE_SKILLS] == "true" &&
+                    it.labels[LABEL_LAYOUT] == LAYOUT_VERSION
             }
             // 旧容器可能是非 root 或 root:root 身份，先移除再用当前运行身份重建。
             candidates.filter { it.id != existing?.id }.forEach { stale ->
@@ -87,14 +82,15 @@ class WorkspaceContainerManager(
                         LABEL_KIND to "workspace",
                         LABEL_RUN_AS to RUN_AS,
                         LABEL_PROFILE_SKILLS to "true",
+                        LABEL_LAYOUT to LAYOUT_VERSION,
                     ),
                     environment = emptyMap(),
                     resourcePolicy = profile.resourcePolicy,
                     user = "0:1000",
-                    // 主挂载让 `/workspace` 就是当前工作区，模型的项目根不会落到空的容器层；
-                    // 同时把旧路径 `/workspace/<name>` 作为同一目录的别名，兼容已有会话与工具路径。
+                    // 容器内只有 `/workspace` 一个工作区根，不再给同一目录做 `/workspace/<名字>` 别名：
+                    // 别名挂载会让文件树出现与工作区同名的嵌套目录，并让两套路径指向同一份数据。
                     workspaceTargetPath = "/workspace",
-                    workspaceAliasPath = workspace.rootPath,
+                    workspaceAliasPath = null,
                     mountProfileHome = false,
                     mountToolLogs = false,
                 ),
@@ -109,20 +105,26 @@ class WorkspaceContainerManager(
     }
 
     /**
-     * 项目技能目录由容器内 root 创建时会落在宿主 root 名下，控制面以 minibot 运行就无法写。
-     * 容器启动后统一把 `.minibot` 交给容器用户；目录不存在时先创建，保证设置页新建技能与 skills.json 可用。
+     * 统一工作区目录布局：
+     * - `/workspace`            工作区根，模型只能在这里写文件；
+     * - `/workspace/.minibot/skills`   项目技能，可写，设置页按工作区扫描这里；
+     * - `/workspace/.minibot/outputs`  工具长输出落盘目录，可写、可清理；
+     * - `/workspace/.minibot/tmp`      命令行临时文件目录，可写、可清理；
+     * - `/workspace/.minibot/prompts`  项目级提示词/规则覆盖，由设置页写入；
+     * - `/root/.minibot/skills`        全局技能，读写挂载，安装后设置页立刻可见。
+     * 这些目录归容器用户 0:1000 所有并置组写位，控制面（宿主 minibot）与沙箱身份都写得进去。
      */
     private fun ensureProjectSkillDir(containerId: String) {
         runCatching {
             engine.exec(
                 containerId = containerId,
-                command = "mkdir -p /workspace/.minibot/skills && chown -R 1000:1000 /workspace/.minibot",
+                command = WORKSPACE_LAYOUT_SCRIPT,
                 cwd = "/",
-                timeoutMs = 20_000L,
+                timeoutMs = 30_000L,
                 user = "0:0",
             ) { _, _ -> }
         }.onFailure {
-            logger.warn("初始化项目技能目录失败: container={}", containerId, it)
+            logger.warn("初始化工作区目录失败: container={}", containerId, it)
         }
     }
 
@@ -157,6 +159,28 @@ class WorkspaceContainerManager(
         const val LABEL_KIND = "minibot.kind"
         const val LABEL_RUN_AS = "minibot.run-as"
         const val LABEL_PROFILE_SKILLS = "minibot.profile-skills"
+        const val LABEL_LAYOUT = "minibot.layout"
         const val RUN_AS = "root-gid-minibot-v2"
+
+        /** 目录布局版本；挂载或初始化规则变化时递增，旧容器会在下次使用时按新规范重建。 */
+        const val LAYOUT_VERSION = "single-root-v1"
+
+        /**
+         * 一次性把容器目录规范落到磁盘，并统一属主与权限：
+         * 组写位 + setgid 保证容器内新文件继承 minibot 组，控制面以 minibot 运行时不会因属主 root 而写不进去。
+         */
+        val WORKSPACE_LAYOUT_SCRIPT = listOf(
+            "set -e",
+            "command -v umask >/dev/null 2>&1 && umask 002 || true",
+            "mkdir -p /workspace/.minibot/skills /workspace/.minibot/outputs /workspace/.minibot/tmp /workspace/.minibot/prompts",
+            "chown -R 1000:1000 /workspace/.minibot",
+            "chmod 2775 /workspace/.minibot",
+            "chmod 2775 /workspace/.minibot/skills /workspace/.minibot/outputs /workspace/.minibot/tmp /workspace/.minibot/prompts",
+            "mkdir -p /root/.minibot/skills",
+            "chgrp 1000 /root/.minibot/skills 2>/dev/null || true",
+            "chmod 2775 /root/.minibot/skills 2>/dev/null || true",
+            "printf 'umask 002\\n' > /etc/profile.d/minibot-umask.sh",
+            "chmod 644 /etc/profile.d/minibot-umask.sh",
+        ).joinToString("\n")
     }
 }

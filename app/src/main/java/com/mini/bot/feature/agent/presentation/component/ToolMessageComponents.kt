@@ -72,6 +72,7 @@ import com.mini.bot.core.theme.Spacing
 import com.mini.bot.core.theme.semanticColors
 import com.mini.bot.feature.agent.domain.session.SessionUseCase
 import com.mini.bot.feature.agent.presentation.AgentUIMessage
+import com.mini.bot.feature.agent.presentation.MessageOrigin
 import com.mini.bot.core.ui.ExpandableChevronIcon
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.BookOpen
@@ -79,6 +80,7 @@ import compose.icons.feathericons.Check
 import compose.icons.feathericons.ChevronDown
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.ChevronUp
+import compose.icons.feathericons.Cloud
 import compose.icons.feathericons.Cpu
 import compose.icons.feathericons.Database
 import compose.icons.feathericons.Edit3
@@ -230,7 +232,12 @@ internal fun ToolMessageBody(
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ToolStatusIcon(running = running, isError = message.isError, toolName = message.toolName)
+            ToolStatusIcon(
+                running = running,
+                isError = message.isError,
+                toolName = message.toolName,
+                origin = message.origin,
+            )
             Spacer(Modifier.width(Spacing.sm))
             Row(
                 modifier = Modifier.weight(1f),
@@ -420,6 +427,14 @@ internal fun ToolMessageBody(
                         Spacer(Modifier.height(Spacing.sm))
                         ToolSection(label = stringResource(R.string.tool_result), content = resultText)
                     }
+                    if (message.truncated) {
+                        Spacer(Modifier.height(Spacing.xs))
+                        Text(
+                            text = stringResource(R.string.tool_result_truncated),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 }
             }
@@ -575,7 +590,12 @@ private suspend fun AwaitPointerEventScope.awaitTapOrSwipe(
  * 免得同一行出现两个图标、行首位置还随成败跳动。色弱用户靠 [statusLabel]（读屏）分辨成败。
  */
 @Composable
-internal fun ToolStatusIcon(running: Boolean, isError: Boolean, toolName: String?) {
+internal fun ToolStatusIcon(
+    running: Boolean,
+    isError: Boolean,
+    toolName: String?,
+    origin: MessageOrigin = MessageOrigin.LOCAL,
+) {
     val tint = when {
         isError -> DiffRemoveText
         running -> MaterialTheme.colorScheme.primary
@@ -597,7 +617,8 @@ internal fun ToolStatusIcon(running: Boolean, isError: Boolean, toolName: String
     )
     Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(
-            imageVector = toolIcon(toolName),
+            // 云端会话的工具在服务端容器里跑，用云字形和本地工具区分开，避免误以为能动本地文件。
+            imageVector = if (origin == MessageOrigin.CLOUD) FeatherIcons.Cloud else toolIcon(toolName),
             contentDescription = statusLabel,
             tint = tint,
             modifier = Modifier

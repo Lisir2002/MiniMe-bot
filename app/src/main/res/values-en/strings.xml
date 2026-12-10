@@ -2117,6 +2117,7 @@
     <!-- Tool Message -->
     <string name="tool_instruction">Instruction</string>
     <string name="tool_result">Result</string>
+    <string name="tool_result_truncated">Output too long; only the beginning was kept</string>
     <string name="tool_expand_remaining">Expand remaining %1$s lines</string>
     <string name="tool_changed_files_summary">+%1$d −%2$d · %3$d files</string>
 

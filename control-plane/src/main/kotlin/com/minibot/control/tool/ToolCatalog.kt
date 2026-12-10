@@ -70,7 +70,7 @@ object ToolCatalog {
 
     private val writeFile = ToolSpec(
         name = CloudToolNames.WRITE_FILE,
-        description = "写入完整文件内容，文件不存在时自动创建（含父目录）。局部修改请用 editFile。",
+        description = "写入完整文件内容，文件不存在时自动创建（含父目录）。超过 32KB 的文件先用它写首块，再用 appendFile 追加剩余内容。局部修改请用 editFile。",
         parameters = listOf(
             ToolParameter(
                 name = "path",
@@ -80,13 +80,31 @@ object ToolCatalog {
             ToolParameter(
                 name = "content",
                 type = ParameterType.STRING,
-                description = "文件完整内容，单次最多 32KB。",
+                description = "文件完整内容，单次最多 32KB；更大的文件分块写入。",
             ),
             ToolParameter(
                 name = "overwrite",
                 type = ParameterType.BOOLEAN,
                 description = "目标已存在时是否覆盖。默认 true；设为 false 时若文件已存在则报错。",
                 required = false,
+            ),
+        ),
+        additionalProperties = false,
+    )
+
+    private val appendFile = ToolSpec(
+        name = CloudToolNames.APPEND_FILE,
+        description = "把内容追加到文件末尾，文件不存在时自动创建（含父目录）。用于分块写长文件或写日志，不会覆盖已有内容。",
+        parameters = listOf(
+            ToolParameter(
+                name = "path",
+                type = ParameterType.STRING,
+                description = "目标文件：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。",
+            ),
+            ToolParameter(
+                name = "content",
+                type = ParameterType.STRING,
+                description = "要追加的内容，单次最多 32KB。换行需要自己带上。",
             ),
         ),
         additionalProperties = false,
@@ -436,7 +454,7 @@ object ToolCatalog {
 
     /** 完整清单用于能力矩阵校验；真实模型请求必须走 [specs] 按会话深度过滤。 */
     fun specs(): List<ToolSpec> = listOf(
-        readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
+        readFile, list, search, writeFile, appendFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
         askUserQuestion, planMode, sendFile, generateImage, terminal, loadSkill, MemoryToolSpec.spec,
         TaskToolSpec.spec, MessageParentToolSpec.spec,
     )
@@ -447,10 +465,10 @@ object ToolCatalog {
      */
     fun specs(session: SessionRecord?): List<ToolSpec> {
         return if (session != null && session.subagentDepth > 0) {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
+            listOf(readFile, list, search, writeFile, appendFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
         askUserQuestion, planMode, sendFile, generateImage, terminal, loadSkill, MemoryToolSpec.spec, MessageParentToolSpec.spec)
         } else {
-            listOf(readFile, list, search, writeFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
+            listOf(readFile, list, search, writeFile, appendFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
         askUserQuestion, planMode, sendFile, generateImage, terminal, loadSkill, MemoryToolSpec.spec, TaskToolSpec.spec)
         }
     }

@@ -53,7 +53,9 @@ class DockerJavaEngine(
                 if (spec.mountProfileHome) add(Bind(spec.minibotHomeHostPath, Volume("/home/minibot/.minibot")))
                 if (spec.mountToolLogs) add(Bind(spec.toolLogsHostPath, Volume("/home/minibot/.minibot/logs"), AccessMode.ro))
                 if (spec.mountProfileSkills && spec.profileSkillsHostPath.isNotBlank()) {
-                    add(Bind(spec.profileSkillsHostPath, Volume("/root/.minibot/skills"), AccessMode.ro))
+                    // 读写挂载：全局技能由模型或设置页安装后必须立刻落盘，设置页才能读到。
+                    // 只读挂载会让“安装全局技能”写到工作区里，表现为装完在全局列表里看不到。
+                    add(Bind(spec.profileSkillsHostPath, Volume("/root/.minibot/skills")))
                 }
             }
 
@@ -154,7 +156,10 @@ class DockerJavaEngine(
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult {
         return try {
-            client.execInContainer(containerId, command, cwd, timeoutMs, user, onChunk)
+            // 统一 umask：容器内以 root 写入的文件默认 644，宿主控制面（minibot 组）改不动，
+            // 设置页编辑模型装好的技能就会报没权限。组写位让两边都能读写同一份文件。
+            val wrapped = "umask 002 2>/dev/null; $command"
+            client.execInContainer(containerId, wrapped, cwd, timeoutMs, user, onChunk)
         } catch (error: Exception) {
             throw DockerEngineException("Failed to execute command in $containerId", error)
         }

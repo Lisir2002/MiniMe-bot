@@ -37,8 +37,10 @@ data class CloudChatItem(
     val ttfbMillis: Int? = null,
     /** 用户消息带的附件；助手和工具消息为空。 */
     val attachments: List<CloudMessageAttachment> = emptyList(),
+    /** 工具输出达到服务端上限被截断：卡片要明确说明，不能让用户以为命令只回了这么多。 */
+    val truncated: Boolean = false,
 ) {
-    enum class Kind { User, Assistant, Tool, Approval, Notice }
+    enum class Kind { User, Assistant, Tool, Approval, Notice, Compaction }
 }
 
 /**
@@ -57,6 +59,9 @@ class CloudChatReducer {
             TurnEventTypes.TOOL_STARTED -> onToolStarted(items, event, payload)
             TurnEventTypes.TOOL_OUTPUT -> onToolOutput(items, event, payload)
             TurnEventTypes.TOOL_COMPLETED, TurnEventTypes.TOOL_FAILED -> onToolFinished(items, event, payload)
+            TurnEventTypes.CONTEXT_COMPACTION_STARTED -> onCompactionStarted(items, event, payload)
+            TurnEventTypes.CONTEXT_COMPACTION_FINISHED, TurnEventTypes.CONTEXT_COMPACTION_FAILED ->
+                items.filterNot { it.kind == CloudChatItem.Kind.Compaction }
             TurnEventTypes.APPROVAL_REQUESTED -> onApprovalRequested(items, event, payload)
             TurnEventTypes.APPROVAL_RESOLVED -> onApprovalResolved(items, payload)
             TurnEventTypes.TURN_FAILED -> items + CloudChatItem(
@@ -212,6 +217,21 @@ class CloudChatReducer {
         }
     }
 
+    /**
+     * 云端压缩是一次完整模型调用，会挡在首字之前十几秒；
+     * 这里留一条状态行，让界面能说「正在整理上下文」而不是干等「正在思考」。
+     */
+    private fun onCompactionStarted(
+        items: List<CloudChatItem>,
+        event: CloudEvent,
+        payload: JsonObject,
+    ): List<CloudChatItem> = items.filterNot { it.kind == CloudChatItem.Kind.Compaction } + CloudChatItem(
+        id = "compaction-${event.seq}",
+        kind = CloudChatItem.Kind.Compaction,
+        text = payload.string("estimatedTokens").orEmpty(),
+        createdAtMillis = event.createdAtMillis() ?: 0,
+    )
+
     private fun onToolFinished(items: List<CloudChatItem>, event: CloudEvent, payload: JsonObject): List<CloudChatItem> {
         val callId = payload.string("callId").orEmpty()
         val status = if (event.type == "tool.failed") "FAILED" else "DONE"
@@ -225,6 +245,7 @@ class CloudChatReducer {
                     },
                     text = exitCode?.let { "exit $it" } ?: item.text,
                     attachments = parseToolFiles(payload.string("stdoutPreview").orEmpty()),
+                    truncated = payload["truncated"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true,
                 )
             } else {
                 item

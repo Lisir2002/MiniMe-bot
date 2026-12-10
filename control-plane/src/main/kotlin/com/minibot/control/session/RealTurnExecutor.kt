@@ -108,6 +108,11 @@ class RealTurnExecutor(
         }
 
         // limit <= 0 时不设上限，和本地容器的循环保持一致；正数仅用于运维兜底。
+        var compactionAttemptFailed = false
+        val requestBudget = TurnContextBudget.tokenBudget(binding.definition.contextWindow)
+        // 系统提示要扫技能、记忆与规则文件，一轮只构建一次：每步重建既慢又会让
+        // 前缀在拼装顺序上抖动，白白打断模型的 KV 缓存。
+        val systemPromptText = systemBlock(session, vision)
         while (LoopPolicy.shouldContinue(step, maxModelSteps)) {
             // 用户点停止后立刻退出，不再发起下一次模型调用或工具执行。
             currentCoroutineContext().ensureActive()
@@ -131,21 +136,39 @@ class RealTurnExecutor(
                 turnId = turn.id,
                 messageId = messageId,
             )
-            // 自动压缩：在每次模型调用前检查完整历史。压缩只追加检查点，
-            // 原始消息不删不改；成功后重算本轮要发送的上下文。
-            val compaction = compactor?.compactIfNeeded(
-                session = session,
-                binding = binding,
-                systemPrompt = systemBlock(session, vision),
-                tools = toolDefinitions,
-                force = false,
-                currentInputTokens = lastInputTokens,
-                turnId = turn.id,
-            )
-            if (compaction?.compacted == true) {
-                conversation.clear()
-                conversation.addAll(buildHistory(session, binding.definition.contextWindow, vision))
-                lastInputTokens = 0
+            // 自动压缩只在"这次请求确实会超预算"时才做，且一轮内失败不再重试：
+            // 摘要本身是一次完整模型调用，它挡在首字之前，失败重试会把几十秒直接压到用户身上。
+            val compactorRef = compactor
+            if (!compactionAttemptFailed && compactorRef != null &&
+                TurnContextBudget.estimateRequest(conversation) >= requestBudget
+            ) {
+                val compacted = runCatching {
+                    compactorRef.compactIfNeeded(
+                        session = session,
+                        binding = binding,
+                        systemPrompt = systemPromptText,
+                        tools = toolDefinitions,
+                        force = false,
+                        currentInputTokens = lastInputTokens,
+                        turnId = turn.id,
+                    ).compacted
+                }.getOrElse { error ->
+                    logger.warn("Context compaction failed, continuing with trimmed history: session={}", session.id, error)
+                    false
+                }
+                if (compacted) {
+                    conversation.clear()
+                    conversation.addAll(buildHistory(session, binding.definition.contextWindow, vision, systemBlockOverride = systemPromptText))
+                    lastInputTokens = 0
+                } else {
+                    compactionAttemptFailed = true
+                    // 压缩不可用时按确定性裁剪装上下文，保证这一轮还能发得出去。
+                    conversation.clear()
+                    conversation.addAll(
+                        buildHistory(session, binding.definition.contextWindow, vision, compact = true, systemBlockOverride = systemPromptText),
+                    )
+                    lastInputTokens = 0
+                }
             }
             val request = ModelCallRequest(
                 model = binding.definition.model,
@@ -172,15 +195,7 @@ class RealTurnExecutor(
                     ) {
                         firstTokenRetryAttempted = true
                         logger.warn("Model first token timeout, retrying after compaction: session={}", session.id)
-                        val recovered = compactor?.compactIfNeeded(
-                            session = session,
-                            binding = binding,
-                            systemPrompt = systemBlock(session, vision),
-                            tools = toolDefinitions,
-                            force = true,
-                            currentInputTokens = lastInputTokens,
-                            turnId = turn.id,
-                        )?.compacted == true
+                        val recovered = recoverByCompaction(session, binding, systemPromptText, toolDefinitions, lastInputTokens, turn.id)
                         conversation.clear()
                         conversation.addAll(
                             buildHistory(
@@ -188,6 +203,7 @@ class RealTurnExecutor(
                                 binding.definition.contextWindow,
                                 vision,
                                 compact = !recovered,
+                                systemBlockOverride = systemPromptText,
                             ),
                         )
                         lastInputTokens = 0
@@ -198,15 +214,7 @@ class RealTurnExecutor(
                     if (modelError?.code == "context_too_long" && !overflowRecoveryAttempted) {
                         overflowRecoveryAttempted = true
                         logger.warn("Model context too long, compacting and retrying once: session={}", session.id)
-                        val recovered = compactor?.compactIfNeeded(
-                            session = session,
-                            binding = binding,
-                            systemPrompt = systemBlock(session, vision),
-                            tools = toolDefinitions,
-                            force = true,
-                            currentInputTokens = lastInputTokens,
-                            turnId = turn.id,
-                        )?.compacted == true
+                        val recovered = recoverByCompaction(session, binding, systemPromptText, toolDefinitions, lastInputTokens, turn.id)
                         conversation.clear()
                         conversation.addAll(
                             buildHistory(
@@ -214,6 +222,7 @@ class RealTurnExecutor(
                                 binding.definition.contextWindow,
                                 vision,
                                 compact = !recovered,
+                                systemBlockOverride = systemPromptText,
                             ),
                         )
                         lastInputTokens = 0
@@ -269,14 +278,45 @@ class RealTurnExecutor(
                 }
             }
             if (result.finishReason == "length") {
-                // 输出被上限截断时工具调用参数必然不完整，不能当成正常回复收尾。
-                // 之前这里会直接 return，界面留下一段原始 <tool_call> 文本，任务看似完成实际没落盘。
+                // 输出被上限截断时工具调用参数必然不完整，不能执行半截调用。
+                // 但整轮直接失败会让对话在界面上“断掉、要再发消息才继续”，所以这里先丢弃
+                // 不完整调用，再让模型改用分块写入续写；仍截断就带着可见说明正常收尾。
                 store.updateMessageContent(messageId, result.text)
-                throw ModelException(
-                    "output_truncated",
-                    "模型输出达到当前上限被截断，文件没有写入。请把大文件拆成多次较小写入后重试。",
-                    422,
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = messageId,
+                    type = "output.truncated",
+                    payloadJson = buildJsonObject {
+                        put("step", step)
+                        put("chars", result.text.length)
+                        put("droppedToolCalls", result.toolCalls.size)
+                    }.toString(),
                 )
+                var recoveryText = result.text
+                var attempts = 0
+                while (attempts < 2) {
+                    attempts++
+                    val retryMessages = conversation +
+                        ModelGatewayMessage(role = "assistant", content = recoveryText) +
+                        ModelGatewayMessage(role = "user", content = TRUNCATION_RECOVERY_HINT)
+                    val next = gateway.stream(
+                        binding = binding,
+                        request = request.copy(messages = retryMessages),
+                    ) { delta -> buffer.append(delta) }
+                    recoveryText += next.text
+                    result = next.copy(text = recoveryText)
+                    if (next.finishReason != "length") break
+                }
+                buffer.flush()
+                store.updateMessageContent(messageId, result.text)
+                if (result.finishReason == "length") {
+                    result = result.copy(
+                        text = result.text.trimEnd() + "\n\n（本轮输出到达单次上限，已停止写入。要继续请回复“接着写”。）",
+                        toolCalls = emptyList(),
+                    )
+                    store.updateMessageContent(messageId, result.text)
+                }
             }
             store.updateMessageContent(messageId, result.text)
             val usage = result.usage
@@ -666,17 +706,41 @@ class RealTurnExecutor(
     private suspend fun systemBlock(session: SessionRecord, vision: Boolean): String =
         prompts.systemPrompt(session, vision)
 
+    /** 恢复路径上的强制压缩：失败只记日志，不把整轮对话拖垮。 */
+    private suspend fun recoverByCompaction(
+        session: SessionRecord,
+        binding: ResolvedModelBinding,
+        systemPrompt: String,
+        tools: List<ModelToolDefinition>,
+        currentInputTokens: Int,
+        turnId: String,
+    ): Boolean = runCatching {
+        compactor?.compactIfNeeded(
+            session = session,
+            binding = binding,
+            systemPrompt = systemPrompt,
+            tools = tools,
+            force = true,
+            currentInputTokens = currentInputTokens,
+            turnId = turnId,
+        )?.compacted == true
+    }.getOrElse { error ->
+        logger.warn("Forced compaction failed: session={}", session.id, error)
+        false
+    }
+
     private suspend fun buildHistory(
         session: SessionRecord,
         contextWindow: Int,
         vision: Boolean,
         compact: Boolean = false,
+        systemBlockOverride: String? = null,
     ): List<ModelGatewayMessage> {
         // 上下文预算按 token 估算，不能再用字符数直接乘系数：
         // 中文接近 1 字 1 token，混排时按 4 字符 1 token，旧实现会把 32K 模型塞进 58K token。
-        val tokenBudget = (contextWindow * CONTEXT_BUDGET_RATIO).toInt().coerceIn(2_000, 240_000)
+        val tokenBudget = TurnContextBudget.tokenBudget(contextWindow)
             .let { if (compact) minOf(it, COMPACT_CONTEXT_TOKENS) else it }
-        val systemBlock = systemBlock(session, vision)
+        val systemBlock = systemBlockOverride ?: systemBlock(session, vision)
         val compaction = store.latestCompaction(session.id)
         val summaryMessages = compaction?.let {
             listOf(
@@ -702,8 +766,8 @@ class RealTurnExecutor(
             var candidate = message
             // 旧工具输出会长期占满上下文：最近 4 条保留原文，更早的只留头尾，
             // 让模型仍能看到执行结论，又不为几十轮前的日志反复做预填充。
-            if (candidate.role == "tool" && toolMessages >= KEEP_FULL_TOOL_MESSAGES) {
-                candidate = candidate.copy(content = compactToolContent(candidate.content))
+            if (candidate.role == "tool" && toolMessages >= TurnContextBudget.KEEP_FULL_TOOL_MESSAGES) {
+                candidate = candidate.copy(content = TurnContextBudget.compactToolContent(candidate.content))
             }
             val size = estimateTokens(candidate.content) +
                 candidate.toolCalls.sumOf { estimateTokens(it.arguments) } + 16
@@ -711,6 +775,30 @@ class RealTurnExecutor(
             selected += candidate
             used += size
             if (candidate.role == "tool") toolMessages++
+        }
+        // 小窗口模型不压缩，只能靠这里丢旧消息：切点落在工具调用中间会让请求缺 tool 响应，
+        // 上游直接 400，所以把最旧那一批残缺的调用整段丢掉。
+        // selected 是逆序（最新在前），被裁掉的一侧在末尾。
+        while (selected.isNotEmpty()) {
+            val last = selected.last()
+            if (last.role == "tool") {
+                selected.removeAt(selected.lastIndex)
+                continue
+            }
+            if (last.toolCalls.isEmpty()) break
+            val needed = last.toolCalls.map { it.id }.toSet()
+            val seen = mutableSetOf<String>()
+            var index = selected.lastIndex - 1
+            while (index >= 0 && selected[index].role == "tool") {
+                selected[index].toolCallId?.let { seen += it }
+                index--
+            }
+            if (!seen.containsAll(needed)) {
+                // 结果被裁掉了，这条助手消息留下就是残缺的 tool_calls，一起丢掉。
+                selected.removeAt(selected.lastIndex)
+                continue
+            }
+            break
         }
         val history = selected.asReversed()
         logger.info(
@@ -820,29 +908,8 @@ class RealTurnExecutor(
         }
     }
 
-    /**
-     * 粗略 token 估算：CJK 按 1 字 1 token，其余字符按 4 字符 1 token。
-     * 不追求精确，只用于给上下文预算一个安全上限。
-     */
-    private fun estimateTokens(text: String): Int {
-        var cjk = 0
-        var other = 0
-        text.forEach { ch ->
-            if (ch.code in 0x2E80..0x9FFF || ch.code in 0xF900..0xFAFF || ch.code in 0xFF00..0xFFEF) {
-                cjk++
-            } else {
-                other++
-            }
-        }
-        return cjk + (other + 3) / 4
-    }
-
-    private fun compactToolContent(content: String): String {
-        if (content.length <= COMPACT_TOOL_CONTENT_CHARS) return content
-        val head = content.take(COMPACT_TOOL_HEAD_CHARS)
-        val tail = content.takeLast(COMPACT_TOOL_TAIL_CHARS)
-        return "$head\n...[较早的工具输出中间部分已裁剪，完整内容见 outputRef]...\n$tail"
-    }
+    /** token 估算与裁剪统一走 [TurnContextBudget]，保证压缩判断与真实请求同一口径。 */
+    private fun estimateTokens(text: String): Int = TurnContextBudget.estimate(text)
 
     private fun MessageRecord.hasAttachments(): Boolean {
         val meta = runCatching { json.parseToJsonElement(contentJson).jsonObject }.getOrNull()
@@ -856,11 +923,6 @@ class RealTurnExecutor(
 
     private companion object {
         const val DEFAULT_MAX_MODEL_STEPS = 200
-        const val CONTEXT_BUDGET_RATIO = 0.82
-        const val KEEP_FULL_TOOL_MESSAGES = 4
-        const val COMPACT_TOOL_CONTENT_CHARS = 12_000
-        const val COMPACT_TOOL_HEAD_CHARS = 5_000
-        const val COMPACT_TOOL_TAIL_CHARS = 2_000
         const val MAX_IMAGE_TEXT_IN_PROMPT = 6_000
         const val COMPACT_CONTEXT_TOKENS = 14_000
         const val CONTEXT_COMPACTION_MARKER = "What did we do so far?"
@@ -907,3 +969,12 @@ private class MessageStreamBuffer(
         lastFlushAt = System.currentTimeMillis()
     }
 }
+
+/**
+ * 输出被单次上限截断后注入的恢复指令。模型往往一次性写超大文件，
+ * 明确要求分块并说明可用工具，才能在不重新发起一轮对话的前提下继续。
+ */
+private const val TRUNCATION_RECOVERY_HINT =
+    "上一条输出触发了单次输出上限，工具调用参数不完整已被丢弃，文件尚未写入。" +
+        "请改用小步写入：先用 writeFile 写入首块（每次不超过 8KB），再用 appendFile 逐块追加剩余内容，" +
+        "每块之间先不要输出长段说明。已经写入的部分不要重复。"

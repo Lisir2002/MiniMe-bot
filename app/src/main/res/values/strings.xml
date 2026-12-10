@@ -2128,6 +2128,7 @@
     <!-- Tool Message -->
     <string name="tool_instruction">指令</string>
     <string name="tool_result">结果</string>
+    <string name="tool_result_truncated">输出过长，服务端只保留了开头部分</string>
     <string name="tool_expand_remaining">展开剩余 %1$s 行</string>
     <string name="tool_changed_files_summary">+%1$d −%2$d · %3$d 个文件</string>
 

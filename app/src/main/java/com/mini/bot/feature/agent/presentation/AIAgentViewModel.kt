@@ -2851,6 +2851,11 @@ class AIAgentViewModel @Inject constructor(
         .map { it.pendingApproval }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** 云端正在整理上下文：与本地压缩共用尾部状态行，避免十几秒里只显示「正在思考」。 */
+    val cloudCompacting: StateFlow<Boolean> = cloudChat.state
+        .map { it.compacting }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     private val _cloudModelNotice = MutableStateFlow<String?>(null)
 
     /** 云端切模型失败的提示，由聊天页取走展示后清空。 */

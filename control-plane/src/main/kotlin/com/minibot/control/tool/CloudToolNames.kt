@@ -11,6 +11,7 @@ object CloudToolNames {
     const val LIST = "list"
     const val SEARCH = "search"
     const val WRITE_FILE = "writeFile"
+    const val APPEND_FILE = "appendFile"
     const val EDIT_FILE = "editFile"
     const val BASH = "Bash"
     const val WEB_FETCH = "webfetch"
@@ -36,6 +37,7 @@ object CloudToolNames {
         SEARCH to ToolPolicy.FS_SEARCH,
         "fs.search" to ToolPolicy.FS_SEARCH,
         WRITE_FILE to ToolPolicy.FS_WRITE,
+        APPEND_FILE to ToolPolicy.FS_WRITE,
         "fs.write" to ToolPolicy.FS_WRITE,
         EDIT_FILE to ToolPolicy.FS_EDIT,
         "fs.edit" to ToolPolicy.FS_EDIT,

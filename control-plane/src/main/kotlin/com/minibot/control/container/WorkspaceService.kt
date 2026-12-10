@@ -19,8 +19,10 @@ data class WorkspaceRecord(
     val id: String,
     val profileId: String,
     val name: String,
-    /** 容器内路径，例如 `/workspace/cloud-file`。 */
+    /** 容器内路径，固定 `/workspace`：一个容器只挂载当前工作区。 */
     val rootPath: String,
+    /** 宿主卷里承载该工作区的目录名；与 name 分离，改名时才能安全迁移目录。 */
+    val dirName: String,
     val isDefault: Boolean,
     val createdAt: String,
 )
@@ -92,14 +94,15 @@ class WorkspaceService(
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                INSERT INTO workspaces (id, profile_id, name, root_path, is_default)
-                VALUES (?, ?, ?, ?, false)
+                INSERT INTO workspaces (id, profile_id, name, root_path, dir_name, is_default)
+                VALUES (?, ?, ?, ?, ?, false)
                 """.trimIndent(),
             ).use { statement ->
                 statement.setObject(1, UUID.fromString(id))
                 statement.setObject(2, UUID.fromString(profileId))
                 statement.setString(3, name)
-                statement.setString(4, "$WORKSPACE_ROOT/$name")
+                statement.setString(4, WORKSPACE_ROOT)
+                statement.setString(5, name)
                 statement.executeUpdate()
             }
         }
@@ -215,10 +218,10 @@ class WorkspaceService(
         try {
             dataSource.connection.use { connection ->
                 connection.prepareStatement(
-                    "UPDATE workspaces SET name = ?, root_path = ?, updated_at = now() WHERE id = ? AND profile_id = ?",
+                    "UPDATE workspaces SET name = ?, dir_name = ?, updated_at = now() WHERE id = ? AND profile_id = ?",
                 ).use { statement ->
                     statement.setString(1, name)
-                    statement.setString(2, "$WORKSPACE_ROOT/$name")
+                    statement.setString(2, name)
                     statement.setObject(3, UUID.fromString(workspaceId))
                     statement.setObject(4, UUID.fromString(profileId))
                     if (statement.executeUpdate() == 0) error("workspace disappeared")
@@ -308,7 +311,7 @@ class WorkspaceService(
 
     fun hostDir(profileId: String, workspace: WorkspaceRecord): Path {
         val root = volumeRoot(profileId)
-        val relative = workspace.rootPath.removePrefix(WORKSPACE_ROOT).trimStart('/')
+        val relative = workspace.dirName.trim('/')
         val target = if (relative.isBlank()) root else root.resolve(relative).normalize()
         if (!target.startsWith(root)) {
             throw workspaceError("invalid_workspace", "Workspace path escapes /workspace", 400)
@@ -326,7 +329,7 @@ class WorkspaceService(
         return dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                SELECT id, profile_id, name, root_path, is_default, created_at
+                SELECT id, profile_id, name, root_path, dir_name, is_default, created_at
                 FROM workspaces
                 WHERE profile_id = ?
                 ORDER BY is_default DESC, name
@@ -347,6 +350,7 @@ class WorkspaceService(
         profileId = getObject("profile_id").toString(),
         name = getString("name"),
         rootPath = getString("root_path"),
+        dirName = getString("dir_name") ?: getString("name"),
         isDefault = getBoolean("is_default"),
         createdAt = getTimestamp("created_at").toInstant().toString(),
     )
@@ -367,23 +371,22 @@ class WorkspaceService(
         var rows = queryWorkspaces(profileId)
 
         // 1. 旧 `default`（根路径就是整个 /workspace）先迁成独立工作区 `legacy`。
-        val legacy = rows.firstOrNull { it.name == "default" || it.rootPath == WORKSPACE_ROOT }
+        val legacy = rows.firstOrNull { it.name == "default" }
         if (legacy != null && legacy.name == "default") {
             val used = rows.filterNot { it.id == legacy.id }.map { it.name }.toMutableSet()
             val legacyName = uniqueName("legacy", used)
             val legacyDir = root.resolve(legacyName).normalize()
-            if (legacy.rootPath == WORKSPACE_ROOT) {
+            if (legacy.dirName.isBlank() || legacy.dirName == "default") {
                 val protected = buildSet {
                     add(DEFAULT_NAME)
                     add(legacyName)
                     rows.filterNot { it.id == legacy.id }.forEach { row ->
-                        row.rootPath.removePrefix(WORKSPACE_ROOT).trimStart('/').substringBefore('/')
-                            .takeIf { it.isNotBlank() }?.let(::add)
+                        row.dirName.substringBefore('/').takeIf { it.isNotBlank() }?.let(::add)
                     }
                 }
                 moveRootEntries(root, legacyDir, protected)
             }
-            updateWorkspace(legacy.id, legacyName, "$WORKSPACE_ROOT/$legacyName", isDefault = false)
+            updateWorkspace(legacy.id, legacyName, legacyName, isDefault = false)
             rows = queryWorkspaces(profileId)
         }
 
@@ -395,15 +398,16 @@ class WorkspaceService(
             dataSource.connection.use { connection ->
                 connection.prepareStatement(
                     """
-                    INSERT INTO workspaces (id, profile_id, name, root_path, is_default)
-                    VALUES (?, ?, ?, ?, false)
+                    INSERT INTO workspaces (id, profile_id, name, root_path, dir_name, is_default)
+                    VALUES (?, ?, ?, ?, ?, false)
                     ON CONFLICT (profile_id, name) DO NOTHING
                     """.trimIndent(),
                 ).use { statement ->
                     statement.setObject(1, UUID.fromString(id))
                     statement.setObject(2, UUID.fromString(profileId))
                     statement.setString(3, DEFAULT_NAME)
-                    statement.setString(4, "$WORKSPACE_ROOT/$DEFAULT_NAME")
+                    statement.setString(4, WORKSPACE_ROOT)
+                    statement.setString(5, DEFAULT_NAME)
                     statement.executeUpdate()
                 }
             }
@@ -425,13 +429,13 @@ class WorkspaceService(
         }
     }
 
-    private fun updateWorkspace(id: String, name: String, rootPath: String, isDefault: Boolean) {
+    private fun updateWorkspace(id: String, name: String, dirName: String, isDefault: Boolean) {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
-                "UPDATE workspaces SET name = ?, root_path = ?, is_default = ?, updated_at = now() WHERE id = ?",
+                "UPDATE workspaces SET name = ?, dir_name = ?, is_default = ?, updated_at = now() WHERE id = ?",
             ).use { statement ->
                 statement.setString(1, name)
-                statement.setString(2, rootPath)
+                statement.setString(2, dirName)
                 statement.setBoolean(3, isDefault)
                 statement.setObject(4, UUID.fromString(id))
                 statement.executeUpdate()

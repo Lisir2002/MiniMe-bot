@@ -19,6 +19,7 @@ import java.nio.file.StandardOpenOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
+import org.slf4j.LoggerFactory
 
 interface ToolExecutor {
     suspend fun execute(turn: TurnRecord, session: SessionRecord, request: ToolRequest): ToolResult
@@ -69,6 +70,8 @@ class DockerToolExecutor(
         request: ToolRequest,
         approvalId: String,
     ): ToolResult = executeInternal(turn, session, request, approvalId)
+
+    private val logger = LoggerFactory.getLogger(DockerToolExecutor::class.java)
 
     private suspend fun executeInternal(
         turn: TurnRecord,
@@ -382,14 +385,16 @@ class DockerToolExecutor(
         val service = terminals ?: return failedResult(request.callId, startedAt, "tool_runtime_unavailable")
         return try {
             val outcome = service.execute(session, terminal)
+            val truncated = outcome.text.length > TERMINAL_PREVIEW_CHARS
             val result = ToolResult(
                 callId = request.callId,
                 exitCode = 0,
                 durationMs = System.currentTimeMillis() - startedAt,
-                stdoutPreview = outcome.text.take(32_768),
+                stdoutPreview = previewText(outcome.text, TERMINAL_PREVIEW_CHARS),
                 stderrPreview = "",
-                truncated = outcome.text.length > 32_768,
-                outputRef = null,
+                truncated = truncated,
+                // 截断时把完整输出落到工作区，模型与用户都能按这个路径读全量，不再丢内容。
+                outputRef = if (truncated) spillOutput(session, request.callId, outcome.text) else null,
                 data = outcome.data,
             )
             events.append(session.id, turn.id, null, "tool.completed", resultPayload(request, result))
@@ -581,9 +586,9 @@ class DockerToolExecutor(
                 callId = request.callId,
                 exitCode = 0,
                 durationMs = System.currentTimeMillis() - startedAt,
-                stdoutPreview = outcome.text.take(24_576),
+                stdoutPreview = previewText(outcome.text, WEB_PREVIEW_CHARS),
                 stderrPreview = "",
-                truncated = outcome.text.length > 24_576,
+                truncated = outcome.text.length > WEB_PREVIEW_CHARS,
                 outputRef = null,
                 data = outcome.data,
             )
@@ -979,6 +984,36 @@ class DockerToolExecutor(
         }
     }
 
+    /**
+     * 把超长工具输出写进工作区 `.minibot/outputs`，返回容器内可读路径。
+     * 落盘失败不影响工具本身，只是退化成仅预览。
+     */
+    private fun spillOutput(session: SessionRecord, callId: String, text: String): String? {
+        val profiles = workspaces ?: return null
+        val workspaceId = session.workspaceId ?: return null
+        return runCatching {
+            val dir = profiles.hostDir(session.profileId, profiles.resolve(session.profileId, workspaceId))
+                .resolve(".minibot").resolve("outputs")
+            java.nio.file.Files.createDirectories(dir)
+            val safe = callId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(64)
+            val file = dir.resolve("$safe.log")
+            java.nio.file.Files.writeString(file, text)
+            "/workspace/.minibot/outputs/${file.fileName}"
+        }.onFailure {
+            logger.warn("工具输出落盘失败: session={} call={}", session.id, callId, it)
+        }.getOrNull()
+    }
+
+    /**
+     * 工具输出按预览上限截断，并在结尾写清省略了多少字符：
+     * 只切断不说明，界面看起来就像命令本来只回了这么多，用户会误判结果。
+     */
+    private fun previewText(text: String, limit: Int): String {
+        if (text.length <= limit) return text
+        val head = text.take(limit)
+        return "$head\n…[输出过长已截断，共 ${text.length} 字符，此处保留前 $limit 字符]"
+    }
+
     private fun failedResult(callId: String, startedAt: Long, code: String): ToolResult {
         return ToolResult(
             callId = callId,
@@ -1033,6 +1068,12 @@ class DockerToolExecutor(
     }
 
     private companion object {
+        /** 终端结果预览上限：再长的刷屏也会截断并写明省略量。 */
+        const val TERMINAL_PREVIEW_CHARS = 48_000
+
+        /** 网页抓取结果预览上限：正文给足，超出部分截断说明。 */
+        const val WEB_PREVIEW_CHARS = 48_000
+
         val SUPPORTED_TOOLS = setOf(
             ToolPolicy.SHELL_EXEC,
             ToolPolicy.FS_READ,

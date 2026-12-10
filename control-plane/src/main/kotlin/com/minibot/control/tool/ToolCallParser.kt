@@ -199,14 +199,20 @@ object ToolCallParser {
             "if [ -e ${quote(path)} ]; then echo ${quote("File already exists: $path")} >&2; exit 17; fi; "
         }
         // 写完回显字节数。cat 本身不产生 stdout，直接返回空结果会让模型和用户误以为没有写入。
+        // appendFile 用追加重定向，语义是“接着已有内容写”，供大文件分块落盘。
+        val append = canonical == CloudToolNames.APPEND_FILE
+        val redirect = if (append) ">>" else ">"
         val command = buildString {
             append(existsGuard)
             append("mkdir -p -- ").append(quote(parent))
-            append(" && cat > ").append(quote(path)).append(" <<'").append(HEREDOC).append('\n')
+            append(" && cat ").append(redirect).append(' ').append(quote(path))
+            append(" <<'").append(HEREDOC).append('\n')
             append(content)
             append('\n').append(HEREDOC).append('\n')
             append("rc=\$?\n")
-            append("if [ \"\$rc\" -eq 0 ]; then printf 'Wrote %s (%s bytes)\\n' ")
+            append("if [ \"\$rc\" -eq 0 ]; then printf ")
+            append(quote(if (append) "Appended %s (%s bytes)\n" else "Wrote %s (%s bytes)\n"))
+            append(' ')
             append(quote(path)).append(' ').append(contentBytes).append("; fi\n")
             append("exit \"\$rc\"")
         }

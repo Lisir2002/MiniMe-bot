@@ -21,8 +21,24 @@ class CloudPromptService(
         ## 云端运行边界
         - 你运行在云端工作区容器，当前项目根为 `$workspace`；不要假设能访问用户手机本地文件或宿主 Android 系统。
         - 云端不提供 Android 宿主工具、目标循环和 MCP 连接管理；涉及这些能力的本地说明不适用于当前环境。
-        - 云端技能由控制面扫描 profile 与工作区的 `skills/` 目录；需要正文时调用 `loadSkill`。
         - 云端容器以 root 身份运行，删除、覆盖、系统包安装等操作仍按谨慎执行规则处理，不能因为工具自动批准就跳过确认。
+
+        ## 目录规范（容器内）
+        - `/workspace`：当前工作区根，也是唯一允许写业务文件的目录；项目根、cwd、相对路径都基于它。
+        - `/workspace/.minibot/skills`：项目技能目录。安装“本项目技能”写这里，设置页按当前工作区读取。
+        - `/root/.minibot/skills`：全局技能目录，读写挂载。安装“全局技能”写这里，设置页全局列表立刻可见。
+        - `/workspace/.minibot/outputs`：工具长输出落盘目录，只写日志，不要当成交付文件。
+        - `/workspace/.minibot/tmp`：命令行临时文件目录，可随时清理；需要临时文件放这里，不要污染工作区根。
+        - `/workspace/.minibot/prompts`：项目级提示词与规则覆盖，由设置页维护。
+        - 容器系统目录（`/etc`、`/usr`、`/var` 等）不属于工作区，禁止在对话里交付这些路径。
+        - 安装技能的判定：用户说“全局技能”写 `/root/.minibot/skills/<名字>`；说“项目技能”或未指定写 `/workspace/.minibot/skills/<名字>`。
+
+        ## 文件写入规范
+        - 改已有文件优先 `editFile`；整文件新建才用 `writeFile`，单次内容不超过 32KB。
+        - 超过 32KB 的文件必须分块：先 `writeFile` 写首块，再用 `appendFile` 追加后续块，最后 `readFile` 复核结尾几行。
+        - 写入前先 `readFile` 确认现有内容，避免覆盖用户改动；文本统一 UTF-8、LF 换行，不要写 CRLF 或 BOM。
+        - 代码与配置文件写完要能直接使用：JSON 不能有尾逗号，脚本首行要带 shebang，缩进与原文件保持一致。
+        - 交付文件放在 `/workspace` 下的明确子目录（如 `/workspace/output`），临时产物放 `/workspace/.minibot/tmp`。
     """.trimIndent()
 
     fun systemPrompt(session: SessionRecord, vision: Boolean = true): String {

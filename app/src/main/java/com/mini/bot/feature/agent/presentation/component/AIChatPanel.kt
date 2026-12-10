@@ -280,7 +280,9 @@ fun AIChatPanel(
     val rewindContextUsage = rewindContextUsages[currentSessionId]
     val messagesReady = messagesState.loaded && messagesState.sessionId == currentSessionId
     val runningTool by viewModel.runningTool.collectAsStateWithLifecycle()
-    val isCompacting by viewModel.isCompacting.collectAsStateWithLifecycle()
+    val localCompacting by viewModel.isCompacting.collectAsStateWithLifecycle()
+    val cloudCompacting by viewModel.cloudCompacting.collectAsStateWithLifecycle()
+    val isCompacting = localCompacting || cloudCompacting
     val retryState by viewModel.retryState.collectAsStateWithLifecycle()
     val requestQueueState by viewModel.requestQueueState.collectAsStateWithLifecycle()
     val keySwitchState by viewModel.keySwitchState.collectAsStateWithLifecycle()
