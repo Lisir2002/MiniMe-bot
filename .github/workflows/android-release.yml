@@ -244,6 +244,7 @@ jobs:
           name: Mini-AIBOT ${{ steps.release.outputs.tag }}
           body: ${{ steps.changelog.outputs.body }}
           prerelease: ${{ steps.prerelease.outputs.is_prerelease }}
+          make_latest: true
           # 产物名约定 minibot-<abi>-<版本>.apk（见 Rename 步骤），故 glob 把 ABI 段放 minibot- 紧后、版本段用 * 兜底。
           # 不要写成 minibot-*-<abi>.apk——那会把 abi 误放末段，与 minibot-<abi>-<ver> 永远匹配不上（rc3 翻车原因）。
           files: |

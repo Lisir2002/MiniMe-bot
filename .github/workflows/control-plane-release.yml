@@ -115,5 +115,5 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber
           else
-            gh release create "$tag" dist/* --title "Mini-AIBOT 控制面 v$version" --notes-file release-notes.md
+            gh release create "$tag" dist/* --title "Mini-AIBOT 控制面 v$version" --notes-file release-notes.md --latest=false
           fi
