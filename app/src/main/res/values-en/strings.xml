@@ -2806,6 +2806,7 @@
     <string name="cloud_session_input_hint">Ask the cloud container to do something…</string>
     <string name="cloud_session_send">Send</string>
     <string name="cloud_session_approval_title">Approval required</string>
+    <string name="cloud_session_approval_from_subagent">Subagent “%1$s” needs your approval</string>
     <string name="cloud_session_approval_approve">Approve</string>
     <string name="cloud_session_approval_reject">Reject</string>
     <string name="cloud_session_connecting">Connecting to cloud…</string>

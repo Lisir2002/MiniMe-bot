@@ -36,6 +36,8 @@ data class CloudPendingApproval(
     val command: String,
     val risk: String,
     val toolName: String = "",
+    /** 由子代理发起时带上子代理名，卡片上要写清楚是谁在等确认。 */
+    val subagentTitle: String = "",
 )
 
 data class CloudChatState(
@@ -408,6 +410,7 @@ class CloudChatController(
                     command = it.text,
                     risk = it.risk,
                     toolName = CloudToolProjection.name(it.toolName),
+                    subagentTitle = it.subagentTitle,
                 )
             },
         )
@@ -955,6 +958,7 @@ class CloudChatController(
                     command = it.text,
                     risk = it.risk,
                     toolName = CloudToolProjection.name(it.toolName),
+                    subagentTitle = it.subagentTitle,
                 )
             },
         )

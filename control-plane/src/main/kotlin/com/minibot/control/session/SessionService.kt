@@ -247,6 +247,9 @@ class SessionService(
     override fun snapshot(sessionId: String): SessionSnapshot {
         val session = findSession(sessionId)
         val turns = store.listTurns(sessionId)
+        val childSessionIds = runCatching { store.listSubagentSessions(sessionId).map { it.id } }
+            .getOrDefault(emptyList())
+            .toSet()
         val current = turns.firstOrNull {
             it.status == TurnStatus.RUNNING ||
                 it.status == TurnStatus.WAITING_RUNTIME ||
@@ -260,7 +263,12 @@ class SessionService(
             messages = store.latestMessages(sessionId, 100),
             lastSeq = session.lastSeq,
             pendingApprovals = approvals?.listPending()
-                ?.filter { it.sessionId == sessionId }
+                ?.filter { approval ->
+                    // 子代理的审批也算这个会话树在等用户决定：
+                    // 卡片是父界面弹的，刷新后必须还能还原出来。
+                    approval.sessionId == sessionId ||
+                        approval.sessionId in childSessionIds
+                }
                 ?.map { it.id }
                 .orEmpty(),
             container = runCatching { containers.get(session.profileId) }.getOrNull(),

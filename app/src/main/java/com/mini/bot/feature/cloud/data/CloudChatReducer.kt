@@ -24,6 +24,8 @@ data class CloudChatItem(
     val toolName: String = "",
     val approvalId: String = "",
     val turnId: String = "",
+    /** 子代理里发起的审批：父会话靠这个字段标明是哪一路在等确认。 */
+    val subagentTitle: String = "",
     /** 事件落库时刻；缺省 0 表示还不知道，展示时再兜底成当前时间。 */
     val createdAtMillis: Long = 0,
     /** 本轮这次模型调用的用量，只有助手消息有值；用于气泡下方统计。 */
@@ -264,6 +266,7 @@ class CloudChatReducer {
             toolName = payload.string("tool").orEmpty(),
             approvalId = approvalId,
             turnId = event.turnId.orEmpty(),
+            subagentTitle = payload.string("subagentTitle").orEmpty(),
             status = "PENDING",
             createdAtMillis = event.createdAtMillis() ?: 0,
         )

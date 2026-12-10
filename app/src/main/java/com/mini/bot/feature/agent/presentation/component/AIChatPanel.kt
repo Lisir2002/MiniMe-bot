@@ -1793,7 +1793,12 @@ fun AIChatPanel(
                 PendingToolPermission(
                     id = approval.approvalId,
                     toolName = approval.toolName.ifBlank { "bash" },
-                    title = stringResource(R.string.cloud_session_approval_title),
+                    // 子代理发起的审批要写清出处，否则用户不知道是主对话还是某路子代理在等确认。
+                    title = if (approval.subagentTitle.isBlank()) {
+                        stringResource(R.string.cloud_session_approval_title)
+                    } else {
+                        stringResource(R.string.cloud_session_approval_from_subagent, approval.subagentTitle)
+                    },
                     summary = approval.risk.ifBlank { approval.command },
                     details = approval.command,
                     argsPreview = approval.command

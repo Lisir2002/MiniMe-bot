@@ -155,6 +155,7 @@ fun main(args: Array<String>) {
     val approvalService = ApprovalService(
         store = JdbcApprovalStore(database.dataSource),
         events = eventStore,
+        parentOf = { sessionId -> sessionStore.findSession(sessionId)?.parentSessionId },
     )
     val toolExecutor = DockerToolExecutor(
         engine = dockerEngine,

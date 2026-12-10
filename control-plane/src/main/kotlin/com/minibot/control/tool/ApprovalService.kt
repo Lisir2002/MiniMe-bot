@@ -25,6 +25,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ApprovalService(
     private val store: ApprovalStore,
     private val events: EventStore,
+    /** 子代理会话 -> 父会话 id：审批结果同时回写父会话，父界面上的卡片才会自己消失。 */
+    private val parentOf: ((String) -> String?)? = null,
 ) : AutoCloseable {
     private val waiters = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<ApprovalStatus>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -155,18 +157,29 @@ class ApprovalService(
     }
 
     private fun emitResolved(approval: ApprovalRecord, callId: String?) {
+        val payload = buildJsonObject {
+            put("approvalId", approval.id)
+            put("callId", callId ?: "")
+            put("status", approval.status.name)
+            put("decision", approval.decision ?: "")
+        }.toString()
         events.append(
             sessionId = approval.sessionId,
             turnId = approval.turnId,
             messageId = null,
             type = "approval.resolved",
-            payloadJson = buildJsonObject {
-                put("approvalId", approval.id)
-                put("callId", callId ?: "")
-                put("status", approval.status.name)
-                put("decision", approval.decision ?: "")
-            }.toString(),
+            payloadJson = payload,
         )
+        // 子代理里的审批：父会话也收到一条，否则父界面那张卡片会一直挂着等人点。
+        parentOf?.invoke(approval.sessionId)?.takeIf { it.isNotBlank() }?.let { parentId ->
+            events.append(
+                sessionId = parentId,
+                turnId = approval.turnId,
+                messageId = null,
+                type = "approval.resolved",
+                payloadJson = payload,
+            )
+        }
         onResolved?.invoke(approval)
     }
 

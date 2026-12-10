@@ -168,6 +168,26 @@ class DockerToolExecutor(
                 timeoutMs = approvalTimeoutMs,
                 waitForDecision = false,
             )
+            // 子代理会话里发起的审批：父会话也写一条，父界面才能当场弹出授权卡片。
+            val parentId = session.parentSessionId
+            if (parentId != null && parentId.isNotBlank()) {
+                events.append(
+                    sessionId = parentId,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "approval.requested",
+                    payloadJson = buildJsonObject {
+                        put("approvalId", createdApproval.id)
+                        put("callId", request.callId)
+                        put("tool", request.tool)
+                        put("command", commandPreview)
+                        put("risk", risk.name)
+                        put("expiresAt", createdApproval.expiresAt)
+                        put("subagentSessionId", session.id)
+                        put("subagentTitle", session.title)
+                    }.toString(),
+                )
+            }
             createdApproval.status
         } else {
             null
