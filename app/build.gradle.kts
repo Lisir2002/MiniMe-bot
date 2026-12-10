@@ -72,10 +72,15 @@ fun gitCommitCount(): Int = try {
     1
 }
 
-// 仓库历史曾被压缩，当前提交数远小于已发布安装包的 versionCode（v1.1.13 为 1391）。
-// 直接使用提交数会让新包被系统判定为降级而拒绝安装，故加上历史补偿值保持单调。
-const val VERSION_CODE_OFFSET = 1281
-fun appVersionCode(): Int = gitCommitCount() + VERSION_CODE_OFFSET
+// versionCode 以 version-code.properties 为唯一基线：仓库历史曾被压缩，提交数已小于
+// 线上安装包的 versionCode，继续用提交数会让系统把新包判定为降级而拒绝安装。
+// 每次发版手动把该文件加一，确保 versionCode 始终高于已发布版本。
+val versionCodeFile = rootProject.file("version-code.properties")
+val versionCodeProperties = Properties().apply {
+    if (versionCodeFile.exists()) versionCodeFile.inputStream().use { load(it) }
+}
+fun appVersionCode(): Int = (versionCodeProperties["versionCode"] as? String)?.toIntOrNull()
+    ?: (gitCommitCount() + 1281)
 
 // AI 内置文档（~/.minibot/docs）的源在仓库根的 docs-site/docs：同一份 Markdown 既构建 VitePress
 // 文档站，也在这里复制进 assets/docs 打进 APK，保证「站上看到的」与「AI 读到的」永远一致。
