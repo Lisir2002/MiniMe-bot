@@ -196,30 +196,52 @@ jobs:
             echo "生成 ${prev_tag}..${cur_tag} 的 changelog"
             log=$(git log --oneline --no-decorate "${prev_tag}..HEAD")
           fi
-          # 转义为 GitHub Actions 输出（多行用 EOF 分隔符）
+          version="${cur_tag#v}"
+          # 正式版优先取 CHANGELOG 对应小节，避免把原始 commit 标题直接抛给用户。
+          changelog_section=""
+          if [[ -f CHANGELOG.md ]]; then
+            changelog_section=$(awk -v ver="$version" '
+              $0 == "## " ver { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' CHANGELOG.md)
+          fi
           delimiter="EOF_$(date +%s)"
           echo "body<<${delimiter}" >> "$GITHUB_OUTPUT"
-          echo "## What's Changed" >> "$GITHUB_OUTPUT"
+          echo "# Mini-AIBOT v${version}" >> "$GITHUB_OUTPUT"
           echo "" >> "$GITHUB_OUTPUT"
-          if [[ -z "$log" ]]; then
-            echo "- 无新增提交（与上次发布同一提交）" >> "$GITHUB_OUTPUT"
+          if [[ -n "$changelog_section" ]]; then
+            echo "$changelog_section" >> "$GITHUB_OUTPUT"
           else
-            echo "$log" | while IFS= read -r line; do
-              # 提取 commit hash 和 message，格式化为列表项
-              sha=$(echo "$line" | cut -d' ' -f1)
-              msg=$(echo "$line" | cut -d' ' -f2-)
-              echo "- ${msg} (${sha})" >> "$GITHUB_OUTPUT"
-            done
+            echo "## 更新内容" >> "$GITHUB_OUTPUT"
+            echo "" >> "$GITHUB_OUTPUT"
+            if [[ -z "$log" ]]; then
+              echo "- 无新增提交（与上次发布同一提交）" >> "$GITHUB_OUTPUT"
+            else
+              echo "$log" | while IFS= read -r line; do
+                sha=$(echo "$line" | cut -d' ' -f1)
+                msg=$(echo "$line" | cut -d' ' -f2-)
+                echo "- ${msg} (${sha})" >> "$GITHUB_OUTPUT"
+              done
+            fi
           fi
           echo "" >> "$GITHUB_OUTPUT"
-          echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${prev_tag}...${cur_tag}" >> "$GITHUB_OUTPUT"
+          echo "## 安装包" >> "$GITHUB_OUTPUT"
+          echo "" >> "$GITHUB_OUTPUT"
+          echo "- \`minibot-arm64-v${version}.apk\`：arm64 真机安装包" >> "$GITHUB_OUTPUT"
+          echo "- \`minibot-x86_64-v${version}.apk\`：x86_64 模拟器安装包" >> "$GITHUB_OUTPUT"
+          echo "- \`minibot-universal-v${version}.apk\`：通用安装包" >> "$GITHUB_OUTPUT"
+          echo "" >> "$GITHUB_OUTPUT"
+          echo "完整更新日志：https://github.com/${{ github.repository }}/blob/${cur_tag}/CHANGELOG.md" >> "$GITHUB_OUTPUT"
+          echo "" >> "$GITHUB_OUTPUT"
+          echo "对比：https://github.com/${{ github.repository }}/compare/${prev_tag}...${cur_tag}" >> "$GITHUB_OUTPUT"
           echo "${delimiter}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release & Upload assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release.outputs.tag }}
-          name: Release ${{ steps.release.outputs.tag }}
+          name: Mini-AIBOT ${{ steps.release.outputs.tag }}
           body: ${{ steps.changelog.outputs.body }}
           prerelease: ${{ steps.prerelease.outputs.is_prerelease }}
           # 产物名约定 minibot-<abi>-<版本>.apk（见 Rename 步骤），故 glob 把 ABI 段放 minibot- 紧后、版本段用 * 兜底。

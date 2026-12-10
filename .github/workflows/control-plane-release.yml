@@ -79,24 +79,41 @@ jobs:
           set -e
           tag="${GITHUB_REF_NAME}"
           version="${tag#control-plane-v}"
-          cat > release-notes.raw <<'EOF'
-          Mini-AIBOT 控制面 @VERSION@
-
-          资产：
-          - install.sh：自包含安装器，支持 --access ip 或 --domain。
-          - minibot-control-dist.tar.gz：控制面分发包。
-          - minibot-control-dist.tar.gz.sha256：分发包校验值。
-          - SHA256SUMS：全部资产校验值。
-
-          安装示例：
-          ```bash
-          curl -fsSL https://github.com/Lisir2002/MiniMe-bot/releases/download/@TAG@/install.sh | \
-            sudo bash -s -- --dist-url https://github.com/Lisir2002/MiniMe-bot/releases/download/@TAG@/minibot-control-dist.tar.gz --access ip
-          ```
-          EOF
-          sed -e "s|@TAG@|$tag|g" -e "s|@VERSION@|$version|g" release-notes.raw > release-notes.md
+          changelog_section=""
+          if [[ -f control-plane/CHANGELOG.md ]]; then
+            changelog_section=$(awk -v ver="$version" '
+              $0 == "## " ver { found=1; next }
+              found && /^## / { exit }
+              found { print }
+            ' control-plane/CHANGELOG.md)
+          fi
+          {
+            echo "# Mini-AIBOT 控制面 v${version}"
+            echo
+            if [[ -n "$changelog_section" ]]; then
+              echo "$changelog_section"
+            else
+              echo "## 更新内容"
+              echo
+              echo "- 控制面构建与发布流程更新。"
+            fi
+            echo
+            echo "## 资产"
+            echo
+            echo "- \`install.sh\`：自包含安装器，支持 \`--access ip\` 或 \`--domain\`。"
+            echo "- \`minibot-control-dist.tar.gz\`：控制面分发包。"
+            echo "- \`minibot-control-dist.tar.gz.sha256\`：分发包校验值。"
+            echo "- \`SHA256SUMS\`：全部资产校验值。"
+            echo
+            echo "## 安装"
+            echo
+            echo '```bash'
+            echo "curl -fsSL https://github.com/Lisir2002/MiniMe-bot/releases/download/${tag}/install.sh | \\"
+            echo "  sudo bash -s -- --dist-url https://github.com/Lisir2002/MiniMe-bot/releases/download/${tag}/minibot-control-dist.tar.gz --access ip"
+            echo '```'
+          } > release-notes.md
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber
           else
-            gh release create "$tag" dist/* --title "Control Plane v$version" --notes-file release-notes.md
+            gh release create "$tag" dist/* --title "Mini-AIBOT 控制面 v$version" --notes-file release-notes.md
           fi
