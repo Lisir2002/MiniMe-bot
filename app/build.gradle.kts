@@ -72,6 +72,11 @@ fun gitCommitCount(): Int = try {
     1
 }
 
+// 仓库历史曾被压缩，当前提交数远小于已发布安装包的 versionCode（v1.1.13 为 1391）。
+// 直接使用提交数会让新包被系统判定为降级而拒绝安装，故加上历史补偿值保持单调。
+const val VERSION_CODE_OFFSET = 1281
+fun appVersionCode(): Int = gitCommitCount() + VERSION_CODE_OFFSET
+
 // AI 内置文档（~/.minibot/docs）的源在仓库根的 docs-site/docs：同一份 Markdown 既构建 VitePress
 // 文档站，也在这里复制进 assets/docs 打进 APK，保证「站上看到的」与「AI 读到的」永远一致。
 // 用纯 Gradle Copy 实现，APK 构建不依赖 Node —— CI 与 F-Droid 只装 JDK+Gradle 即可。
@@ -116,7 +121,7 @@ android {
         //      保活需换 specialUse。
         // 代价：不能上 Google Play。
         targetSdk = 28
-        versionCode = gitCommitCount()
+        versionCode = appVersionCode()
         versionName = gitVersionName()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
