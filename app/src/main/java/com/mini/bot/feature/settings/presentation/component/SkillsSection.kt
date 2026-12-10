@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -68,7 +71,11 @@ internal fun SkillsSection(
     onDelete: (SkillUiEntry) -> Unit,
     onOpenDetail: (SkillUiEntry) -> Unit,
     onBatchDelete: (List<SkillUiEntry>) -> Unit,
-    onBatchSetEnabled: (List<SkillUiEntry>, Boolean) -> Unit
+    onBatchSetEnabled: (List<SkillUiEntry>, Boolean) -> Unit,
+    // 云端：项目技能按工作区隔离，给出可切换的工作区列表，才能看到其它工作区里装的技能。
+    workspaceOptions: List<Pair<String, String>> = emptyList(),
+    selectedWorkspaceId: String? = null,
+    onSelectWorkspace: ((String, String) -> Unit)? = null
 ) {
     // 只在数据变化时分组，避免每次重组都产生新 List。
     val (projectSkills, globalSkills, pluginSkills) = remember(entries) {
@@ -161,6 +168,42 @@ internal fun SkillsSection(
                 ),
                 verticalArrangement = Arrangement.spacedBy(Spacing.sm)
             ) {
+            if (onSelectWorkspace != null && workspaceOptions.size > 1) {
+                item(key = "workspace-switch", contentType = "header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(vertical = Spacing.xs),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+                    ) {
+                        workspaceOptions.forEach { (id, name) ->
+                            val selected = id == selectedWorkspaceId
+                            Surface(
+                                onClick = { onSelectWorkspace(id, name) },
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                }
+                            ) {
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             item(key = "project-header", contentType = "header") {
                 CollapsibleGroupHeader(
                     text = if (projectName != null) {

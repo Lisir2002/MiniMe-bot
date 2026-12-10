@@ -510,6 +510,22 @@ object ToolCallParser {
         val name = arguments.string("skill_name")?.trim()
             ?: throw ToolException("invalid_arguments", "skill_name is required")
         if (name.isBlank()) throw ToolException("invalid_arguments", "skill_name is required")
+        if (canonical == CloudToolNames.INSTALL_SKILL) {
+            val scope = arguments.string("scope")?.trim()?.lowercase() ?: "project"
+            if (scope !in setOf("global", "project")) {
+                throw ToolException("invalid_arguments", "scope 必须是 global 或 project")
+            }
+            val source = arguments.string("source")?.trim()?.takeIf { it.isNotBlank() }
+            return request(
+                call = call,
+                canonical = canonical,
+                turn = turn,
+                session = session,
+                command = "installSkill ${name.take(80)} -> $scope",
+                cwd = workspaceRoot(session),
+                timeoutMs = 120_000L,
+            ).copy(skillName = name, skillScope = scope, skillSource = source)
+        }
         return request(
             call = call,
             canonical = canonical,

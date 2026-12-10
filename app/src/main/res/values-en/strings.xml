@@ -735,6 +735,15 @@
     <string name="agreement_notice_suffix">" to understand the usage rules and data handling practices.\n\nBy tapping “Agree and continue”, you confirm that you have read and agree to both documents."</string>
     <string name="agreement_accept">Agree and continue</string>
     <string name="agreement_decline">Disagree</string>
+    <string name="agreement_subtitle">Please read and accept the terms before you start</string>
+    <string name="agreement_intro">Mini-AIBOT is an AI coding assistant that runs on your device and on a self-hosted cloud control plane.</string>
+    <string name="agreement_body">Your chats, workspace files and device connections are processed only when you actively use the app. Cloud data stays on the server you deploy yourself; the app does not upload anything extra. You can clear local data or disconnect the cloud at any time in Settings.</string>
+    <string name="agreement_consent_prefix">I have read and agree to the </string>
+    <string name="agreement_read_hint">Please read the terms. %1$d s left before you can continue.</string>
+    <string name="agreement_ready_hint">Read. Check both documents to continue.</string>
+    <string name="agreement_accept_wait">Reading (%1$d s)</string>
+    <string name="agreement_accept_now">Agree and start</string>
+    <string name="agreement_decline_exit">Disagree and exit the app</string>
     <string name="agreement_terms_url">https://minibot.murk.top/en/terms</string>
     <string name="agreement_privacy_url">https://minibot.murk.top/en/privacy</string>
 
@@ -2820,6 +2829,7 @@
     <string name="cloud_session_unsupported">Not available for cloud sessions yet. Ask in chat instead.</string>
     <string name="cloud_new_session_failed">Could not create the cloud session: %1$s</string>
     <string name="cloud_provider_no_model">Pick a model for the provider first, then create a cloud session.</string>
+    <string name="cloud_container_refresh">Refresh containers</string>
     <string name="cloud_drawer_local">Local</string>
     <string name="cloud_sessions_load_failed">Could not load cloud sessions: %1$s</string>
     <string name="cloud_sessions_retry">Retry</string>

@@ -45,6 +45,20 @@ class CloudPromptCatalog(
             .trim()
     }
 
+    /**
+     * 云端专属的目录与权限规范；项目/全局自定义目录里放同号片段即可覆盖。
+     * 这段独立于本地提示词，主代理与子代理都会注入，从编排层统一约束模型。
+     */
+    fun directoryPolicy(session: SessionRecord): String {
+        val projectDir = customDir(session, project = true)
+        val globalDir = customDir(session, project = false)
+        val candidates = listOfNotNull(projectDir, globalDir)
+        candidates.forEach { dir ->
+            customFile(dir, "65-directory-permissions.md")?.let { return read(it) }
+        }
+        return builtin("cloud/65-directory-permissions.md").orEmpty()
+    }
+
     fun renderAgent(name: String, session: SessionRecord): String {
         val projectDir = customDir(session, project = true)
         val globalDir = customDir(session, project = false)

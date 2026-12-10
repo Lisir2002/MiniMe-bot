@@ -141,6 +141,7 @@ import compose.icons.feathericons.Globe
 import compose.icons.feathericons.MessageSquare
 import compose.icons.feathericons.MoreHorizontal
 import compose.icons.feathericons.Plus
+import compose.icons.feathericons.RefreshCw
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Trash2
 import compose.icons.feathericons.X
@@ -325,11 +326,12 @@ fun ChatDrawerContent(
             .background(settingsPageBackground())
             .windowInsetsPadding(
                 WindowInsets.systemBars.only(
-                    WindowInsetsSides.Horizontal + WindowInsetsSides.Top
+                    WindowInsetsSides.Horizontal + WindowInsetsSides.Top + WindowInsetsSides.Bottom
                 )
             )
             .padding(horizontal = Spacing.lg)
-            .padding(bottom = imeInset + Spacing.xl),
+            // 键盘弹出时让位给输入法，收起后只留一点缝：额外的固定内边距会和导航栏 inset 叠加成空白。
+            .padding(bottom = imeInset + Spacing.xs),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
         // 顶部 Tab 切换
@@ -1029,7 +1031,8 @@ private fun SessionListContent(
             ContainerSwitcher(
                 containers = cloudContainers,
                 selectedProfileId = selectedCloudProfileId,
-                onSelect = onSelectContainer
+                onSelect = onSelectContainer,
+                onRefresh = onRefreshCloudContainers
             )
         }
         if (cloudSessions.isNotEmpty() || cloudSessionsLoading ||
@@ -1870,13 +1873,23 @@ private fun ContainerSwitcher(
     containers: List<CloudContainer>,
     selectedProfileId: String?,
     onSelect: (String?, String) -> Unit,
+    onRefresh: () -> Unit = {},
 ) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = Spacing.xs),
+        shape = RoundedCornerShape(Radius.mdLarge),
+        color = MaterialTheme.semanticColors.cardSurface,
+        shadowElevation = 0.dp
+    ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = Spacing.md, vertical = Spacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+            .padding(horizontal = Spacing.sm, vertical = Spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         ContainerChip(
             text = stringResource(R.string.cloud_drawer_local),
@@ -1894,6 +1907,23 @@ private fun ContainerSwitcher(
                 onClick = { onSelect(container.profile.id, name) }
             )
         }
+        // 容器列表是拉取来的，网络或部署状态变化后需要手动重拉一次，入口就在这一行。
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(onClick = onRefresh),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = FeatherIcons.RefreshCw,
+                contentDescription = stringResource(R.string.cloud_container_refresh),
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
     }
 }
 

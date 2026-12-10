@@ -18,7 +18,10 @@ fun AgreementGate(repository: AgreementRepository, content: @Composable (Boolean
         val context = LocalContext.current
         AgreementDialog(
             onAccept = { scope.launch { repository.accept() } },
-            onDecline = { (context as? Activity)?.finish() }
+            onDecline = {
+                // 不同意等于不授权使用：直接退出整个应用，不写入任何同意标记。
+                (context as? Activity)?.finishAffinity()
+            }
         )
     }
 }

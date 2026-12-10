@@ -750,7 +750,10 @@ fun SettingsScreen(
             onOpenBackgroundSheet = { if (!appearanceBusy) showBackgroundSheet = true },
             onOpenLanguageSheet = { if (!appearanceBusy) showLanguageSheet = true },
             onOpenManual = {
-                if (!appearanceBusy) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(USER_GUIDE_DOCS_URL)))
+                // 手册随包内置，断网也能看；不再跳到外部文档站。
+                if (!appearanceBusy) {
+                    context.startActivity(Intent(context, com.mini.bot.feature.manual.presentation.ManualActivity::class.java))
+                }
             },
             onRerunOnboarding = { if (!appearanceBusy) onRerunOnboarding() },
             pluginPages = pluginPages,
@@ -963,9 +966,6 @@ fun SettingsScreen(
             // 它的构造即触发一次全盘统计，不能提到 SettingsScreen 顶层（那样每次进设置页都会扫盘）。
             val storageViewModel: com.mini.bot.feature.settings.presentation.StorageViewModel? =
                 if (current == SettingsSection.Storage) androidx.hilt.navigation.compose.hiltViewModel() else null
-            val sponsorViewModel: com.mini.bot.feature.settings.presentation.SponsorViewModel? =
-                if (current == SettingsSection.Sponsor) androidx.hilt.navigation.compose.hiltViewModel() else null
-            val sponsorState = sponsorViewModel?.uiState?.collectAsStateWithLifecycle()?.value
             val sessionManagementViewModel: com.mini.bot.feature.settings.presentation.SessionManagementViewModel? =
                 if (current == SettingsSection.SessionManagement || current == SettingsSection.SessionDetail) {
                     androidx.hilt.navigation.compose.hiltViewModel()
@@ -1402,23 +1402,6 @@ fun SettingsScreen(
                                 )
                             }
                         }
-                        SettingsSection.Sponsor -> {
-                            IconButton(
-                                onClick = { sponsorViewModel?.refresh() },
-                                enabled = sponsorState?.isRefreshing != true
-                            ) {
-                                if (sponsorState?.isRefreshing == true) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(
-                                        FeatherIcons.RefreshCw,
-                                        contentDescription = stringResource(R.string.sponsor_refresh),
-                                        tint = MaterialTheme.colorScheme.onBackground,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
-                        }
                         SettingsSection.SessionManagement -> {
                             SelectionToggleAction(
                                 selectionFor(SettingsSection.SessionManagement),
@@ -1599,6 +1582,17 @@ fun SettingsScreen(
                                         selectionFor(SettingsSection.Skills).exit()
                                         selectedSkill = it
                                         section = SettingsSection.SkillDetail
+                                    },
+                                    workspaceOptions = if (activeCloudProfileId != null) {
+                                        cloudSkillsState.workspaces.map { it.id to it.name }
+                                    } else {
+                                        emptyList()
+                                    },
+                                    selectedWorkspaceId = cloudSkillsState.selectedWorkspaceId,
+                                    onSelectWorkspace = if (activeCloudProfileId != null) {
+                                        { id, name -> cloudSkillsViewModel.selectWorkspace(id, name) }
+                                    } else {
+                                        null
                                     },
                                     onBatchDelete = { targets ->
                                         activeSkillsSource.delete(targets.map { it.name to it.scope })
@@ -1929,7 +1923,6 @@ fun SettingsScreen(
                         onInstall = { pluginsViewModel.installDevProject(project) }
                     )
                 }
-                SettingsSection.Sponsor -> sponsorViewModel?.let { SponsorSectionHost(viewModel = it) }
                 SettingsSection.About -> AboutSection(
                     updateCheckEnabled = updateCheckEnabled,
                     updateCheckChannel = updateCheckChannel,
@@ -1937,10 +1930,10 @@ fun SettingsScreen(
                     onToggleUpdateCheck = { viewModel.setUpdateCheckEnabled(it) },
                     onSelectChannel = { viewModel.setUpdateCheckChannel(it) },
                     onSelectMirror = { viewModel.setUpdateCheckMirror(it) },
-                    onCheckUpdate = { viewModel.checkUpdate(manual = true) },
-                    onShowStarPrompt = onShowStarPrompt
+                    onCheckUpdate = { viewModel.checkUpdate(manual = true) }
                 )
                 SettingsSection.PluginPage -> {} // 已在外层全屏分支处理
+                SettingsSection.Sponsor -> {} // 赞助入口已下线，保留枚举仅为兼容旧状态
             }
         }
     }

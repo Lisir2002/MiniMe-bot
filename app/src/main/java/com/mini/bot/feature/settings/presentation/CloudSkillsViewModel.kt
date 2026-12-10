@@ -79,6 +79,23 @@ class CloudSkillsViewModel @Inject constructor(
         }
     }
 
+    /** 技能页内切换工作区：只改变要扫描的项目技能范围，不动容器与当前会话绑定。 */
+    fun selectWorkspace(workspaceId: String, workspaceName: String) {
+        if (workspaceId == this.workspaceId) return
+        this.workspaceId = workspaceId
+        targetWorkspaceName = workspaceName
+        loadToken++
+        _state.value = _state.value.copy(
+            loading = true,
+            error = null,
+            projectName = workspaceName,
+            workspaceName = workspaceName,
+            selectedWorkspaceId = workspaceId,
+            entries = emptyList()
+        )
+        refresh()
+    }
+
     fun refresh() {
         val token = ++loadToken
         viewModelScope.launch {
@@ -196,9 +213,10 @@ class CloudSkillsViewModel @Inject constructor(
         val profile = profileId ?: prefProfile ?: api.listContainers().firstOrNull()?.profile?.id
             ?: throw CloudSessionException("no_container", "云端还没有容器")
         // 只有偏好里的工作区属于同一个容器时才复用，避免切换容器后拿到上一个容器的工作区 id。
+        val workspaceList = api.listWorkspaces(profile)
         var workspace = workspaceId ?: prefs.workspaceId().takeIf { prefProfile == profile }
         if (workspace.isNullOrBlank()) {
-            workspace = api.listWorkspaces(profile).firstOrNull()?.id
+            workspace = workspaceList.firstOrNull()?.id
         }
         if (workspace.isNullOrBlank()) {
             throw CloudSessionException("no_workspace", "云端还没有工作区")
@@ -214,6 +232,8 @@ class CloudSkillsViewModel @Inject constructor(
 
         val entries = api.listSkills(profile, workspace)
         return CloudSkillsUiState(
+            workspaces = workspaceList.map { CloudSkillWorkspace(it.id, it.name) },
+            selectedWorkspaceId = workspace,
             loading = false,
             entries = entries.map { entry ->
                 SkillUiEntry(
@@ -270,12 +290,18 @@ class CloudSkillsViewModel @Inject constructor(
     }
 }
 
+/** 技能页工作区选项；云端项目技能按工作区隔离，必须能切换才能看到别处装的技能。 */
+data class CloudSkillWorkspace(val id: String, val name: String)
+
 data class CloudSkillsUiState(
     val loading: Boolean = true,
     val entries: List<SkillUiEntry> = emptyList(),
     val projectName: String? = null,
     val containerName: String = "",
     val workspaceName: String = "",
+    /** 该容器下的全部工作区，用于在技能页切换要查看的项目技能。 */
+    val workspaces: List<CloudSkillWorkspace> = emptyList(),
+    val selectedWorkspaceId: String? = null,
     val serverUrl: String = "",
     val error: String? = null,
     val deleting: Set<String> = emptySet(),

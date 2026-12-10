@@ -63,6 +63,10 @@ data class ToolRequest(
     val messageParent: String? = null,
     /** 非空时读取云端技能正文。 */
     val skillName: String? = null,
+    /** installSkill 的目标作用域：global 装到 profile，project 装到当前工作区。 */
+    val skillScope: String? = null,
+    /** installSkill 的来源目录（容器内 /workspace 路径），为空时用默认技能目录。 */
+    val skillSource: String? = null,
     /** 非空时由 App 内置 WebView 执行浏览器动作。 */
     val browser: BrowserActionRequest? = null,
 )

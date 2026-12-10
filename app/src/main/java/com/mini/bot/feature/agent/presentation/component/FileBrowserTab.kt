@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.mini.bot.core.theme.Spacing
+import com.mini.bot.core.theme.semanticColors
 import com.mini.bot.core.theme.ThemeIcon
 import com.mini.bot.feature.agent.presentation.BrowseClipboard
 import com.mini.bot.feature.agent.presentation.FileBrowseState
@@ -176,13 +178,18 @@ internal fun FileBrowserTab(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(32.dp),
+                .padding(bottom = Spacing.xs)
+                .clip(RoundedCornerShape(com.mini.bot.core.theme.Radius.mdLarge))
+                .background(MaterialTheme.semanticColors.cardSurface)
+                .height(40.dp)
+                .padding(start = Spacing.md, end = Spacing.xs),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -677,10 +684,16 @@ private fun FileTreeRow(
         isDotfile -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
         else -> null
     }
+    val rowBackground = if (node.entry.isDirectory && node.isExpanded) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)
+    } else {
+        Color.Transparent
+    }
     Row(
         modifier = modifier
             .width(rowWidth)
             .clip(RoundedCornerShape(10.dp))
+            .background(rowBackground)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(vertical = Spacing.xs + 2.dp)
             .padding(start = Spacing.sm, end = Spacing.md),

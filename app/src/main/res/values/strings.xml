@@ -747,6 +747,15 @@
     <string name="agreement_notice_suffix">，了解使用规则与数据处理方式。\n\n点击“同意并继续”表示你已阅读并同意上述两份文件。</string>
     <string name="agreement_accept">同意并继续</string>
     <string name="agreement_decline">不同意</string>
+    <string name="agreement_subtitle">开始使用前，请阅读并同意以下条款</string>
+    <string name="agreement_intro">Mini-AIBOT 是一款可在本机与自建云端控制面上运行的 AI 编程助手。</string>
+    <string name="agreement_body">我们仅在你主动使用时处理对话内容、工作区文件与设备连接信息；云端数据保存在你自己部署的服务器上，应用不会额外上传。你可以随时在设置中清理本地数据或断开云端连接。</string>
+    <string name="agreement_consent_prefix">我已阅读并同意</string>
+    <string name="agreement_read_hint">请先阅读协议，%1$d 秒后可继续</string>
+    <string name="agreement_ready_hint">已阅读，勾选两份协议后即可继续</string>
+    <string name="agreement_accept_wait">请阅读（%1$d 秒）</string>
+    <string name="agreement_accept_now">同意并开始使用</string>
+    <string name="agreement_decline_exit">不同意并退出应用</string>
     <string name="agreement_terms_url">https://minibot.murk.top/terms</string>
     <string name="agreement_privacy_url">https://minibot.murk.top/privacy</string>
 
@@ -2832,6 +2841,7 @@
     <string name="cloud_session_unsupported">云端会话暂不支持这个入口，先用对话让云端执行</string>
     <string name="cloud_new_session_failed">新建云端会话失败：%1$s</string>
     <string name="cloud_provider_no_model">先给提供商选一个模型，再来开云端会话</string>
+    <string name="cloud_container_refresh">刷新容器列表</string>
     <string name="cloud_drawer_local">本地</string>
     <string name="cloud_sessions_load_failed">云端会话加载失败：%1$s</string>
     <string name="cloud_sessions_retry">重试</string>

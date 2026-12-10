@@ -328,13 +328,7 @@ internal fun SettingsMenu(
                 title = stringResource(R.string.settings_rerun_onboarding),
                 onClick = onRerunOnboarding
             )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Heart,
-                iconKey = "settings.sponsor",
-                title = stringResource(SettingsSection.Sponsor.titleRes),
-                onClick = { onOpen(SettingsSection.Sponsor) }
-            )
+
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Info,

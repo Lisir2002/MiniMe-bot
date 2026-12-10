@@ -34,6 +34,13 @@ data class CloudSkill(
     val dir: Path,
 )
 
+/** 安装技能请求：来源目录在容器工作区内，落点由 scope 决定。 */
+data class CloudSkillInstall(
+    val name: String,
+    val scope: String = "project",
+    val source: String? = null,
+)
+
 /** 设置页保存技能时提交的完整内容，作用域与编辑前名称用于定位目录。 */
 data class CloudSkillSave(
     val name: String,
@@ -116,6 +123,70 @@ class CloudSkillService(
             logger.warn("保存云端技能失败: profile={}, scope={}, name={}", profileId, scope, name, error)
             throw CloudSkillException(CloudSkillError("io_failed", "保存技能失败", 500))
         }
+    }
+
+    /**
+     * 把工作区里已经写好的技能目录安装到技能库。
+     *
+     * 模型在容器里直接写文件无法区分“装到全局”还是“装到项目”，也容易落到错误目录；
+     * 这里由控制面按作用域决定落点，宿主卷上直接复制，安装完立刻出现在设置页里。
+     */
+    fun install(profileId: String, workspaceId: String?, request: CloudSkillInstall): CloudSkill {
+        val scope = normalizeScope(request.scope)
+        val name = request.name.trim()
+        if (!isValidName(name)) throw badRequest("invalid_skill_name", "技能名称不合法")
+        val target = scopeRoot(profileId, workspaceId, scope).resolve(name)
+        val source = resolveSource(profileId, workspaceId, request.source, name)
+            ?: throw badRequest("skill_source_missing", "找不到技能源目录：${request.source ?: name}")
+        if (!Files.isDirectory(source)) throw badRequest("skill_source_missing", "技能源目录不存在：$source")
+        if (!Files.isRegularFile(source.resolve(SKILL_FILE))) {
+            throw badRequest("invalid_skill", "技能目录缺少 SKILL.md")
+        }
+        if (Files.exists(target)) {
+            throw badRequest("skill_exists", "同名技能已存在：$name")
+        }
+        try {
+            Files.createDirectories(target)
+            Files.walk(source).use { paths ->
+                paths.forEach { path ->
+                    val relative = source.relativize(path)
+                    if (relative.toString().isBlank()) return@forEach
+                    val destination = target.resolve(relative.toString())
+                    if (Files.isDirectory(path)) {
+                        Files.createDirectories(destination)
+                    } else {
+                        Files.createDirectories(destination.parent)
+                        Files.copy(path, destination, StandardCopyOption.REPLACE_EXISTING)
+                    }
+                }
+            }
+        } catch (error: Exception) {
+            logger.warn("安装云端技能失败: profile={}, scope={}, name={}", profileId, scope, name, error)
+            runCatching {
+                Files.walk(target).use { paths ->
+                    paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+                }
+            }
+            throw CloudSkillException(CloudSkillError("io_failed", "安装技能失败", 500))
+        }
+        return list(profileId, workspaceId).firstOrNull {
+            it.scope == scope && it.name.equals(name, ignoreCase = true)
+        } ?: throw CloudSkillException(CloudSkillError("invalid_skill", "技能安装后无法解析", 400))
+    }
+
+    /** 来源既可以是工作区内的相对路径，也可以是容器里的 `/workspace/...` 绝对路径。 */
+    private fun resolveSource(
+        profileId: String,
+        workspaceId: String?,
+        source: String?,
+        name: String,
+    ): Path? {
+        val workspace = workspaceRoot(profileId, workspaceId) ?: return null
+        val raw = source?.trim()?.takeIf { it.isNotBlank() }
+            ?: return workspace.resolve(MINIBOT_DIR).resolve(SKILLS_DIR).resolve(name)
+        val relative = raw.removePrefix("/workspace").trimStart('/')
+        val resolved = if (relative.isBlank()) workspace else workspace.resolve(relative).normalize()
+        return resolved.takeIf { it.startsWith(workspace) }
     }
 
     fun delete(profileId: String, workspaceId: String?, name: String, scopeValue: String): Boolean {

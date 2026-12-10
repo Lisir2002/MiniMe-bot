@@ -64,13 +64,17 @@
       walk(section.c || [], [section.t]);
 
       var box = el("div", "nav-section");
+      var bodyId = "nav-body-" + sidebarNav.children.length;
       var btn = el("button", "nav-section-btn");
       btn.type = "button";
+      btn.setAttribute("aria-expanded", "true");
+      btn.setAttribute("aria-controls", bodyId);
       btn.appendChild(el("span", null, section.t));
       btn.insertAdjacentHTML("beforeend", chevronSvg);
       box.appendChild(btn);
 
       var body = el("div", "nav-section-body");
+      body.id = bodyId;
       (section.c || []).forEach(function (group) {
         var groupBox = el("div", "nav-group");
         if (group.t) groupBox.appendChild(el("div", "nav-group-title", group.t));
@@ -81,11 +85,26 @@
       sidebarNav.appendChild(box);
 
       btn.addEventListener("click", function () {
-        box.classList.toggle("collapsed");
+        // 手风琴：展开一项时收起同级的其他项，避免侧栏被拉得很长
+        var willOpen = box.classList.contains("collapsed");
+        if (willOpen) {
+          sidebarNav.querySelectorAll(".nav-section:not(.collapsed)").forEach(function (other) {
+            if (other !== box) setCollapsed(other, true);
+          });
+        }
+        setCollapsed(box, !willOpen);
         saveCollapsed();
       });
     });
+    var activeLink = null;
+    for (var ai = 0; ai < sidebarNav.querySelectorAll("a").length; ai++) {
+      var linkEl = sidebarNav.querySelectorAll("a")[ai];
+      if (linkEl.classList.contains("active")) { activeLink = linkEl; break; }
+    }
+    var activeSectionBox = activeLink && activeLink.closest ? activeLink.closest(".nav-section") : null;
     restoreCollapsed();
+    // 当前页所在分组始终展开，避免“打开文档却看不到自己”
+    if (activeSectionBox) openSection(activeSectionBox);
 
     // 打开页面时让当前条目处在可视区域内
     var active = sidebarNav.querySelector("a.active");
@@ -95,6 +114,28 @@
   }
 
   function collapsedKey() { return "manual.collapsed"; }
+
+  /** 收起/展开单个分组，同步高度过渡与无障碍状态。 */
+  function setCollapsed(box, collapsed) {
+    var body = box.querySelector(".nav-section-body");
+    var btn = box.querySelector(".nav-section-btn");
+    if (!body || !btn) return;
+    box.classList.toggle("collapsed", collapsed);
+    btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+    if (collapsed) {
+      body.style.maxHeight = "0px";
+    } else {
+      body.style.maxHeight = body.scrollHeight + "px";
+      // 过渡结束后放开高度限制，内容变高（如搜索过滤）不会被裁掉
+      window.setTimeout(function () {
+        if (!box.classList.contains("collapsed")) body.style.maxHeight = "none";
+      }, 260);
+    }
+  }
+
+  function openSection(box) {
+    if (box) setCollapsed(box, false);
+  }
 
   function saveCollapsed() {
     var names = [];
@@ -108,13 +149,16 @@
   function restoreCollapsed() {
     var raw = null;
     try { raw = localStorage.getItem(collapsedKey()); } catch (e) { /* 忽略 */ }
-    if (!raw || !sidebarNav) return;
-    var names;
-    try { names = JSON.parse(raw); } catch (e) { return; }
-    if (!Array.isArray(names)) return;
+    var names = [];
+    if (raw) {
+      try { names = JSON.parse(raw) || []; } catch (e) { names = []; }
+    }
+    if (!Array.isArray(names)) names = [];
+    if (!sidebarNav) return;
     sidebarNav.querySelectorAll(".nav-section").forEach(function (box) {
       var label = box.querySelector(".nav-section-btn span");
-      if (label && names.indexOf(label.textContent) >= 0) box.classList.add("collapsed");
+      var collapsed = !!label && names.indexOf(label.textContent) >= 0;
+      setCollapsed(box, collapsed);
     });
   }
 

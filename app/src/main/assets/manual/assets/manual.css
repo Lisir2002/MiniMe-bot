@@ -201,7 +201,18 @@ button { font: inherit; color: inherit; }
   transition: transform .18s ease;
 }
 .nav-section.collapsed .chevron { transform: rotate(-90deg); }
-.nav-section.collapsed .nav-section-body { display: none; }
+.nav-section-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* 展开/收起走高度过渡，避免内容整块闪现 */
+.nav-section-body {
+  overflow: hidden;
+  max-height: 0;
+  opacity: 0;
+  transition: max-height .24s ease, opacity .18s ease;
+}
+.nav-section:not(.collapsed) .nav-section-body { opacity: 1; }
 
 .nav-group { margin: 2px 0 10px; }
 .nav-group-title {

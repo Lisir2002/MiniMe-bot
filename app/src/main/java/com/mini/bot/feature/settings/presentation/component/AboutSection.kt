@@ -63,8 +63,6 @@ import compose.icons.feathericons.Download
 import compose.icons.feathericons.Github
 import compose.icons.feathericons.Globe
 import compose.icons.feathericons.RefreshCw
-import compose.icons.feathericons.Star
-import compose.icons.feathericons.Tag
 
 /**
  * 关于页：顶部应用信息、版本号（点击手动检查更新）、自动检查更新开关、更新通道、
@@ -80,8 +78,7 @@ internal fun AboutSection(
     onToggleUpdateCheck: (Boolean) -> Unit,
     onSelectChannel: (UpdateChannel) -> Unit,
     onSelectMirror: (String) -> Unit,
-    onCheckUpdate: () -> Unit,
-    onShowStarPrompt: () -> Unit = {}
+    onCheckUpdate: () -> Unit
 ) {
     val context = LocalContext.current
     var showChannelSheet by remember { mutableStateOf(false) }
@@ -114,25 +111,16 @@ internal fun AboutSection(
             .padding(bottom = Spacing.xl),
         verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
-        AboutHeaderCard(appName = stringResource(R.string.app_name), appIcon = appIcon)
+        AboutHeaderCard(
+            appName = stringResource(R.string.app_name),
+            versionName = appInfo.name,
+            appIcon = appIcon,
+            onCheckUpdate = onCheckUpdate
+        )
 
         UpstreamCreditCard(onOpenUpstream = { openUrl(context, UPSTREAM_REPO_URL) })
 
         SettingsGroup {
-            // 版本：点击手动检查更新
-            SettingsRow(
-                icon = FeatherIcons.Tag,
-                title = stringResource(R.string.about_version),
-                onClick = onCheckUpdate,
-                trailing = {
-                    Text(
-                        text = "v${appInfo.name}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.semanticColors.subtleText
-                    )
-                }
-            )
-            SettingsDivider()
             // 自动检查更新：开关
             SettingsRow(
                 icon = FeatherIcons.RefreshCw,
@@ -193,14 +181,6 @@ internal fun AboutSection(
                 onClick = { openUrl(context, GITHUB_REPO_URL) }
             )
             SettingsDivider()
-            // 支持 Mini-AIBOT：手动唤起求 Star 弹窗
-            SettingsRow(
-                icon = FeatherIcons.Star,
-                title = stringResource(R.string.about_star_prompt),
-                subtitle = stringResource(R.string.about_star_prompt_desc),
-                onClick = onShowStarPrompt
-            )
-            SettingsDivider()
             // 许可证
             SettingsRow(
                 icon = FeatherIcons.Book,
@@ -245,45 +225,86 @@ internal fun AboutSection(
     }
 }
 
-/** 顶部信息卡：左 app 图标，右上 app 名，右下一句简介。 */
+/**
+ * 顶部信息卡：图标 + 应用名 + 版本徽标 + 一句简介，右下角直接给「检查更新」入口。
+ * 版本号收进徽标后不再单独占一行设置项，避免重复展示同一信息。
+ */
 @Composable
-private fun AboutHeaderCard(appName: String, appIcon: androidx.compose.ui.graphics.ImageBitmap?) {
+private fun AboutHeaderCard(
+    appName: String,
+    versionName: String,
+    appIcon: androidx.compose.ui.graphics.ImageBitmap?,
+    onCheckUpdate: () -> Unit
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.semanticColors.cardSurface,
         shadowElevation = 0.dp
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(Spacing.lg),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Spacing.lg),
+            verticalArrangement = Arrangement.spacedBy(Spacing.sm)
         ) {
-            if (appIcon != null) {
-                Image(
-                    bitmap = appIcon,
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp)
-                )
-            } else {
-                // 极端情况下图标加载失败的占位，保持布局占位
-                Spacer(Modifier.size(48.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (appIcon != null) {
+                    Image(
+                        bitmap = appIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(52.dp)
+                    )
+                } else {
+                    // 极端情况下图标加载失败的占位，保持布局占位
+                    Spacer(Modifier.size(52.dp))
+                }
+                Spacer(Modifier.width(Spacing.lg))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = appName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(Modifier.width(Spacing.sm))
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        ) {
+                            Text(
+                                text = "v$versionName",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = Spacing.sm, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = stringResource(R.string.about_description),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-            Spacer(Modifier.width(Spacing.lg))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.Center
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = appName,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = stringResource(R.string.about_description),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                TextButton(onClick = onCheckUpdate, contentPadding = PaddingValues(horizontal = Spacing.sm)) {
+                    Icon(
+                        imageVector = FeatherIcons.RefreshCw,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(Spacing.xs))
+                    Text(
+                        text = stringResource(R.string.about_check_update),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
             }
         }
     }

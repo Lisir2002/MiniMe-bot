@@ -713,6 +713,50 @@ class DockerToolExecutor(
     ): ToolResult {
         val name = request.skillName ?: return failedResult(request.callId, startedAt, "invalid_arguments")
         val service = skills ?: return failedResult(request.callId, startedAt, "skill_runtime_unavailable")
+        val scope = request.skillScope
+        if (scope != null) {
+            return try {
+                val installed = service.install(
+                    profileId = session.profileId,
+                    workspaceId = session.workspaceId,
+                    request = CloudSkillInstall(name = name, scope = scope, source = request.skillSource),
+                )
+                val text = "已安装技能 ${installed.name}（${installed.scope}）：${installed.dir}"
+                val result = ToolResult(
+                    callId = request.callId,
+                    exitCode = 0,
+                    durationMs = System.currentTimeMillis() - startedAt,
+                    stdoutPreview = text,
+                    stderrPreview = "",
+                    truncated = false,
+                    outputRef = null,
+                    data = buildJsonObject {
+                        put("skill", installed.name)
+                        put("scope", installed.scope)
+                        put("path", installed.dir.toString())
+                    }.toString(),
+                )
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "tool.completed",
+                    payloadJson = resultPayload(request, result),
+                )
+                result
+            } catch (error: CloudSkillException) {
+                val result = failedResult(request.callId, startedAt, error.error.code)
+                    .copy(stderrPreview = error.error.message)
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "tool.failed",
+                    payloadJson = failurePayload(request, result),
+                )
+                result
+            }
+        }
         val text = service.loadInstructions(session, name)
             ?: return failedResult(request.callId, startedAt, "skill_not_found").copy(
                 stderrPreview = "未找到技能：$name。可用技能：" +

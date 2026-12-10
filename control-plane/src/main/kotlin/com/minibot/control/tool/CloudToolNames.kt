@@ -28,6 +28,7 @@ object CloudToolNames {
     const val GENERATE_IMAGE = "generateImage"
     const val TERMINAL = "terminal"
     const val LOAD_SKILL = "loadSkill"
+    const val INSTALL_SKILL = "installSkill"
 
     private val aliases = mapOf(
         READ_FILE to ToolPolicy.FS_READ,
@@ -59,6 +60,7 @@ object CloudToolNames {
         GENERATE_IMAGE to ToolPolicy.GENERATE_IMAGE,
         TERMINAL to ToolPolicy.TERMINAL,
         LOAD_SKILL to ToolPolicy.LOAD_SKILL,
+        INSTALL_SKILL to ToolPolicy.LOAD_SKILL,
     )
 
     private val displayNames = mapOf(

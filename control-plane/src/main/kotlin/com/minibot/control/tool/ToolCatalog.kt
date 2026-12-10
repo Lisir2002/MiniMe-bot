@@ -357,6 +357,32 @@ object ToolCatalog {
         additionalProperties = false,
     )
 
+    private val installSkill = ToolSpec(
+        name = CloudToolNames.INSTALL_SKILL,
+        description = "把已经写好的技能目录安装到技能库：scope=global 装到全局技能，scope=project 装到当前工作区项目技能。装完后用 loadSkill 读取使用。",
+        parameters = listOf(
+            ToolParameter(
+                name = "name",
+                type = ParameterType.STRING,
+                description = "技能名称，目录名与 SKILL.md 里的名称保持一致。",
+            ),
+            ToolParameter(
+                name = "scope",
+                type = ParameterType.STRING,
+                description = "安装位置：global（全局，所有工作区可用）或 project（仅当前工作区）。默认 project。",
+                enum = listOf("global", "project"),
+                required = false,
+            ),
+            ToolParameter(
+                name = "source",
+                type = ParameterType.STRING,
+                description = "技能源目录，容器内路径，默认 /workspace/.minibot/skills/<name>。",
+                required = false,
+            ),
+        ),
+        additionalProperties = false,
+    )
+
     private val todo = ToolSpec(
         name = CloudToolNames.TODO,
         description = "用 items 提交会话任务清单的当前完整快照，替换原清单而非增量更新。传空数组清空清单。",
@@ -455,7 +481,7 @@ object ToolCatalog {
     /** 完整清单用于能力矩阵校验；真实模型请求必须走 [specs] 按会话深度过滤。 */
     fun specs(): List<ToolSpec> = listOf(
         readFile, list, search, writeFile, appendFile, editFile, bash, webFetch, webSearch, viewImage, browser, todo,
-        askUserQuestion, planMode, sendFile, generateImage, terminal, loadSkill, MemoryToolSpec.spec,
+        askUserQuestion, planMode, sendFile, generateImage, terminal, loadSkill, installSkill, MemoryToolSpec.spec,
         TaskToolSpec.spec, MessageParentToolSpec.spec,
     )
 

@@ -76,25 +76,25 @@ internal fun AddModelSheet(
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
     val flingFix = rememberSheetFlingFix(sheetState)
-    var modelName by remember { mutableStateOf(initial?.id ?: "") }
-    var supportsVision by remember { mutableStateOf(initial?.supportsVision ?: false) }
-    var supportsImageOutput by remember { mutableStateOf(initial?.supportsImageOutput ?: false) }
-    var supportsTools by remember { mutableStateOf(initial?.supportsTools ?: false) }
-    var supportsReasoning by remember { mutableStateOf(initial?.supportsReasoning ?: false) }
+    var modelName by remember(initial) { mutableStateOf(initial?.id ?: "") }
+    var supportsVision by remember(initial) { mutableStateOf(initial?.supportsVision ?: false) }
+    var supportsImageOutput by remember(initial) { mutableStateOf(initial?.supportsImageOutput ?: false) }
+    var supportsTools by remember(initial) { mutableStateOf(initial?.supportsTools ?: false) }
+    var supportsReasoning by remember(initial) { mutableStateOf(initial?.supportsReasoning ?: false) }
     // 思考档位：勾选的档位写进自定义元数据，留空则回退内置能力表/目录自动判断。
-    var reasoningCanDisable by remember { mutableStateOf(initial?.reasoningCanDisable ?: false) }
-    var reasoningLevels by remember { mutableStateOf(initial?.reasoningLevels?.toSet() ?: emptySet<String>()) }
-    var contextTokens by remember { mutableStateOf(initial?.contextTokens?.takeIf { it > 0 }?.toString() ?: "") }
-    var inputTokens by remember { mutableStateOf(initial?.inputTokens?.toString() ?: "") }
-    var outputTokens by remember { mutableStateOf(initial?.outputTokens?.toString() ?: "") }
-    var inputPrice by remember { mutableStateOf(initial?.inputCostUsdPerM?.toString() ?: "") }
-    var outputPrice by remember { mutableStateOf(initial?.outputCostUsdPerM?.toString() ?: "") }
-    var cacheReadPrice by remember { mutableStateOf(initial?.cacheReadCostUsdPerM?.toString() ?: "") }
-    var cacheWritePrice by remember { mutableStateOf(initial?.cacheWriteCostUsdPerM?.toString() ?: "") }
+    var reasoningCanDisable by remember(initial) { mutableStateOf(initial?.reasoningCanDisable ?: false) }
+    var reasoningLevels by remember(initial) { mutableStateOf(initial?.reasoningLevels?.toSet() ?: emptySet<String>()) }
+    var contextTokens by remember(initial) { mutableStateOf(initial?.contextTokens?.takeIf { it > 0 }?.toString() ?: "") }
+    var inputTokens by remember(initial) { mutableStateOf(initial?.inputTokens?.toString() ?: "") }
+    var outputTokens by remember(initial) { mutableStateOf(initial?.outputTokens?.toString() ?: "") }
+    var inputPrice by remember(initial) { mutableStateOf(initial?.inputCostUsdPerM?.toString() ?: "") }
+    var outputPrice by remember(initial) { mutableStateOf(initial?.outputCostUsdPerM?.toString() ?: "") }
+    var cacheReadPrice by remember(initial) { mutableStateOf(initial?.cacheReadCostUsdPerM?.toString() ?: "") }
+    var cacheWritePrice by remember(initial) { mutableStateOf(initial?.cacheWriteCostUsdPerM?.toString() ?: "") }
     // 预算范围与默认档来自自动识别，不在表单中编辑，保存时原样带上。
-    var baseMeta by remember { mutableStateOf(initial) }
+    var baseMeta by remember(initial) { mutableStateOf(initial) }
     // 用户手动改过任一能力/窗口/价格字段后，改模型名不再自动覆盖；编辑已有模型时初始即视为已定制。
-    var touched by remember { mutableStateOf(initial != null) }
+    var touched by remember(initial) { mutableStateOf(initial != null) }
     val trimmedModel = modelName.trim()
 
     fun applyMetadata(meta: ModelMetadata) {
