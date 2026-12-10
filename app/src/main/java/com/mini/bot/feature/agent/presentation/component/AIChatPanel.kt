@@ -301,6 +301,9 @@ fun AIChatPanel(
         ?: preparingTool?.let { stringResource(toolRunningLabelRes(it)) }
         ?: stringResource(R.string.chat_status_thinking)
     val pendingPermission by viewModel.pendingToolPermission.collectAsStateWithLifecycle()
+    // 云端审批与本地审批共用一张卡片：这里提前取一次，供「是否在等用户决定」的判断统一使用。
+    val cloudPendingApproval by viewModel.cloudPendingApproval.collectAsStateWithLifecycle()
+    val awaitingPermission = pendingPermission != null || cloudPendingApproval != null
     val pendingPermissionSessionTitle by viewModel.pendingToolPermissionSessionTitle.collectAsStateWithLifecycle()
     val pendingQuestion by viewModel.pendingUserQuestion.collectAsStateWithLifecycle()
     val activeExternalSession by viewModel.activeExternalSession.collectAsStateWithLifecycle()
@@ -1508,11 +1511,11 @@ fun AIChatPanel(
                             preparingTool = preparingTool,
                             isBusy = isBusy,
                             isCompacting = isCompacting,
-                            awaitingUserInput = pendingPermission != null || hasPendingUserQuestion,
+                            awaitingUserInput = awaitingPermission || hasPendingUserQuestion,
                         )
                         val showThinking = !showReasoning && !showStreaming && !isCompacting &&
                             (isBusy || pluginThinkingLabel != null) &&
-                            pendingPermission == null && !hasPendingUserQuestion
+                            !awaitingPermission && !hasPendingUserQuestion
                         val showQueued = requestQueueState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
                         val showRetrying = retryState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
                         val showKeySwitched = keySwitchState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
@@ -1740,7 +1743,7 @@ fun AIChatPanel(
                 todoItems = currentTodoItems,
                 sessionId = currentSessionId.orEmpty(),
                 onTodoExpandedChange = { todoExpanded = it },
-                forceCollapseDashboard = pendingPermission != null || hasPendingUserQuestion || planApproval != null || imeVisible,
+                forceCollapseDashboard = awaitingPermission || hasPendingUserQuestion || planApproval != null || imeVisible,
                 onDashboardExpandedChange = { dashboardExpanded = it },
                 onRefreshDashboard = {
                     activeProvider?.let {
@@ -1786,8 +1789,7 @@ fun AIChatPanel(
                 viewModel.consumeCloudModelNotice()
             }
 
-            val cloudApproval by viewModel.cloudPendingApproval.collectAsStateWithLifecycle()
-            val cloudPermission = cloudApproval?.let { approval ->
+            val cloudPermission = cloudPendingApproval?.let { approval ->
                 PendingToolPermission(
                     id = approval.approvalId,
                     toolName = approval.toolName.ifBlank { "bash" },
@@ -1801,13 +1803,15 @@ fun AIChatPanel(
             val permissionRequest = if (activeCloudSession != null) cloudPermission else pendingPermission ?: cloudPermission
             val permissionForPanel = rememberLastNonNull(permissionRequest)
             var permissionPanelHeightPx by remember { mutableStateOf(0) }
+            // 云端会话没有本地审批对象，可见性必须看合并后的 permissionRequest，
+            // 否则云端这一轮明明在等服务端审批，面板却永远不弹。
             AnimatedVisibility(
-                visible = pendingPermission != null,
+                visible = permissionRequest != null,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .padding(bottom = with(LocalDensity.current) { floatingLayerHeightPx.toDp() } + Spacing.xs)
-                    .onGloballyPositioned { permissionPanelHeightPx = if (pendingPermission != null) it.size.height else 0 },
+                    .onGloballyPositioned { permissionPanelHeightPx = if (permissionRequest != null) it.size.height else 0 },
                 enter = fadeIn(tween(220)) +
                         slideInVertically(tween(220)) { it / 3 } +
                         scaleIn(initialScale = 0.96f, animationSpec = tween(220)),
@@ -1835,7 +1839,7 @@ fun AIChatPanel(
             // 滚动到底部按钮：悬浮在输入框右上角上方（避让底栏及可能悬浮的授权弹窗），离底超过半屏时
             // 显示，不看滚动方向——往上翻历史后停住恰恰是最需要一键回底的时刻；滚动时跟随输入框淡出。
             val permissionOffsetPx = with(LocalDensity.current) {
-                if (pendingPermission != null) permissionPanelHeightPx + Spacing.xs.toPx() else 0f
+                if (permissionRequest != null) permissionPanelHeightPx + Spacing.xs.toPx() else 0f
             }
             androidx.compose.animation.AnimatedVisibility(
                 visible = isFarFromBottom,

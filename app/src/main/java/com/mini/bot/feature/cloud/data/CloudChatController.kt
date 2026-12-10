@@ -218,6 +218,17 @@ class CloudChatController(
             }
 
             snapshot?.let { applySnapshot(it, advanceSeq = false) }
+            // 快照只带待批审批的 id，没有命令和风险等级，拼不出授权卡片。
+            // 缓存里也没留下详情时（换设备、清缓存、审批发生在断线期间），补一次事件回放把审批内容找回来，
+            // 否则服务端停在等审批，App 却只显示「正在思考」。
+            if (snapshot != null && snapshot.pendingApprovals.isNotEmpty() &&
+                _state.value.pendingApproval == null
+            ) {
+                val replay = runCatching { loadEventsAfter(session.id, 0) }
+                if (_state.value.session?.id == session.id) {
+                    replay.onSuccess { rebuildFromEvents(it) }
+                }
+            }
             if (fullyLoaded) {
                 _state.value = _state.value.copy(
                     messages = items.toUiMessages(),
@@ -262,11 +273,15 @@ class CloudChatController(
         val active = current?.takeIf { TurnStates.isActive(it.status) }
         // 会话记录本身不存模型名：快照优先用服务端解析值，旧服务端不返回时沿用当前显示，避免每轮刷新后掉回「未选择模型」。
         val snapshotSession = snapshot.session.copy(model = modelForSnapshot(snapshot))
+        // 快照里没有待批审批就说明服务端已经处理完了（批准、拒绝或过期），
+        // 本地残留的审批卡片必须清掉，否则一直挂在页面上等人点。
+        val approvalStillPending = snapshot.pendingApprovals.isNotEmpty()
         if (active != null || queued) {
             runningTurnId = active?.id?.takeIf { it.isNotBlank() } ?: runningTurnId
             _state.value = _state.value.copy(
                 session = snapshotSession,
                 running = true,
+                pendingApproval = _state.value.pendingApproval.takeIf { approvalStillPending },
                 modelBindingId = snapshot.modelBindingId,
                 todos = snapshot.todos,
                 pendingQuestion = snapshot.pendingQuestion,
@@ -277,6 +292,7 @@ class CloudChatController(
             _state.value = _state.value.copy(
                 session = snapshotSession,
                 running = false,
+                pendingApproval = _state.value.pendingApproval.takeIf { approvalStillPending },
                 modelBindingId = snapshot.modelBindingId,
                 todos = snapshot.todos,
                 pendingQuestion = snapshot.pendingQuestion,
