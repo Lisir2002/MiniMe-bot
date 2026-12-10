@@ -447,3 +447,11 @@ tasks.register<Exec>("checkMigrations") {
 
 // assets 合并前必须先生成文档，否则首次构建（或 clean 后）APK 里会没有 docs/。
 tasks.named("preBuild") { dependsOn(syncAiDocs) }
+
+// 单测守则：Robolectric + 协程并发在默认堆下会偶发 OutOfMemoryError（CI 上表现为
+// CoroutinesInternalError -> OutOfMemoryError，随机命中某个用例），固定给足堆和元空间，
+// 让同一个用例的结果只取决于代码本身。
+tasks.withType<Test>().configureEach {
+    maxHeapSize = "3072m"
+    jvmArgs("-XX:MaxMetaspaceSize=1024m")
+}
