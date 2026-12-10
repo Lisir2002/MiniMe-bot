@@ -108,6 +108,13 @@ class ManualActivity : ComponentActivity() {
         val page = intent?.getStringExtra(EXTRA_PAGE)
             ?.takeIf { it.isNotBlank() && !it.contains("..") }
             ?: "index.html"
+        // 英文系统优先用 en/ 下的同名页面，避免协议、隐私政策仍是中文。
+        val english = resources.configuration.locales[0].language == "en"
+        if (english) {
+            val localized = "manual/en/$page"
+            val exists = runCatching { assets.open(localized).close() }.isSuccess
+            if (exists) return "file:///android_asset/$localized"
+        }
         return "file:///android_asset/manual/$page"
     }
 
