@@ -106,13 +106,16 @@ jobs:
       - name: Check migration versions
         run: python3 scripts/check_migrations.py
 
-      # 发版质量门禁 + 一次性构建全部 flavor 的 release APK（universal/armsolo/x86solo）。
-      # 合成一次调用：单测失败即中止，不会产出 APK；同时复用同一个 daemon 与配置缓存，
-      # 省掉第二次 task graph 计算（分开调用时两次都要重算，实测多花数分钟）。
-      # 只跑 universal debug 单测：单测逻辑与 flavor 无关，跑全 flavor 6 变体是重复编译。
+      # 单测只跑 universal debug：单测逻辑与 flavor 无关，跑全 flavor 6 变体是重复编译。
       # --stacktrace：构建失败时输出完整调用栈，便于在 CI 定位 OOM/内存类根因。
-      - name: Run unit tests and build all flavor Release APKs
-        run: ./gradlew :app:testUniversalDebugUnitTest assembleRelease --stacktrace
+      - name: Run unit tests
+        timeout-minutes: 45
+        run: ./gradlew :app:testUniversalDebugUnitTest --stacktrace --max-workers=2
+
+      # --no-parallel + max-workers=2：避免四个 flavor 的 Kotlin 编译同时抢占内存和 daemon 锁。
+      - name: Build all flavor Release APKs
+        timeout-minutes: 60
+        run: ./gradlew :app:assembleRelease --stacktrace --no-parallel --max-workers=2
 
       # 给三个 APK 重命名为「包名-架构-版本」格式，架构用真实 ABI 名便于用户识别：
       #   minibot-arm64-v1.0.0-rc1.apk      (armsolo)
