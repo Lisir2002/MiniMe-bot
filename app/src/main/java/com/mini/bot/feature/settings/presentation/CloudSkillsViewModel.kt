@@ -1,6 +1,7 @@
 package com.mini.bot.feature.settings.presentation
 
 import android.content.Context
+import com.mini.bot.R
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mini.bot.feature.agent.domain.skill.SkillForm
@@ -12,11 +13,16 @@ import com.mini.bot.feature.cloud.data.CloudSessionPrefs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.net.ConnectException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import javax.inject.Inject
 
 /**
@@ -28,7 +34,7 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class CloudSkillsViewModel @Inject constructor(
-    @ApplicationContext context: Context,
+    @ApplicationContext private val context: Context,
 ) : ViewModel() {
     private val api = CloudSessionApi(context)
     private val prefs = CloudSessionPrefs(context)
@@ -77,16 +83,26 @@ class CloudSkillsViewModel @Inject constructor(
         val token = ++loadToken
         viewModelScope.launch {
             _state.value = _state.value.copy(loading = true, error = null)
-            try {
-                val loaded = withContext(Dispatchers.IO) { querySkills() }
-                if (token == loadToken) _state.value = loaded
-            } catch (error: Exception) {
+            // 移动网络第一次握手经常失败，换成用户手动重试太慢：网络类异常自动补一次。
+            for (attempt in 0..1) {
+                val result = withContext(Dispatchers.IO) { runCatching { querySkills() } }
+                val loaded = result.getOrNull()
+                if (loaded != null) {
+                    if (token == loadToken) _state.value = loaded
+                    return@launch
+                }
+                val failure = result.exceptionOrNull() ?: return@launch
+                if (attempt == 0 && failure.isTransientNetwork()) {
+                    delay(1200)
+                    continue
+                }
                 if (token == loadToken) {
                     _state.value = _state.value.copy(
                         loading = false,
-                        error = error.friendlyMessage(),
+                        error = failure.friendlyMessage(),
                     )
                 }
+                return@launch
             }
         }
     }
@@ -212,6 +228,7 @@ class CloudSkillsViewModel @Inject constructor(
             projectName = workspaceName,
             containerName = containerName.ifBlank { "当前云端容器" },
             workspaceName = workspaceName,
+            serverUrl = api.serverUrl,
         )
     }
 
@@ -224,9 +241,25 @@ class CloudSkillsViewModel @Inject constructor(
         else -> message?.ifBlank { "读取云端技能失败" } ?: "读取云端技能失败"
     }
 
+    /** 网络类异常值得悄悄补一次：超时、拒绝连接、DNS 失败都常见于移动网络切换。 */
+    private fun Throwable.isTransientNetwork(): Boolean = when (this) {
+        is CloudSessionException -> false
+        is SocketTimeoutException, is ConnectException, is SocketException, is UnknownHostException -> true
+        else -> false
+    }
+
+    /**
+     * 异常转人话：底层 socket 报错对用户没有意义，按类型换成能行动的提示，
+     * 已经带业务语义的错误（CloudSessionException）继续用服务端文案。
+     */
     private fun Throwable.friendlyMessage(): String = when (this) {
         is CloudSessionException -> cloudMessage()
-        else -> message?.ifBlank { "读取云端技能失败" } ?: "读取云端技能失败"
+        is SocketTimeoutException -> context.getString(R.string.skills_error_timeout)
+        is ConnectException, is UnknownHostException ->
+            context.getString(R.string.skills_error_unreachable)
+        is SocketException -> context.getString(R.string.skills_error_network)
+        else -> message?.ifBlank { context.getString(R.string.skills_error_network) }
+            ?: context.getString(R.string.skills_error_network)
     }
 
     private fun Throwable.toSkillSaveError(): SkillSaveError = when ((this as? CloudSessionException)?.code) {
@@ -243,6 +276,7 @@ data class CloudSkillsUiState(
     val projectName: String? = null,
     val containerName: String = "",
     val workspaceName: String = "",
+    val serverUrl: String = "",
     val error: String? = null,
     val deleting: Set<String> = emptySet(),
     val saveState: SkillSaveState = SkillSaveState.Idle,

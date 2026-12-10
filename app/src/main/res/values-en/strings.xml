@@ -2855,4 +2855,21 @@
     <string name="skills_source_scope">Current source: %1$s</string>
     <string name="skills_source_isolation_hint">Local and cloud skills are isolated; switching container or workspace reloads the matching skills.</string>
     <string name="skills_source_workspace_title">Select cloud workspace</string>
+    <string name="skills_source_refresh">Refresh skills</string>
+    <string name="skills_source_container_label">Container</string>
+    <string name="skills_source_workspace_label">Workspace</string>
+    <string name="skills_source_status_ready">Connected</string>
+    <string name="skills_source_server">Server %1$s</string>
+    <string name="skills_source_status_loading">Loading</string>
+    <string name="skills_source_status_failed">Connection failed</string>
+    <string name="skills_source_error_title">Cannot reach cloud container</string>
+    <string name="skills_source_use_local">Use local</string>
+    <string name="skills_source_local_desc">Read skills from this device workspace and global scope</string>
+    <string name="skills_source_cloud_container_subtitle">Cloud container</string>
+    <string name="skills_source_workspace_subtitle">Cloud workspace</string>
+    <string name="skills_source_loading_placeholder">Loading cloud skills…</string>
+    <string name="skills_source_error_placeholder">Retry, or switch back to local skills</string>
+    <string name="skills_error_timeout">Cloud request timed out. The network is slow or the control plane is not responding.</string>
+    <string name="skills_error_unreachable">Cannot reach the cloud server. Check that the control plane is running and the address is reachable.</string>
+    <string name="skills_error_network">Network unavailable. Check your connection and retry.</string>
 </resources>

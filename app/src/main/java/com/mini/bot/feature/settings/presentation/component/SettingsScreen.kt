@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
@@ -59,6 +62,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -67,14 +71,17 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mini.bot.core.theme.ThemePackSlot
+import com.mini.bot.core.theme.Radius
 import com.mini.bot.core.theme.Spacing
 import com.mini.bot.core.theme.semanticColors
 import com.mini.bot.core.ui.ListSelectionState
+import com.mini.bot.core.ui.SegmentedTabs
 import com.mini.bot.core.ui.SelectionToggleAction
 import com.mini.bot.core.ui.pageEnter
 import com.mini.bot.core.ui.pageExit
@@ -124,10 +131,14 @@ import com.mini.bot.feature.plugin.presentation.displayName
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.AlertCircle
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.Box
+import compose.icons.feathericons.Check
+import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.Download
 import compose.icons.feathericons.FileText
+import compose.icons.feathericons.Folder
 import compose.icons.feathericons.Globe
 import compose.icons.feathericons.Info
 import compose.icons.feathericons.MoreVertical
@@ -136,6 +147,7 @@ import compose.icons.feathericons.Edit2
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.RefreshCw
 import compose.icons.feathericons.RotateCcw
+import compose.icons.feathericons.Server
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Share2
 import compose.icons.feathericons.Trash2
@@ -1558,6 +1570,7 @@ fun SettingsScreen(
                             cloudError = activeSkillsSource.error,
                             containerName = activeCloudContainerName,
                             workspaceName = activeCloudWorkspaceName,
+                            serverUrl = activeSkillsSource.serverUrl,
                             cloudContainers = cloudContainers,
                             activeCloudProfileId = activeCloudProfileId,
                             cloudWorkspaces = cloudWorkspaces,
@@ -1567,24 +1580,34 @@ fun SettingsScreen(
                             onRefreshCloud = activeSkillsSource::refresh,
                         )
                         Box(modifier = Modifier.weight(1f)) {
-                            SkillsSection(
-                                projectName = activeSkillsSource.projectName,
-                                entries = activeSkillsSource.entries,
-                                selection = selectionFor(SettingsSection.Skills),
-                                deletingInProgress = activeSkillsSource.deleting.isNotEmpty(),
-                                onDelete = { skillToDelete = it },
-                                onOpenDetail = {
-                                    selectionFor(SettingsSection.Skills).exit()
-                                    selectedSkill = it
-                                    section = SettingsSection.SkillDetail
-                                },
-                                onBatchDelete = { targets ->
-                                    activeSkillsSource.delete(targets.map { it.name to it.scope })
-                                },
-                                onBatchSetEnabled = { targets, enabled ->
-                                    activeSkillsSource.setEnabled(targets.map { it.name to it.scope }, enabled)
-                                }
-                            )
+                            val cloudPending = activeSkillsSource.isCloud &&
+                                activeSkillsSource.entries.isEmpty() &&
+                                (activeSkillsSource.loading || activeSkillsSource.error != null)
+                            if (cloudPending) {
+                                SkillsSourcePlaceholder(
+                                    loading = activeSkillsSource.loading,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                SkillsSection(
+                                    projectName = activeSkillsSource.projectName,
+                                    entries = activeSkillsSource.entries,
+                                    selection = selectionFor(SettingsSection.Skills),
+                                    deletingInProgress = activeSkillsSource.deleting.isNotEmpty(),
+                                    onDelete = { skillToDelete = it },
+                                    onOpenDetail = {
+                                        selectionFor(SettingsSection.Skills).exit()
+                                        selectedSkill = it
+                                        section = SettingsSection.SkillDetail
+                                    },
+                                    onBatchDelete = { targets ->
+                                        activeSkillsSource.delete(targets.map { it.name to it.scope })
+                                    },
+                                    onBatchSetEnabled = { targets, enabled ->
+                                        activeSkillsSource.setEnabled(targets.map { it.name to it.scope }, enabled)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -2499,8 +2522,11 @@ private fun SkillImportError.messageRes(): Int = when (this) {
 }
 
 /**
- * 技能页的数据源切换条：本地容器与云端容器共用一个页面，切换时清空旧选择并重新读取。
- * 云端只负责切换容器/工作区，技能的增删改禁用仍走同一个 [SkillsSection] 和详情/编辑页。
+ * 技能页的数据源切换条。
+ *
+ * 顶部用分段控件在「本地 / 云端」之间切换；选到云端时下方展开一张数据源卡片，
+ * 容器与工作区各占一行，点行换目标，右上角刷新。读取失败时卡片整体换成可操作的
+ * 重试提示，不再把异常原文直接铺在页面上。
  */
 @Composable
 private fun SkillSourceBar(
@@ -2509,6 +2535,7 @@ private fun SkillSourceBar(
     cloudError: String?,
     containerName: String,
     workspaceName: String,
+    serverUrl: String? = null,
     cloudContainers: List<com.mini.bot.feature.cloud.data.CloudContainer>,
     activeCloudProfileId: String? = null,
     cloudWorkspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace>,
@@ -2519,77 +2546,104 @@ private fun SkillSourceBar(
 ) {
     var showContainerPicker by remember { mutableStateOf(false) }
     var showWorkspacePicker by remember { mutableStateOf(false) }
-    val currentName = if (cloudMode) {
-        containerName.ifBlank { stringResource(R.string.skills_source_cloud) }
-    } else {
-        stringResource(R.string.skills_source_local)
-    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
-        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+        verticalArrangement = Arrangement.spacedBy(Spacing.md)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = { onSelectCloudContainer(null, "") },
-                contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)
+        SegmentedTabs(
+            selected = if (cloudMode) 1 else 0,
+            labels = listOf(
+                stringResource(R.string.skills_source_local),
+                stringResource(R.string.skills_source_cloud),
+            ),
+            onSelect = { index ->
+                if (index == 0) {
+                    if (cloudMode) onSelectCloudContainer(null, "")
+                } else if (!cloudMode) {
+                    showContainerPicker = true
+                }
+            },
+        )
+
+        if (cloudMode) {
+            Surface(
+                shape = RoundedCornerShape(Radius.lg),
+                color = MaterialTheme.semanticColors.cardSurface,
+                border = BorderStroke(1.dp, MaterialTheme.semanticColors.subtleBorder),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = stringResource(R.string.skills_source_local),
-                    color = if (!cloudMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (!cloudMode) FontWeight.SemiBold else FontWeight.Normal
-                )
-            }
-            TextButton(
-                onClick = { showContainerPicker = true },
-                contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)
-            ) {
-                Text(
-                    text = currentName,
-                    color = if (cloudMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (cloudMode) FontWeight.SemiBold else FontWeight.Normal
-                )
-            }
-            if (cloudMode) {
-                TextButton(
-                    onClick = { showWorkspacePicker = true },
-                    contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)
-                ) {
-                    Text(
-                        text = workspaceName.ifBlank { stringResource(R.string.workspace_select) },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Column {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = Spacing.md, end = Spacing.xs, top = Spacing.xs, bottom = Spacing.xs),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SkillSourceStatus(
+                            cloudLoading = cloudLoading,
+                            hasError = cloudError != null,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onRefreshCloud, enabled = !cloudLoading) {
+                            if (cloudLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    FeatherIcons.RefreshCw,
+                                    contentDescription = stringResource(R.string.skills_source_refresh),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.semanticColors.subtleBorder)
+                    SkillSourceRow(
+                        icon = FeatherIcons.Server,
+                        label = stringResource(R.string.skills_source_container_label),
+                        value = containerName.ifBlank { stringResource(R.string.skills_source_cloud) },
+                        onClick = { showContainerPicker = true }
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.semanticColors.subtleBorder,
+                        modifier = Modifier.padding(start = 52.dp)
+                    )
+                    SkillSourceRow(
+                        icon = FeatherIcons.Folder,
+                        label = stringResource(R.string.skills_source_workspace_label),
+                        value = workspaceName.ifBlank { stringResource(R.string.workspace_select) },
+                        onClick = { showWorkspacePicker = true }
                     )
                 }
-                IconButton(onClick = onRefreshCloud, enabled = !cloudLoading) {
-                    if (cloudLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(
-                            FeatherIcons.RefreshCw,
-                            contentDescription = stringResource(R.string.file_browser_refresh),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
             }
-        }
-        Text(
-            text = if (cloudMode) {
-                stringResource(R.string.skills_source_scope, "$containerName / $workspaceName")
-            } else {
-                stringResource(R.string.skills_source_isolation_hint)
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        cloudError?.takeIf { cloudMode }?.let { message ->
+
+            if (cloudError != null) {
+                SkillSourceErrorCard(
+                    message = cloudError,
+                    serverUrl = serverUrl,
+                    onRetry = onRefreshCloud,
+                    onUseLocal = { onSelectCloudContainer(null, "") }
+                )
+            } else if (!cloudLoading) {
+                Text(
+                    text = stringResource(R.string.skills_source_isolation_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.semanticColors.subtleText,
+                    modifier = Modifier.padding(horizontal = Spacing.xs)
+                )
+            }
+        } else {
             Text(
-                text = message,
+                text = stringResource(R.string.skills_source_isolation_hint),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
+                color = MaterialTheme.semanticColors.subtleText,
+                modifier = Modifier.padding(horizontal = Spacing.xs)
             )
         }
     }
@@ -2604,35 +2658,33 @@ private fun SkillSourceBar(
                         .heightIn(max = 360.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    TextButton(
+                    SourceDialogRow(
+                        title = stringResource(R.string.skills_source_local),
+                        subtitle = stringResource(R.string.skills_source_local_desc),
+                        selected = !cloudMode,
                         onClick = {
                             showContainerPicker = false
                             onSelectCloudContainer(null, "")
                         }
-                    ) { Text(stringResource(R.string.skills_source_local)) }
+                    )
                     if (cloudContainers.isEmpty()) {
                         Text(
                             text = stringResource(R.string.skills_source_no_cloud),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.semanticColors.subtleText,
+                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
                         )
                     } else {
                         cloudContainers.forEach { container ->
-                            TextButton(
+                            SourceDialogRow(
+                                title = container.profile.name.ifBlank { container.profile.id },
+                                subtitle = stringResource(R.string.skills_source_cloud_container_subtitle),
+                                selected = container.profile.id == activeCloudProfileId,
                                 onClick = {
                                     showContainerPicker = false
                                     onSelectCloudContainer(container.profile.id, container.profile.name)
                                 }
-                            ) {
-                                Text(
-                                    text = container.profile.name.ifBlank { container.profile.id },
-                                    color = if (container.profile.id == activeCloudProfileId) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
-                            }
+                            )
                         }
                     }
                 }
@@ -2659,25 +2711,20 @@ private fun SkillSourceBar(
                         Text(
                             text = stringResource(R.string.chat_select_workspace_first),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.semanticColors.subtleText,
+                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.sm)
                         )
                     } else {
                         cloudWorkspaces.forEach { workspace ->
-                            TextButton(
+                            SourceDialogRow(
+                                title = workspace.name.ifBlank { workspace.id },
+                                subtitle = stringResource(R.string.skills_source_workspace_subtitle),
+                                selected = workspace.id == selectedCloudWorkspaceId,
                                 onClick = {
                                     showWorkspacePicker = false
                                     onSelectCloudWorkspace(workspace)
                                 }
-                            ) {
-                                Text(
-                                    text = workspace.name.ifBlank { workspace.id },
-                                    color = if (workspace.id == selectedCloudWorkspaceId) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
-                            }
+                            )
                         }
                     }
                 }
@@ -2688,5 +2735,232 @@ private fun SkillSourceBar(
                 }
             }
         )
+    }
+}
+
+/** 云端数据还没到时的占位：读取中转圈，读取失败给一个「重试」入口。 */
+@Composable
+private fun SkillsSourcePlaceholder(
+    loading: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Spacing.md)
+        ) {
+            if (loading) {
+                CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.dp)
+                Text(
+                    text = stringResource(R.string.skills_source_loading_placeholder),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.semanticColors.subtleText
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f), RoundedCornerShape(Radius.lg)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = FeatherIcons.AlertCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.skills_source_error_placeholder),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.semanticColors.subtleText,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = Spacing.xl)
+                )
+            }
+        }
+    }
+}
+
+/** 数据源卡片顶部的连接状态：圆点 + 文案，读取中和失败各有独立表述。 */
+@Composable
+private fun SkillSourceStatus(
+    cloudLoading: Boolean,
+    hasError: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val color = when {
+        hasError -> MaterialTheme.colorScheme.error
+        cloudLoading -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.tertiary
+    }
+    val text = when {
+        hasError -> stringResource(R.string.skills_source_status_failed)
+        cloudLoading -> stringResource(R.string.skills_source_status_loading)
+        else -> stringResource(R.string.skills_source_status_ready)
+    }
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .background(color, RoundedCornerShape(Radius.pill))
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/** 数据源卡片里的一行：图标 + 名称 + 当前值 + 展开箭头。 */
+@Composable
+private fun SkillSourceRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.md, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(Spacing.md))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 180.dp)
+        )
+        Icon(
+            imageVector = FeatherIcons.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.semanticColors.subtleText,
+            modifier = Modifier
+                .padding(start = Spacing.xs)
+                .size(16.dp)
+        )
+    }
+}
+
+/** 读取失败时的可操作提示：一段人话说明 + 重试 / 改用本地。 */
+@Composable
+private fun SkillSourceErrorCard(
+    message: String,
+    serverUrl: String?,
+    onRetry: () -> Unit,
+    onUseLocal: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(Radius.lg),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(Spacing.md)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm)
+            ) {
+                Icon(
+                    imageVector = FeatherIcons.AlertCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = stringResource(R.string.skills_source_error_title),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+            Spacer(modifier = Modifier.height(Spacing.xs))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+            )
+            if (!serverUrl.isNullOrBlank()) {
+                Text(
+                    text = stringResource(R.string.skills_source_server, serverUrl),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.7f)
+                )
+            }
+            Spacer(modifier = Modifier.height(Spacing.xs))
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = Spacing.sm)) {
+                    Text(stringResource(R.string.common_retry))
+                }
+                TextButton(onClick = onUseLocal, contentPadding = PaddingValues(horizontal = Spacing.sm)) {
+                    Text(stringResource(R.string.skills_source_use_local))
+                }
+            }
+        }
+    }
+}
+
+/** 选择弹窗里的一行：标题 + 说明 + 选中勾。 */
+@Composable
+private fun SourceDialogRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.md))
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.md, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.semanticColors.subtleText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = FeatherIcons.Check,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }

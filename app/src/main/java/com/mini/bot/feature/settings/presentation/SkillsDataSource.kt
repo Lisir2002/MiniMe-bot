@@ -18,6 +18,9 @@ internal interface SkillsDataSource {
     val loading: Boolean
     val error: String?
 
+    /** 云端控制面地址，仅用于排查连不上时告诉用户连的是哪台服务器。 */
+    val serverUrl: String? get() = null
+
     fun setEnabled(name: String, enabled: Boolean, scope: SkillScope)
     fun setEnabled(targets: List<Pair<String, SkillScope>>, enabled: Boolean)
     fun delete(name: String, scope: SkillScope)
@@ -78,6 +81,7 @@ internal class CloudSkillsDataSource(
     override val saveState: SkillSaveState get() = state.saveState
     override val loading: Boolean get() = state.loading
     override val error: String? get() = state.error
+    override val serverUrl: String? get() = state.serverUrl.ifBlank { null }
 
     override fun setEnabled(name: String, enabled: Boolean, scope: SkillScope) {
         viewModel.setSkillEnabled(name, enabled, scope)
