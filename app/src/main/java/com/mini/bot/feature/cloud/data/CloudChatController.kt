@@ -596,14 +596,16 @@ class CloudChatController(
         val session = _state.value.session ?: return
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
-        if (_state.value.running) return
         _state.value = _state.value.copy(error = null)
         val workspaceRoot = session.workspacePath?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: "/workspace"
         val payload = attachments.map { attachment -> attachment.toCloudAttachment(workspaceRoot) }
+        // 上一轮还在跑时不再丢弃输入：服务端本身就带轮次队列，这里照常投递，
+        // 由服务端排队执行；停止按钮仍然指向正在跑的那一轮，不能被排队轮次抢走。
+        val wasRunning = _state.value.running
         scope.launch {
             runCatching { api.createTurn(session.id, trimmed, payload) }
                 .onSuccess { created ->
-                    runningTurnId = created.turnId
+                    if (!wasRunning) runningTurnId = created.turnId
                     _state.value = _state.value.copy(running = true)
                     schedulePersist()
                 }

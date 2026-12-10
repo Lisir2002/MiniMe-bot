@@ -385,14 +385,24 @@ class AIAgentViewModel @Inject constructor(
             (v as? String)?.takeIf { it.isNotEmpty() }?.let { k to it }
         }.toMap()
     )
-    val inputDraft: StateFlow<String> = _currentSessionId
+
+    /**
+     * 草稿归属的会话键：云端会话没有本地 sessionId，用 `cloud:<会话 id>` 单独占一格。
+     * 若沿用本地 id，停在云端时（尤其本地会话为空）输入的字写不进草稿，
+     * 输入框看着有字、发送按钮却始终是禁用态。
+     */
+    private val draftKey: StateFlow<String?> = combine(_currentSessionId, cloudChat.state) { local, cloud ->
+        cloud.session?.id?.let { "cloud:$it" } ?: local
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val inputDraft: StateFlow<String> = draftKey
         .flatMapLatest { id ->
             if (id == null) flowOf("") else _inputDrafts.map { it[id].orEmpty() }
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
 
     fun updateInputDraft(text: String) {
-        val id = _currentSessionId.value ?: return
+        val id = draftKey.value ?: return
         val editor = draftPrefs.edit()
         if (text.isEmpty()) {
             _inputDrafts.value = _inputDrafts.value - id
@@ -405,7 +415,7 @@ class AIAgentViewModel @Inject constructor(
     }
 
     fun clearInputDraft() {
-        val id = _currentSessionId.value ?: return
+        val id = draftKey.value ?: return
         _inputDrafts.value = _inputDrafts.value - id
         draftPrefs.edit().remove(id).apply()
         updateAttachmentDraft(emptyList(), id)
@@ -414,7 +424,7 @@ class AIAgentViewModel @Inject constructor(
     private val attachmentDraftPrefs = context.getSharedPreferences("agent_input_attachment_drafts", Context.MODE_PRIVATE)
     private val attachmentDraftJson = Json { ignoreUnknownKeys = true }
     private val _attachmentDrafts = MutableStateFlow<Map<String, List<PendingUploadAttachment>>>(emptyMap())
-    internal val attachmentDraft: StateFlow<List<PendingUploadAttachment>> = _currentSessionId
+    internal val attachmentDraft: StateFlow<List<PendingUploadAttachment>> = draftKey
         .flatMapLatest { id ->
             if (id == null) flowOf(emptyList()) else _attachmentDrafts.map { it[id].orEmpty() }
         }
@@ -437,7 +447,7 @@ class AIAgentViewModel @Inject constructor(
 
     internal fun updateAttachmentDraft(
         attachments: List<PendingUploadAttachment>,
-        sessionId: String? = _currentSessionId.value
+        sessionId: String? = draftKey.value
     ) {
         val id = sessionId ?: return
         val editor = attachmentDraftPrefs.edit()
@@ -453,7 +463,7 @@ class AIAgentViewModel @Inject constructor(
 
     internal fun addAttachmentDraft(
         attachment: PendingUploadAttachment,
-        sessionId: String? = _currentSessionId.value
+        sessionId: String? = draftKey.value
     ) {
         val id = sessionId ?: return
         val next = _attachmentDrafts.value[id].orEmpty() + attachment
@@ -462,7 +472,7 @@ class AIAgentViewModel @Inject constructor(
 
     internal fun removeAttachmentDraft(
         index: Int,
-        sessionId: String? = _currentSessionId.value
+        sessionId: String? = draftKey.value
     ) {
         val id = sessionId ?: return
         val current = _attachmentDrafts.value[id].orEmpty()
