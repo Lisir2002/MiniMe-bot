@@ -2,15 +2,22 @@ package com.mini.bot.core.watch
 
 import android.os.FileObserver
 import com.mini.bot.core.util.FileLogger
+import com.mini.bot.feature.agent.domain.container.BackendExecutionBinding
+import com.mini.bot.feature.agent.domain.container.BackendExecutionContext
 import com.mini.bot.feature.agent.domain.container.ContainerInstaller
+import com.mini.bot.feature.agent.domain.container.ExecutionBackend
+import com.mini.bot.feature.agent.domain.container.ExecutionBackendRegistry
 import com.mini.bot.feature.settings.data.repository.ExecutionModeHolder
 import com.mini.bot.feature.workspace.data.repository.WorkspaceRepository
 import com.mini.bot.feature.workspace.domain.WorkspacePathMapper
+import com.mini.bot.feature.workspace.domain.model.Workspace
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -19,19 +26,23 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.channels.ClosedSendChannelException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -52,6 +63,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 @Singleton
 class FileChangeHub internal constructor(
     private val workspaceRepository: WorkspaceRepository,
+    private val executionBackendRegistry: ExecutionBackendRegistry,
     private val containerInstaller: ContainerInstaller,
     private val pathMapper: WorkspacePathMapper,
     private val executionModeHolder: ExecutionModeHolder,
@@ -62,12 +74,14 @@ class FileChangeHub internal constructor(
     @Inject
     constructor(
         workspaceRepository: WorkspaceRepository,
+        executionBackendRegistry: ExecutionBackendRegistry,
         containerInstaller: ContainerInstaller,
         pathMapper: WorkspacePathMapper,
         executionModeHolder: ExecutionModeHolder,
         remoteFileWatchHub: RemoteFileWatchHub
     ) : this(
         workspaceRepository,
+        executionBackendRegistry,
         containerInstaller,
         pathMapper,
         executionModeHolder,
@@ -157,7 +171,10 @@ class FileChangeHub internal constructor(
 
     /**
      * 订阅当前工作区（跟随工作区切换自动重建）。[containerSubPath] 是容器路径，默认整个工作区根。
-     * 远程模式下工作区在服务器上、宿主没有对应目录，订阅退化为空流。
+     * 当前没有匹配前台后端的工作区、远程模式或绑定失效时订阅退化为空流。
+     *
+     * 无运行绑定时跟随前台工作区选择；处于 [BackendExecutionContext] 绑定中时固定使用绑定快照的
+     * 工作区，不随前台切换，后端失效时正常结束订阅而不是抛出未捕获异常。
      */
     fun watchWorkspace(
         containerSubPath: String = CONTAINER_ROOT,
@@ -165,18 +182,59 @@ class FileChangeHub internal constructor(
         filter: WatchFilter = WatchFilter.DEFAULT,
         fallbackPoll: Boolean = true,
         batchWindowMs: Int = DEFAULT_BATCH_WINDOW_MS
-    ): Flow<FileChangeBatch> = workspaceRepository.current
-        .map { workspaceRepository.currentPath() }
+    ): Flow<FileChangeBatch> = flow {
+        val binding = BackendExecutionContext.binding()
+        if (binding != null) {
+            emitAll(
+                watchBoundWorkspace(
+                    binding = binding,
+                    containerSubPath = containerSubPath,
+                    recursive = recursive,
+                    filter = filter,
+                    fallbackPoll = fallbackPoll,
+                    batchWindowMs = batchWindowMs
+                )
+            )
+        } else {
+            emitAll(
+                watchForegroundWorkspace(
+                    containerSubPath = containerSubPath,
+                    recursive = recursive,
+                    filter = filter,
+                    fallbackPoll = fallbackPoll,
+                    batchWindowMs = batchWindowMs
+                )
+            )
+        }
+    }
+
+    /**
+     * 无绑定的长生命周期订阅跟随前台工作区。直接使用 emission 里的工作区路径，不在 map 中重读
+     * [WorkspaceRepository.currentPath]，并按后端实例区分监听，避免同名路径跨实例复用 inotify。
+     */
+    private fun watchForegroundWorkspace(
+        containerSubPath: String,
+        recursive: Boolean,
+        filter: WatchFilter,
+        fallbackPoll: Boolean,
+        batchWindowMs: Int
+    ): Flow<FileChangeBatch> = combine(
+        workspaceRepository.current,
+        executionBackendRegistry.activeBackend
+    ) { workspace, backend ->
+        workspace
+            ?.takeIf { it.instanceId == backend.instanceId }
+            ?.let { ForegroundWorkspace(backend, backend.environmentCacheKey(), it) }
+    }
         .distinctUntilChanged()
-        .flatMapLatest {
-            val caps = executionModeHolder.capabilities()
-            if (!caps.fileWatch || caps.isRemoteEnvironment) {
+        .flatMapLatest { target ->
+            if (target == null) {
                 emptyFlow()
             } else {
-                watchHostDir(
-                    hostDir = pathMapper.toHostFile(containerSubPath),
-                    containerRootPath = containerSubPath.trimEnd('/'),
-                    root = ChangeRoot.WORKSPACE,
+                watchWorkspaceRoot(
+                    backend = target.backend,
+                    workspace = target.workspace,
+                    containerSubPath = containerSubPath,
                     recursive = recursive,
                     filter = filter,
                     fallbackPoll = fallbackPoll,
@@ -184,6 +242,73 @@ class FileChangeHub internal constructor(
                 )
             }
         }
+
+    /**
+     * 有运行绑定的订阅固定在绑定的工作区快照上；前台工作区变化只作为失效探针，不改变监听根。
+     * 后端实例被替换或环境刷新后取消宿主监听并正常结束，由调用方按新的运行范围重新订阅。
+     * 每批事件送出前再校验一次绑定，避免切换瞬间已捕获但尚未投递的事件流入新环境。
+     */
+    private fun watchBoundWorkspace(
+        binding: BackendExecutionBinding,
+        containerSubPath: String,
+        recursive: Boolean,
+        filter: WatchFilter,
+        fallbackPoll: Boolean,
+        batchWindowMs: Int
+    ): Flow<FileChangeBatch> = channelFlow {
+        if (!binding.isAvailable(executionBackendRegistry)) return@channelFlow
+        val workspace = binding.workspace ?: return@channelFlow
+        val watcher = launch {
+            watchWorkspaceRoot(
+                backend = binding.backend,
+                workspace = workspace,
+                containerSubPath = containerSubPath,
+                recursive = recursive,
+                filter = filter,
+                fallbackPoll = fallbackPoll,
+                batchWindowMs = batchWindowMs
+            )
+                .takeWhile { binding.isAvailable(executionBackendRegistry) }
+                .collect { send(it) }
+        }
+        val lifecycle = launch {
+            combine(
+                workspaceRepository.current,
+                executionBackendRegistry.activeBackend
+            ) { _, _ -> Unit }
+                .collect {
+                    if (!binding.isAvailable(executionBackendRegistry)) watcher.cancel()
+                }
+        }
+        try {
+            watcher.join()
+        } finally {
+            lifecycle.cancel()
+        }
+    }
+
+    /** 本地宿主监听仅在绑定后端支持文件监控且不是远程环境时建立。 */
+    private fun watchWorkspaceRoot(
+        backend: ExecutionBackend,
+        workspace: Workspace,
+        containerSubPath: String,
+        recursive: Boolean,
+        filter: WatchFilter,
+        fallbackPoll: Boolean,
+        batchWindowMs: Int
+    ): Flow<FileChangeBatch> {
+        val caps = backend.capabilities
+        if (!caps.fileWatch || caps.isRemoteEnvironment || workspace.path.isBlank()) return emptyFlow()
+        return watchHostDir(
+            hostDir = pathMapper.toHostFile(containerSubPath, workspace.path),
+            containerRootPath = containerSubPath.trimEnd('/'),
+            root = ChangeRoot.WORKSPACE,
+            recursive = recursive,
+            filter = filter,
+            fallbackPoll = fallbackPoll,
+            batchWindowMs = batchWindowMs
+        )
+    }
 
     /** 订阅 AI 配置目录（`~/.minibot`）下的子路径，[containerSubPath] 为空表示该目录本身。 */
     fun watchMiniBot(
@@ -284,6 +409,12 @@ class FileChangeHub internal constructor(
         }
     }
 
+    private data class ForegroundWorkspace(
+        val backend: ExecutionBackend,
+        val environmentKey: String,
+        val workspace: Workspace
+    )
+
     private data class RawEvent(val hostPath: String, val kind: ChangeKind)
 
     /** 一个订阅：持有自己注册的目录集合、过滤规则、批量窗口与快照轮询。 */
@@ -309,8 +440,20 @@ class FileChangeHub internal constructor(
 
         private val lifecycleLock = Any()
         private val subscriptionJob = SupervisorJob(parentJob)
-        private val scope = CoroutineScope(subscriptionJob + ioDispatcher)
+
+        /**
+         * 订阅内协程的兜底处理器：任何漏网的异常只落日志，不冒到 `Thread.uncaughtExceptionHandler`
+         * 去弹崩溃页。文件监听是纯后台增量能力，单次失败丢一批事件即可，不值得让整个进程陪葬。
+         */
+        private val scope = CoroutineScope(
+            subscriptionJob + ioDispatcher + CoroutineExceptionHandler { _, e ->
+                FileLogger.e(TAG, "订阅协程未捕获异常: ${rootDir.absolutePath}", e)
+            }
+        )
         private val myDirs = HashMap<String, DirWatch>()
+
+        /** 由 [stop] 在调用方线程写入、由 [mergeLoop] 在 IO 线程读取，故需 volatile 保证可见性。 */
+        @Volatile
         private var stopped = false
 
         @Volatile
@@ -332,6 +475,11 @@ class FileChangeHub internal constructor(
             }
         }
 
+        /**
+         * 停止订阅。**先关通道再取消作业**：让挂在 `receive` 上的协程以
+         * `ClosedReceiveChannelException` 退出（经 [mergeLoop] 消化为正常返回），
+         * 而不是先被取消、再在恢复时撞上已关闭的通道。
+         */
         fun stop() {
             val stops = synchronized(lifecycleLock) {
                 if (stopped) return
@@ -340,10 +488,10 @@ class FileChangeHub internal constructor(
                     myDirs.values.mapNotNull { it.unsubscribe(this) }
                 }.also { myDirs.clear() }
             }
-            subscriptionJob.cancel()
-            stops.forEach { it.start() }
             events.cancel()
             batchesChannel.close()
+            subscriptionJob.cancel()
+            stops.forEach { it.start() }
         }
 
         private fun attachTree() {
@@ -514,7 +662,26 @@ class FileChangeHub internal constructor(
             return if (rel.isEmpty()) base else "$base/$rel"
         }
 
+        /**
+         * 合并原始事件并成批投递到 [batchesChannel]。
+         *
+         * 收尾时 [stop] 会关闭两个通道，本循环可能因此收到通道关闭异常。本循环位于
+         * `scope.launch { mergeLoop() }` 中，该类异常若逃逸会冒到 `Thread.uncaughtExceptionHandler`
+         * 弹出崩溃页，故在此按正常结束处理：丢一批事件无碍，事件由快照轮询 / 后续事件补回。
+         */
         private suspend fun mergeLoop() {
+            try {
+                mergeLoopOrThrow()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ClosedSendChannelException) {
+                FileLogger.d(TAG, "订阅收尾时批次通道已关闭，合并循环退出: ${rootDir.absolutePath}")
+            } catch (e: ClosedReceiveChannelException) {
+                FileLogger.d(TAG, "订阅收尾时事件通道已关闭，合并循环退出: ${rootDir.absolutePath}")
+            }
+        }
+
+        private suspend fun mergeLoopOrThrow() {
             while (true) {
                 val first = events.receive()
                 val merged = LinkedHashMap<String, ChangeKind>()

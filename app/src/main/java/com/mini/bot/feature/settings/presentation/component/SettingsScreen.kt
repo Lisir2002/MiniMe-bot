@@ -1,6 +1,7 @@
 package com.mini.bot.feature.settings.presentation.component
 
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,7 +9,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -52,6 +53,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,12 +66,13 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.mini.bot.core.theme.AppThemePreset
+import com.mini.bot.core.theme.ThemePackSlot
 import com.mini.bot.core.theme.Spacing
-import com.mini.bot.core.theme.isDynamicColorSupported
 import com.mini.bot.core.theme.semanticColors
 import com.mini.bot.core.ui.ListSelectionState
 import com.mini.bot.core.ui.SelectionToggleAction
@@ -85,8 +89,6 @@ import com.mini.bot.feature.agent.domain.mcp.McpServerStatus
 import com.mini.bot.feature.agent.presentation.component.MarkdownContent
 import com.mini.bot.feature.agent.presentation.component.MarkdownRenderCache
 import com.mini.bot.feature.backup.presentation.BackupScreen
-import com.mini.bot.feature.settings.data.repository.AppThemeMode
-import com.mini.bot.feature.settings.data.repository.BackgroundSettingsRepository
 import com.mini.bot.feature.settings.domain.model.AIProviderConfig
 import com.mini.bot.feature.settings.domain.model.ModelMetadata
 import com.mini.bot.feature.settings.presentation.SettingsViewModel
@@ -111,7 +113,7 @@ import com.mini.bot.feature.plugin.presentation.PluginStoreDetailSection
 import com.mini.bot.feature.plugin.presentation.PluginStoreItem
 import com.mini.bot.feature.plugin.presentation.PluginThemeTokens
 import com.mini.bot.feature.plugin.presentation.PluginPageHost
-import com.mini.bot.feature.plugin.presentation.pluginPageIcon
+import com.mini.bot.feature.plugin.presentation.PluginRuntimeStatusAction
 import com.mini.bot.feature.plugin.presentation.PluginWebBridgeInstaller
 import com.mini.bot.feature.plugin.presentation.PluginWebViewCache
 import com.mini.bot.feature.plugin.presentation.PluginWebViewFactory
@@ -120,47 +122,30 @@ import com.mini.bot.feature.plugin.presentation.PluginsViewModel
 import com.mini.bot.feature.plugin.presentation.currentLanguageTag
 import com.mini.bot.feature.plugin.presentation.displayName
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ArrowLeft
-import compose.icons.feathericons.BarChart2
-import compose.icons.feathericons.Book
-import compose.icons.feathericons.BookOpen
 import compose.icons.feathericons.Box
-import compose.icons.feathericons.Cloud
-import compose.icons.feathericons.Cpu
 import compose.icons.feathericons.Download
 import compose.icons.feathericons.FileText
 import compose.icons.feathericons.Globe
-import compose.icons.feathericons.HardDrive
-import compose.icons.feathericons.Heart
-import compose.icons.feathericons.Image
 import compose.icons.feathericons.Info
-import compose.icons.feathericons.Lock
-import compose.icons.feathericons.Moon
-import compose.icons.feathericons.MessageSquare
 import compose.icons.feathericons.MoreVertical
 import compose.icons.feathericons.Package
 import compose.icons.feathericons.Edit2
-import compose.icons.feathericons.PieChart
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.RefreshCw
 import compose.icons.feathericons.RotateCcw
-import compose.icons.feathericons.Save
-import compose.icons.feathericons.Server
 import compose.icons.feathericons.Settings
 import compose.icons.feathericons.Share2
-import compose.icons.feathericons.Shield
-import compose.icons.feathericons.Sliders
-import compose.icons.feathericons.Terminal
 import compose.icons.feathericons.Trash2
-import compose.icons.feathericons.Users
-import compose.icons.feathericons.Zap
-import com.mini.bot.feature.manual.presentation.ManualActivity
 import com.mini.bot.feature.onboarding.domain.OnboardingStep
 import com.mini.bot.feature.onboarding.presentation.onboardingTarget
 import com.mini.bot.feature.settings.data.local.ProviderPreset
-import com.mini.bot.feature.terminal.data.repository.TerminalSettings
 import com.mini.bot.feature.terminal.presentation.component.TerminalSettingsSheet
+
+/** 使用手册在线文档站地址。 */
+private const val USER_GUIDE_DOCS_URL = "https://minibot.murk.top"
 
 /** 大屏设置页左侧常驻菜单宽度。 */
 private val SettingsMenuWidth = 320.dp
@@ -180,6 +165,8 @@ private val PluginPackageMimeTypes = arrayOf("application/zip", "application/x-z
 internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     Menu(R.string.settings_title),
     General(R.string.settings_general),
+    Appearance(R.string.settings_theme_title),
+    ThemePacks(R.string.appearance_pack_title),
     Providers(R.string.settings_providers),
     ProviderEditor(R.string.settings_provider_editor),
     DefaultModels(R.string.settings_default_models),
@@ -199,7 +186,6 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     PluginDevDetail(R.string.settings_plugins),
     PluginPage(R.string.settings_plugin_page_title),
     Container(R.string.settings_container),
-    CloudDeploy(R.string.cloud_deploy_title),
     ContainerDownloads(R.string.container_download_image),
     Proxy(R.string.proxy_title),
     Log(R.string.settings_log),
@@ -212,6 +198,7 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     Storage(R.string.settings_storage),
     TokenStats(R.string.settings_token_stats_title),
     Backup(R.string.settings_backup),
+    Sponsor(R.string.settings_sponsor),
     About(R.string.settings_about)
 }
 
@@ -228,6 +215,7 @@ private fun SettingsSection.depth(): Int = when (this) {
     SettingsSection.SkillEditor,
     SettingsSection.SubAgentEditor,
     SettingsSection.PromptEditor -> 3
+    SettingsSection.ThemePacks,
     SettingsSection.ProviderEditor,
     SettingsSection.PromptDetail,
     SettingsSection.SkillDetail,
@@ -237,7 +225,6 @@ private fun SettingsSection.depth(): Int = when (this) {
     SettingsSection.PluginStoreDetail,
     SettingsSection.PluginDevDetail,
     SettingsSection.ContainerDownloads,
-    SettingsSection.CloudDeploy,
     SettingsSection.Log -> 2
     else -> 1
 }
@@ -254,6 +241,12 @@ fun SettingsScreen(
     activeCloudWorkspaceId: String? = null,
     activeCloudContainerName: String = "",
     activeCloudWorkspaceName: String = "",
+    /** 云端容器与工作区选择器：技能页顶部随当前容器切换数据源。 */
+    cloudContainers: List<com.mini.bot.feature.cloud.data.CloudContainer> = emptyList(),
+    onSelectCloudContainer: (String?, String) -> Unit = { _, _ -> },
+    cloudWorkspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace> = emptyList(),
+    selectedCloudWorkspaceId: String? = null,
+    onSelectCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace) -> Unit = {},
     onOpenCloudSession: (com.mini.bot.feature.cloud.data.CloudSessionSummary) -> Unit = {},
     onSessionsMutated: () -> Unit = {},
     onRerunOnboarding: () -> Unit = {},
@@ -264,13 +257,27 @@ fun SettingsScreen(
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
     val logLevel by viewModel.logLevel.collectAsStateWithLifecycle()
-    val logViewerState by viewModel.logViewerState.collectAsStateWithLifecycle()
+    val logViewer = viewModel.logViewer
+    val logViewerState by logViewer.state.collectAsStateWithLifecycle()
     val mcpAuthState by viewModel.mcpAuthState.collectAsStateWithLifecycle()
     val mcpImportState by viewModel.mcpImportState.collectAsStateWithLifecycle()
     val mcpEntries by viewModel.mcpEntries.collectAsStateWithLifecycle()
     val mcpStatuses by viewModel.mcpStatuses.collectAsStateWithLifecycle()
     val mcpReloading by viewModel.mcpReloading.collectAsStateWithLifecycle()
     val skills by viewModel.skills.collectAsStateWithLifecycle()
+    val cloudSkillsViewModel: com.mini.bot.feature.settings.presentation.CloudSkillsViewModel =
+        androidx.hilt.navigation.compose.hiltViewModel()
+    val cloudSkillsState by cloudSkillsViewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(activeCloudProfileId, activeCloudWorkspaceId, activeCloudContainerName, activeCloudWorkspaceName) {
+        if (activeCloudProfileId != null) {
+            cloudSkillsViewModel.selectTarget(
+                profileId = activeCloudProfileId,
+                workspaceId = activeCloudWorkspaceId,
+                containerName = activeCloudContainerName,
+                workspaceName = activeCloudWorkspaceName,
+            )
+        }
+    }
     val skillSaveState by viewModel.skillSaveState.collectAsStateWithLifecycle()
     val skillImportState by viewModel.skillImportState.collectAsStateWithLifecycle()
     val skillDeleting by viewModel.skillDeleting.collectAsStateWithLifecycle()
@@ -280,6 +287,18 @@ fun SettingsScreen(
     val globalRules by viewModel.globalRules.collectAsStateWithLifecycle()
     val projectRules by viewModel.projectRules.collectAsStateWithLifecycle()
     val currentProjectName by viewModel.currentProjectName.collectAsStateWithLifecycle()
+    val activeSkillsSource: com.mini.bot.feature.settings.presentation.SkillsDataSource =
+        if (activeCloudProfileId != null) {
+            com.mini.bot.feature.settings.presentation.CloudSkillsDataSource(cloudSkillsViewModel, cloudSkillsState)
+        } else {
+            com.mini.bot.feature.settings.presentation.LocalSkillsDataSource(
+                viewModel = viewModel,
+                entries = skills,
+                projectName = currentProjectName,
+                deleting = skillDeleting,
+                saveState = skillSaveState,
+            )
+        }
     val disableSafetyInterception by viewModel.disableSafetyInterception.collectAsStateWithLifecycle()
     val keepaliveEnabled by viewModel.keepaliveEnabled.collectAsStateWithLifecycle()
     val screenOnEnabled by viewModel.screenOnEnabled.collectAsStateWithLifecycle()
@@ -293,6 +312,7 @@ fun SettingsScreen(
     val streamIdleTimeoutSec by viewModel.streamIdleTimeoutSec.collectAsStateWithLifecycle()
     val maxNetworkRetries by viewModel.maxNetworkRetries.collectAsStateWithLifecycle()
     val sftpChannelLimit by viewModel.sftpChannelLimit.collectAsStateWithLifecycle()
+    val subagentMaxRunning by viewModel.subagentMaxRunning.collectAsStateWithLifecycle()
     val enterToSend by viewModel.enterToSend.collectAsStateWithLifecycle()
     val autoExpandReasoning by viewModel.autoExpandReasoning.collectAsStateWithLifecycle()
     val compactionThresholdPercent by viewModel.compactionThresholdPercent.collectAsStateWithLifecycle()
@@ -302,6 +322,9 @@ fun SettingsScreen(
     val deleteExternalWorkspaceSessions by viewModel.deleteExternalWorkspaceSessions.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val themePresetId by viewModel.themePresetId.collectAsStateWithLifecycle()
+    val appearance by viewModel.appearance.collectAsStateWithLifecycle()
+    val themePackSelection = appearance.selection
+    val appThemePackName = themePackSelection.packs[ThemePackSlot.APP]?.spec?.name
     val dynamicColorEnabled by viewModel.dynamicColorEnabled.collectAsStateWithLifecycle()
     val backgroundImagePath by viewModel.backgroundImagePath.collectAsStateWithLifecycle()
     val backgroundAlpha by viewModel.backgroundAlpha.collectAsStateWithLifecycle()
@@ -355,6 +378,20 @@ fun SettingsScreen(
 
     var section by remember { mutableStateOf(SettingsSection.Menu) }
     var logReturnSection by remember { mutableStateOf(SettingsSection.Menu) }
+    var showResetAppearance by rememberSaveable { mutableStateOf(false) }
+    var appearanceBusy by remember { mutableStateOf(false) }
+    val appearanceScope = rememberCoroutineScope()
+    fun updateAppearance(errorRes: Int = R.string.appearance_pack_apply_failed, action: suspend () -> Boolean) {
+        if (appearanceBusy) return
+        appearanceBusy = true
+        appearanceScope.launch {
+            try {
+                if (!action()) Toast.makeText(context, errorRes, Toast.LENGTH_SHORT).show()
+            } finally {
+                appearanceBusy = false
+            }
+        }
+    }
     // 各列表页的多选状态：顶栏「多选」开关在本页 Scaffold 里，所以状态必须提到这里统一持有。
     // 用普通 map（非 snapshot）新建容器，避免在组合期写快照状态；Compose 状态在 ListSelectionState 内部。
     val listSelections = remember { mutableMapOf<SettingsSection, ListSelectionState>() }
@@ -447,15 +484,20 @@ fun SettingsScreen(
     val pluginsLoaded by pluginsViewModel.loaded.collectAsStateWithLifecycle()
     val pluginsRefreshing by pluginsViewModel.refreshing.collectAsStateWithLifecycle()
     val pluginDependencyStates by pluginsViewModel.dependencyStates.collectAsStateWithLifecycle()
+    val pluginLanguageServerInstallStates by
+        pluginsViewModel.languageServerInstallStates.collectAsStateWithLifecycle()
     val shizukuGrantedPluginIds by pluginsViewModel.shizukuGrantedPluginIds.collectAsStateWithLifecycle()
     val overlayGrantedPluginIds by pluginsViewModel.overlayGrantedPluginIds.collectAsStateWithLifecycle()
     val backupGrantedPluginIds by pluginsViewModel.backupGrantedPluginIds.collectAsStateWithLifecycle()
+    val chatDisplayGrants by pluginsViewModel.chatDisplayGrants.collectAsStateWithLifecycle()
     val shizukuState by pluginsViewModel.shizukuState.collectAsStateWithLifecycle()
     val pluginDevMode by pluginsViewModel.devMode.collectAsStateWithLifecycle()
     val pluginDevProjects by pluginsViewModel.devProjects.collectAsStateWithLifecycle()
     val pluginDevRefreshing by pluginsViewModel.devRefreshing.collectAsStateWithLifecycle()
     val pluginIndexSourceText by pluginsViewModel.indexSourceText.collectAsStateWithLifecycle()
     val pluginDownloadMirror by pluginsViewModel.downloadMirror.collectAsStateWithLifecycle()
+    val pluginImportState by pluginsViewModel.importState.collectAsStateWithLifecycle()
+    val pluginRuntimeStatus by pluginsViewModel.runtimeStatus.collectAsStateWithLifecycle()
     var selectedPluginId by remember { mutableStateOf<String?>(null) }
     var selectedStoreItem by remember { mutableStateOf<PluginStoreItem?>(null) }
     var selectedDevProject by remember { mutableStateOf<PluginDevProject?>(null) }
@@ -560,7 +602,6 @@ fun SettingsScreen(
     var showContainerAddSheet by remember { mutableStateOf(false) }
     var showContainerAnnouncement by remember { mutableStateOf(false) }
     var showImageSourceSheet by remember { mutableStateOf(false) }
-    var showThemeSheet by remember { mutableStateOf(false) }
     var showBackgroundSheet by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
     var showResetTokenStats by remember { mutableStateOf(false) }
@@ -586,19 +627,19 @@ fun SettingsScreen(
         SettingsSection.SkillEditor -> skillEditorReturn
         SettingsSection.SubAgentDetail -> SettingsSection.SubAgents
         SettingsSection.SubAgentEditor -> subAgentEditorReturn
+        SettingsSection.ThemePacks -> SettingsSection.Appearance
         SettingsSection.PluginDetail -> SettingsSection.Plugins
         SettingsSection.PluginStoreDetail -> SettingsSection.Plugins
         SettingsSection.PluginDevDetail -> SettingsSection.Plugins
         SettingsSection.SessionDetail -> SettingsSection.SessionManagement
         SettingsSection.PluginPage -> if (expanded) null else SettingsSection.Menu
         SettingsSection.ContainerDownloads -> SettingsSection.Container
-        SettingsSection.CloudDeploy -> SettingsSection.Container
         else -> if (expanded) null else SettingsSection.Menu
     }
 
     // 有上一层时系统返回键先回上一层；没有则交还给上层导航。
-    BackHandler(enabled = parentSection != null) {
-        parentSection?.let { section = it }
+    BackHandler(enabled = parentSection != null || appearanceBusy) {
+        if (!appearanceBusy) parentSection?.let { section = it }
     }
 
     // settingsViewModel 为 Activity 级共享实例，每次进入设置页重新扫描技能，反映磁盘增删改。
@@ -687,28 +728,31 @@ fun SettingsScreen(
             scrollState = menuScrollState,
             themeMode = themeMode,
             themePresetId = themePresetId,
+            appThemePackName = appThemePackName,
             dynamicColorEnabled = dynamicColorEnabled,
             terminalSettings = terminalSettings,
             currentLanguageDisplayName = currentLanguageDisplayName,
             backgroundImagePath = backgroundImagePath,
             backgroundAlpha = backgroundAlpha,
-            onOpenThemeSheet = { showThemeSheet = true },
-            onOpenTerminalSettingsSheet = { showTerminalSettingsSheet = true },
-            onOpenBackgroundSheet = { showBackgroundSheet = true },
-            onOpenLanguageSheet = { showLanguageSheet = true },
+            onOpenTerminalSettingsSheet = { if (!appearanceBusy) showTerminalSettingsSheet = true },
+            onOpenBackgroundSheet = { if (!appearanceBusy) showBackgroundSheet = true },
+            onOpenLanguageSheet = { if (!appearanceBusy) showLanguageSheet = true },
             onOpenManual = {
-                context.startActivity(Intent(context, ManualActivity::class.java))
+                if (!appearanceBusy) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(USER_GUIDE_DOCS_URL)))
             },
-            onRerunOnboarding = onRerunOnboarding,
+            onRerunOnboarding = { if (!appearanceBusy) onRerunOnboarding() },
             pluginPages = pluginPages,
             onOpenPluginPage = { page ->
-                activePluginPage = page
-                section = SettingsSection.PluginPage
+                if (!appearanceBusy) {
+                    activePluginPage = page
+                    section = SettingsSection.PluginPage
+                }
             },
-            onOpen = {
+            onOpen = open@{
+                if (appearanceBusy) return@open
                 if (it == SettingsSection.Log) {
                     logReturnSection = SettingsSection.Menu
-                    viewModel.refreshLogs(filterServerName = null)
+                    logViewer.refreshLogs(filterServerName = null)
                 }
                 section = it
             }
@@ -731,7 +775,7 @@ fun SettingsScreen(
                         titleContentColor = MaterialTheme.colorScheme.onBackground
                     ),
                     navigationIcon = {
-                        IconButton(onClick = onNavigateBack) {
+                        IconButton(onClick = onNavigateBack, enabled = !appearanceBusy) {
                             Icon(
                                 FeatherIcons.ArrowLeft,
                                 contentDescription = stringResource(R.string.common_back)
@@ -759,16 +803,6 @@ fun SettingsScreen(
             label = "settings-section"
         ) { current ->
         when {
-            // 技能页自带顶栏：选中云端容器时直接展示云端技能，未选中时走下面的本地技能。
-            // 这样设置里只保留一个「技能」入口，页面内容跟随当前容器实时切换。
-            current == SettingsSection.Skills && activeCloudProfileId != null -> CloudSkillsScreen(
-                targetProfileId = activeCloudProfileId,
-                targetWorkspaceId = activeCloudWorkspaceId,
-                targetContainerName = activeCloudContainerName,
-                targetWorkspaceName = activeCloudWorkspaceName,
-                onNavigateBack = { section = SettingsSection.Menu },
-            )
-
             current == SettingsSection.ProviderEditor -> ProviderEditorScreen(
                 viewModel = viewModel,
                 initialProvider = editingProvider,
@@ -789,24 +823,35 @@ fun SettingsScreen(
                 }
             )
 
-            current == SettingsSection.SkillEditor -> SkillEditorScreen(
-                initial = editingSkill,
-                saveState = skillSaveState,
-                defaultScope = skillImportScope,
-                onSave = { form, scope -> viewModel.saveSkill(form, scope, editingSkill?.name) },
-                onSaved = { savedName ->
-                    viewModel.clearSkillSaveState()
-                    // 从详情页进来的改完回详情页，但得等新快照到位再展示
-                    if (skillEditorReturn == SettingsSection.SkillDetail) {
-                        pendingSkillName = savedName
+            current == SettingsSection.SkillEditor -> {
+                val cloudMode = activeSkillsSource.isCloud
+                SkillEditorScreen(
+                    initial = editingSkill,
+                    saveState = activeSkillsSource.saveState,
+                    defaultScope = skillImportScope,
+                    onSave = { form, scope ->
+                        activeSkillsSource.save(form, scope, editingSkill?.name)
+                    },
+                    onSaved = { savedName ->
+                        activeSkillsSource.clearSaveState()
+                        activeSkillsSource.refresh()
+                        if (cloudMode) {
+                            editingSkill = null
+                            section = SettingsSection.Skills
+                        } else {
+                            // 从详情页进来的改完回详情页，但得等新快照到位再展示
+                            if (skillEditorReturn == SettingsSection.SkillDetail) {
+                                pendingSkillName = savedName
+                            }
+                            section = skillEditorReturn
+                        }
+                    },
+                    onNavigateBack = {
+                        activeSkillsSource.clearSaveState()
+                        section = skillEditorReturn
                     }
-                    section = skillEditorReturn
-                },
-                onNavigateBack = {
-                    viewModel.clearSkillSaveState()
-                    section = skillEditorReturn
-                }
-            )
+                )
+            }
 
             current == SettingsSection.SubAgentEditor -> SubAgentEditorScreen(
                 initial = editingSubAgent,
@@ -906,6 +951,9 @@ fun SettingsScreen(
             // 它的构造即触发一次全盘统计，不能提到 SettingsScreen 顶层（那样每次进设置页都会扫盘）。
             val storageViewModel: com.mini.bot.feature.settings.presentation.StorageViewModel? =
                 if (current == SettingsSection.Storage) androidx.hilt.navigation.compose.hiltViewModel() else null
+            val sponsorViewModel: com.mini.bot.feature.settings.presentation.SponsorViewModel? =
+                if (current == SettingsSection.Sponsor) androidx.hilt.navigation.compose.hiltViewModel() else null
+            val sponsorState = sponsorViewModel?.uiState?.collectAsStateWithLifecycle()?.value
             val sessionManagementViewModel: com.mini.bot.feature.settings.presentation.SessionManagementViewModel? =
                 if (current == SettingsSection.SessionManagement || current == SettingsSection.SessionDetail) {
                     androidx.hilt.navigation.compose.hiltViewModel()
@@ -949,16 +997,28 @@ fun SettingsScreen(
                 navigationIcon = {
                     // 大屏一级分区页不给返回箭头：左栏菜单随时可切，退出设置的入口在左栏顶部。
                     if (!expanded || parentSection != null) {
-                        IconButton(onClick = {
-                            val parent = parentSection
-                            if (parent != null) section = parent else onNavigateBack()
-                        }) {
+                        IconButton(
+                            enabled = !appearanceBusy,
+                            onClick = {
+                                val parent = parentSection
+                                if (parent != null) section = parent else onNavigateBack()
+                            }
+                        ) {
                             Icon(FeatherIcons.ArrowLeft, contentDescription = stringResource(R.string.common_back))
                         }
                     }
                 },
                 actions = {
                     when (current) {
+                        SettingsSection.ThemePacks -> {
+                            IconButton(onClick = { showResetAppearance = true }, enabled = !appearanceBusy) {
+                                Icon(
+                                    FeatherIcons.RotateCcw,
+                                    contentDescription = stringResource(R.string.appearance_pack_reset_title),
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                         SettingsSection.Providers -> {
                             if (providers.isNotEmpty()) {
                                 SelectionToggleAction(selectionFor(SettingsSection.Providers))
@@ -1037,7 +1097,13 @@ fun SettingsScreen(
                                 SelectionToggleAction(selectionFor(SettingsSection.Skills))
                             }
                             IconButton(onClick = {
-                                showSkillAddSheet = true
+                                if (activeCloudProfileId != null) {
+                                    editingSkill = null
+                    skillEditorReturn = SettingsSection.Skills
+                                    section = SettingsSection.SkillEditor
+                                } else {
+                                    showSkillAddSheet = true
+                                }
                             }) {
                                 Icon(
                                     FeatherIcons.Plus,
@@ -1097,6 +1163,10 @@ fun SettingsScreen(
                             }
                         }
                         SettingsSection.Plugins -> {
+                            PluginRuntimeStatusAction(
+                                status = pluginRuntimeStatus,
+                                onRefresh = pluginsViewModel::refreshRuntimeStatus
+                            )
                             IconButton(onClick = { showPluginSettingsSheet = true }) {
                                 Icon(
                                     FeatherIcons.Settings,
@@ -1146,7 +1216,7 @@ fun SettingsScreen(
                                         enabled = logViewerState.selectedFileName != null,
                                         onClick = {
                                             showLogShareMenu = false
-                                            viewModel.prepareShareCurrentLog(
+                                            logViewer.prepareShareCurrentLog(
                                                 onReady = { intent ->
                                                     context.startActivity(
                                                         Intent.createChooser(intent, context.getString(R.string.log_share_chooser))
@@ -1165,7 +1235,7 @@ fun SettingsScreen(
                                         },
                                         onClick = {
                                             showLogShareMenu = false
-                                            viewModel.prepareShareAllLogs(
+                                            logViewer.prepareShareAllLogs(
                                                 onReady = { intent ->
                                                     context.startActivity(
                                                         Intent.createChooser(intent, context.getString(R.string.log_share_chooser))
@@ -1179,7 +1249,7 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            IconButton(onClick = { viewModel.refreshLogs() }) {
+                            IconButton(onClick = { logViewer.refreshLogs() }) {
                                 Icon(
                                     FeatherIcons.RefreshCw,
                                     contentDescription = stringResource(R.string.settings_refresh_logs),
@@ -1320,6 +1390,23 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                        SettingsSection.Sponsor -> {
+                            IconButton(
+                                onClick = { sponsorViewModel?.refresh() },
+                                enabled = sponsorState?.isRefreshing != true
+                            ) {
+                                if (sponsorState?.isRefreshing == true) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        FeatherIcons.RefreshCw,
+                                        contentDescription = stringResource(R.string.sponsor_refresh),
+                                        tint = MaterialTheme.colorScheme.onBackground,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
                         SettingsSection.SessionManagement -> {
                             SelectionToggleAction(
                                 selectionFor(SettingsSection.SessionManagement),
@@ -1340,6 +1427,40 @@ fun SettingsScreen(
             when (current) {
                 // 大屏菜单已常驻左栏，右栏在没选中分区时给个占位提示
                 SettingsSection.Menu -> if (expanded) SettingsDetailPlaceholder() else menuBody()
+                SettingsSection.Appearance -> AppearanceSettingsSection(
+                    themeMode = themeMode,
+                    presetId = themePresetId,
+                    appThemePackActive = appThemePackName != null,
+                    dynamicColorEnabled = dynamicColorEnabled,
+                    activePackCount = themePackSelection.packs.values.map { it.key }.toSet().size,
+                    onModeSelected = viewModel::setThemeMode,
+                    onPresetSelected = viewModel::setThemePreset,
+                    onDynamicColorChanged = viewModel::setDynamicColorEnabled,
+                    onOpenThemePacks = { section = SettingsSection.ThemePacks }
+                )
+                SettingsSection.ThemePacks -> {
+                    val themes by viewModel.availableThemePacks.collectAsStateWithLifecycle()
+                    val loaded by viewModel.themePacksLoaded.collectAsStateWithLifecycle()
+                    val pluginNames = remember(plugins, pluginLanguageTag) {
+                        plugins.filter { it.manifest != null }.associate { it.id to it.displayName(pluginLanguageTag) }
+                    }
+                    LaunchedEffect(viewModel) { viewModel.loadThemePacks() }
+                    ThemePackSettingsSection(
+                        themes = themes,
+                        loaded = loaded,
+                        appearance = appearance,
+                        terminalTheme = terminalSettings.theme,
+                        pluginNames = pluginNames,
+                        busy = appearanceBusy,
+                        onSelectTheme = { theme, slots -> updateAppearance { viewModel.applyThemePack(theme, slots) } },
+                        onSelectAppPreset = { id -> updateAppearance { viewModel.selectAppearancePreset(id) } },
+                        onUseDynamicColor = { updateAppearance { viewModel.selectDynamicAppearance() } },
+                        onUseBuiltInIcons = { updateAppearance { viewModel.useBuiltInIcons() } },
+                        onSelectTerminalPreset = { id -> updateAppearance { viewModel.selectTerminalAppearance(id) } },
+                        onUseBuiltInEditorTheme = { updateAppearance { viewModel.useBuiltInEditorTheme() } },
+                        onSelectBackground = { usePersonal -> updateAppearance { viewModel.selectAppearanceBackground(usePersonal) } }
+                    )
+                }
                 SettingsSection.General -> GeneralSettingsSection(
                     autoRemoveStaleModels = autoRemoveStaleModels,
                     onToggleAutoRemoveStaleModels = { viewModel.setAutoRemoveStaleModels(it) },
@@ -1353,6 +1474,8 @@ fun SettingsScreen(
                     onSetMaxNetworkRetries = { viewModel.setMaxNetworkRetries(it) },
                     sftpChannelLimit = sftpChannelLimit,
                     onSetSftpChannelLimit = { viewModel.setSftpChannelLimit(it) },
+                    subagentMaxRunning = subagentMaxRunning,
+                    onSetSubagentMaxRunning = { viewModel.setSubagentMaxRunning(it) },
                     enterToSend = enterToSend,
                     onToggleEnterToSend = { viewModel.setEnterToSend(it) },
                     autoExpandReasoning = autoExpandReasoning,
@@ -1424,24 +1547,47 @@ fun SettingsScreen(
                     onBatchSetEnabled = { targets, enabled -> viewModel.setMcpServersEnabled(targets, enabled) },
                     onBatchReconnect = { names -> viewModel.reconnectMcpServers(names) }
                 )
-                SettingsSection.Skills -> SkillsSection(
-                    projectName = currentProjectName,
-                    entries = skills,
-                    selection = selectionFor(SettingsSection.Skills),
-                    deletingInProgress = skillDeleting.isNotEmpty(),
-                    onDelete = { skillToDelete = it },
-                    onOpenDetail = {
+                SettingsSection.Skills -> {
+                    LaunchedEffect(activeCloudProfileId, activeCloudWorkspaceId) {
                         selectionFor(SettingsSection.Skills).exit()
-                        selectedSkill = it
-                        section = SettingsSection.SkillDetail
-                    },
-                    onBatchDelete = { targets ->
-                        viewModel.deleteSkills(targets.map { it.name to it.scope })
-                    },
-                    onBatchSetEnabled = { targets, enabled ->
-                        viewModel.setSkillsEnabled(targets.map { it.name to it.scope }, enabled)
                     }
-                )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        SkillSourceBar(
+                            cloudMode = activeSkillsSource.isCloud,
+                            cloudLoading = activeSkillsSource.loading,
+                            cloudError = activeSkillsSource.error,
+                            containerName = activeCloudContainerName,
+                            workspaceName = activeCloudWorkspaceName,
+                            cloudContainers = cloudContainers,
+                            activeCloudProfileId = activeCloudProfileId,
+                            cloudWorkspaces = cloudWorkspaces,
+                            selectedCloudWorkspaceId = selectedCloudWorkspaceId,
+                            onSelectCloudContainer = onSelectCloudContainer,
+                            onSelectCloudWorkspace = onSelectCloudWorkspace,
+                            onRefreshCloud = activeSkillsSource::refresh,
+                        )
+                        Box(modifier = Modifier.weight(1f)) {
+                            SkillsSection(
+                                projectName = activeSkillsSource.projectName,
+                                entries = activeSkillsSource.entries,
+                                selection = selectionFor(SettingsSection.Skills),
+                                deletingInProgress = activeSkillsSource.deleting.isNotEmpty(),
+                                onDelete = { skillToDelete = it },
+                                onOpenDetail = {
+                                    selectionFor(SettingsSection.Skills).exit()
+                                    selectedSkill = it
+                                    section = SettingsSection.SkillDetail
+                                },
+                                onBatchDelete = { targets ->
+                                    activeSkillsSource.delete(targets.map { it.name to it.scope })
+                                },
+                                onBatchSetEnabled = { targets, enabled ->
+                                    activeSkillsSource.setEnabled(targets.map { it.name to it.scope }, enabled)
+                                }
+                            )
+                        }
+                    }
+                }
                 SettingsSection.Prompts -> {
                     val promptsViewModel: com.mini.bot.feature.settings.presentation.PromptsViewModel =
                         androidx.hilt.navigation.compose.hiltViewModel()
@@ -1495,7 +1641,7 @@ fun SettingsScreen(
                         entry = entry,
                         cache = skillMarkdownCache,
                         onToggle = { enabled ->
-                            viewModel.setSkillEnabled(entry.name, enabled, entry.scope)
+                            activeSkillsSource.setEnabled(entry.name, enabled, entry.scope)
                             // 同步更新详情页快照，开关立即响应
                             selectedSkill = selectedSkill?.copy(disabled = !enabled)
                         }
@@ -1553,14 +1699,10 @@ fun SettingsScreen(
                     },
                     resetState = containerReset,
                     onRestoreBuiltin = { viewModel.restoreBuiltinAlpine() },
-                    onOpenCloudDeploy = { section = SettingsSection.CloudDeploy },
                     remoteConnections = remoteConnections,
                     onReorder = { fromIndex, toIndex ->
                         viewModel.reorderContainerProfiles(fromIndex, toIndex)
                     }
-                )
-                SettingsSection.CloudDeploy -> CloudDeployScreen(
-                    onNavigateBack = { section = SettingsSection.Container }
                 )
                 SettingsSection.ContainerDownloads -> ContainerImageDownloadSection(
                     catalog = imageCatalog,
@@ -1592,15 +1734,15 @@ fun SettingsScreen(
                     current = logLevel,
                     onOpenLevelSheet = { showLogLevelSheet = true },
                     state = logViewerState,
-                    onSelectSource = { viewModel.selectLogSource(it) },
-                    onSelectFile = { viewModel.selectLogFile(it) },
-                    onDeleteFile = { viewModel.deleteLogFile(it) },
-                    onSelectLevelFilter = { viewModel.setLogLevelFilter(it) },
-                    onSelectTagFilter = { viewModel.setLogTagFilter(it) },
-                    onClearMcpFilter = { viewModel.refreshLogs(filterServerName = null) },
-                    onLoadEarlier = { viewModel.loadEarlierLogs() },
-                    onLoadAiDetail = { viewModel.loadAiBlockDetail(it) },
-                    onRefresh = { viewModel.refreshLogs(silent = true) }
+                    onSelectSource = { logViewer.selectLogSource(it) },
+                    onSelectFile = { logViewer.selectLogFile(it) },
+                    onDeleteFile = { logViewer.deleteLogFile(it) },
+                    onSelectLevelFilter = { logViewer.setLogLevelFilter(it) },
+                    onSelectTagFilter = { logViewer.setLogTagFilter(it) },
+                    onClearMcpFilter = { logViewer.refreshLogs(filterServerName = null) },
+                    onLoadEarlier = { logViewer.loadEarlierLogs() },
+                    onLoadAiDetail = { logViewer.loadAiBlockDetail(it) },
+                    onRefresh = { logViewer.refreshLogs(silent = true) }
                 )
                 SettingsSection.Permissions -> PermissionsSection(
                     projectName = currentProjectName,
@@ -1684,7 +1826,11 @@ fun SettingsScreen(
                     devRootPath = pluginsViewModel.devRootPath,
                     refreshing = pluginsRefreshing,
                     devRefreshing = pluginDevRefreshing,
-                    onRefresh = pluginsViewModel::refresh,
+                    onRefresh = {
+                        pluginsViewModel.refresh()
+                        pluginsViewModel.refreshRuntimeStatus()
+                    },
+                    onRefreshRuntimeStatus = pluginsViewModel::refreshRuntimeStatus,
                     onRefreshDevProjects = pluginsViewModel::refreshDevProjects,
                     onOpenDevDetail = {
                         selectedDevProject = it
@@ -1730,18 +1876,25 @@ fun SettingsScreen(
                         },
                         dependencyState = pluginDependencyStates[plugin.id],
                         onPrepareDependencies = { pluginsViewModel.prepareDependencies(plugin.id) },
+                        languageServerInstallStates = pluginLanguageServerInstallStates,
+                        onInstallLanguageServer = { localId ->
+                            pluginsViewModel.installLanguageServer(plugin.id, localId)
+                        },
                         shizukuGranted = plugin.id in shizukuGrantedPluginIds,
                         shizukuState = shizukuState,
                         onSetShizukuGranted = { pluginsViewModel.setShizukuGranted(plugin, it) },
                         overlayGranted = plugin.id in overlayGrantedPluginIds,
                         onSetOverlayGranted = { pluginsViewModel.setOverlayGranted(plugin, it) },
                         backupGranted = plugin.id in backupGrantedPluginIds,
-                        onSetBackupGranted = { pluginsViewModel.setBackupGranted(plugin, it) }
+                        onSetBackupGranted = { pluginsViewModel.setBackupGranted(plugin, it) },
+                        chatDisplayGrants = chatDisplayGrants,
+                        onSetChatDisplayGranted = { pluginsViewModel.setChatDisplayGranted(plugin, it) }
                     )
                 }
                 SettingsSection.PluginStoreDetail -> selectedStoreItem?.let { item ->
                     PluginStoreDetailSection(
                         item = item,
+                        installState = pluginImportState,
                         onShowPreview = pluginsViewModel::showPreview
                     )
                 }
@@ -1753,6 +1906,7 @@ fun SettingsScreen(
                         onInstall = { pluginsViewModel.installDevProject(project) }
                     )
                 }
+                SettingsSection.Sponsor -> sponsorViewModel?.let { SponsorSectionHost(viewModel = it) }
                 SettingsSection.About -> AboutSection(
                     updateCheckEnabled = updateCheckEnabled,
                     updateCheckChannel = updateCheckChannel,
@@ -1824,7 +1978,7 @@ fun SettingsScreen(
                 {
                     showMcpDialog = false
                     logReturnSection = SettingsSection.Mcp
-                    viewModel.refreshLogs(filterServerName = existing.server.name)
+                    logViewer.refreshLogs(filterServerName = existing.server.name)
                     section = SettingsSection.Log
                 }
             },
@@ -1884,18 +2038,6 @@ fun SettingsScreen(
         )
     }
 
-    if (showThemeSheet) {
-        ThemeSelectionSheet(
-            selected = themeMode,
-            selectedPresetId = themePresetId,
-            dynamicColorEnabled = dynamicColorEnabled,
-            onSelected = { viewModel.setThemeMode(it) },
-            onPresetSelected = { viewModel.setThemePreset(it) },
-            onDynamicColorChanged = { viewModel.setDynamicColorEnabled(it) },
-            onDismiss = { showThemeSheet = false }
-        )
-    }
-
     if (showTerminalSettingsSheet) {
         TerminalSettingsSheet(
             settings = terminalSettings,
@@ -1933,6 +2075,23 @@ fun SettingsScreen(
             selected = selectedImageSource,
             onSelected = { viewModel.setImageSource(it) },
             onDismiss = { showImageSourceSheet = false }
+        )
+    }
+
+    if (showResetAppearance && section == SettingsSection.ThemePacks) {
+        AlertDialog(
+            onDismissRequest = { showResetAppearance = false },
+            title = { Text(stringResource(R.string.appearance_pack_reset_title)) },
+            text = { Text(stringResource(R.string.appearance_pack_reset_confirm)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showResetAppearance = false
+                    updateAppearance(R.string.appearance_pack_reset_failed) { viewModel.resetAppearanceSources() }
+                }) { Text(stringResource(R.string.common_reset)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetAppearance = false }) { Text(stringResource(R.string.common_cancel)) }
+            }
         )
     }
 
@@ -1996,7 +2155,7 @@ fun SettingsScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    viewModel.clearLogs(currentSourceOnly = currentOnly)
+                    logViewer.clearLogs(currentSourceOnly = currentOnly)
                     clearLogsConfirmCurrentOnly = null
                     Toast.makeText(context, R.string.log_cleared, Toast.LENGTH_SHORT).show()
                 }) {
@@ -2015,7 +2174,7 @@ fun SettingsScreen(
     }
 
     skillToDelete?.let { target ->
-        val deleting = target.name in skillDeleting
+        val deleting = target.name in activeSkillsSource.deleting
         // 删除进行中保持弹窗（转圈），完成后才关闭，避免无反馈地“突然消失”。
         var deleteStarted by remember(target) { mutableStateOf(false) }
         LaunchedEffect(deleteStarted, deleting) {
@@ -2030,7 +2189,7 @@ fun SettingsScreen(
                     enabled = !deleting,
                     onClick = {
                         deleteStarted = true
-                        viewModel.deleteSkill(target.name, target.scope)
+                        activeSkillsSource.delete(target.name, target.scope)
                     }
                 ) {
                     if (deleting) {
@@ -2273,285 +2432,6 @@ private fun SettingsDetailPlaceholder() {
     }
 }
 
-/** 设置首页：每个分区一个可点击的二级菜单入口。 */
-@Composable
-internal fun SettingsMenu(
-    scrollState: ScrollState,
-    themeMode: AppThemeMode,
-    themePresetId: String?,
-    dynamicColorEnabled: Boolean,
-    terminalSettings: TerminalSettings,
-    currentLanguageDisplayName: String,
-    backgroundImagePath: String?,
-    backgroundAlpha: Float,
-    onOpenThemeSheet: () -> Unit,
-    onOpenTerminalSettingsSheet: () -> Unit,
-    onOpenBackgroundSheet: () -> Unit,
-    onOpenLanguageSheet: () -> Unit,
-    onOpenManual: () -> Unit,
-    onRerunOnboarding: () -> Unit,
-    pluginPages: List<PluginPage>,
-    onOpenPluginPage: (PluginPage) -> Unit,
-    onOpen: (SettingsSection) -> Unit
-) {
-    val pluginLanguageTag = currentLanguageTag()
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(horizontal = Spacing.lg)
-            .padding(bottom = Spacing.xl),
-        verticalArrangement = Arrangement.spacedBy(Spacing.sm)
-    ) {
-        // ── 通用设置 ──
-        SettingsGroupHeader(text = stringResource(R.string.settings_category_general))
-        SettingsGroup {
-            SettingsRow(
-                icon = FeatherIcons.Sliders,
-                title = stringResource(SettingsSection.General.titleRes),
-                onClick = { onOpen(SettingsSection.General) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Moon,
-                title = stringResource(R.string.settings_theme_title),
-                onClick = onOpenThemeSheet,
-                trailing = {
-                    val colorLabel = if (dynamicColorEnabled && isDynamicColorSupported) {
-                        stringResource(R.string.theme_dynamic_color)
-                    } else {
-                        stringResource(AppThemePreset.findById(themePresetId).nameRes)
-                    }
-                    Text(
-                        text = "${stringResource(themeMode.labelRes)} · $colorLabel",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.semanticColors.subtleText
-                    )
-                }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Terminal,
-                title = stringResource(R.string.terminal_settings_title),
-                onClick = onOpenTerminalSettingsSheet,
-                trailing = {
-                    Text(
-                        text = stringResource(terminalSettings.theme.nameRes),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.semanticColors.subtleText
-                    )
-                }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Image,
-                title = stringResource(R.string.settings_background_image),
-                onClick = onOpenBackgroundSheet,
-                trailing = {
-                    Text(
-                        text = if (backgroundImagePath != null) "${BackgroundSettingsRepository.alphaToSlider(backgroundAlpha).toInt()}%"
-                        else stringResource(R.string.settings_background_image_none),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.semanticColors.subtleText
-                    )
-                }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Globe,
-                title = stringResource(R.string.settings_language),
-                onClick = onOpenLanguageSheet,
-                trailing = {
-                    Text(
-                        text = currentLanguageDisplayName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.semanticColors.subtleText
-                    )
-                }
-            )
-            PluginSettingsRows(pluginPages, PluginUiSlots.SETTINGS_GENERAL, pluginLanguageTag, onOpenPluginPage)
-        }
-
-        // ── AI 配置 ──
-        SettingsGroupHeader(text = stringResource(R.string.settings_category_ai))
-        SettingsGroup {
-            SettingsRow(
-                icon = FeatherIcons.Cloud,
-                title = stringResource(SettingsSection.Providers.titleRes),
-                onClick = { onOpen(SettingsSection.Providers) },
-                modifier = Modifier.onboardingTarget(OnboardingStep.CONFIG_PROVIDER)
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Cpu,
-                title = stringResource(SettingsSection.DefaultModels.titleRes),
-                onClick = { onOpen(SettingsSection.DefaultModels) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Box,
-                title = stringResource(SettingsSection.Mcp.titleRes),
-                onClick = { onOpen(SettingsSection.Mcp) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Book,
-                title = stringResource(SettingsSection.Skills.titleRes),
-                onClick = { onOpen(SettingsSection.Skills) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Users,
-                title = stringResource(SettingsSection.SubAgents.titleRes),
-                onClick = { onOpen(SettingsSection.SubAgents) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Package,
-                title = stringResource(SettingsSection.Plugins.titleRes),
-                onClick = { onOpen(SettingsSection.Plugins) },
-                trailing = {
-                    McpPill(
-                        text = stringResource(R.string.common_beta),
-                        textColor = MaterialTheme.colorScheme.primary,
-                        backgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                    )
-                }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(SettingsSection.Prompts.titleRes),
-                onClick = { onOpen(SettingsSection.Prompts) }
-            )
-            PluginSettingsRows(pluginPages, PluginUiSlots.SETTINGS_AI, pluginLanguageTag, onOpenPluginPage)
-        }
-
-        // ── 运行环境 ──
-        SettingsGroupHeader(text = stringResource(R.string.settings_category_environment))
-        SettingsGroup {
-            SettingsRow(
-                icon = FeatherIcons.HardDrive,
-                title = stringResource(SettingsSection.Container.titleRes),
-                onClick = { onOpen(SettingsSection.Container) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Globe,
-                title = stringResource(SettingsSection.Proxy.titleRes),
-                onClick = { onOpen(SettingsSection.Proxy) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Server,
-                title = stringResource(SettingsSection.RemoteServers.titleRes),
-                onClick = { onOpen(SettingsSection.RemoteServers) }
-            )
-            PluginSettingsRows(pluginPages, PluginUiSlots.SETTINGS_ENVIRONMENT, pluginLanguageTag, onOpenPluginPage)
-        }
-
-        // ── 权限与后台 ──
-        SettingsGroupHeader(text = stringResource(R.string.settings_category_permissions))
-        SettingsGroup {
-            SettingsRow(
-                icon = FeatherIcons.Lock,
-                title = stringResource(SettingsSection.Permissions.titleRes),
-                onClick = { onOpen(SettingsSection.Permissions) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Shield,
-                title = stringResource(SettingsSection.AppPermissions.titleRes),
-                onClick = { onOpen(SettingsSection.AppPermissions) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.RefreshCw,
-                title = stringResource(SettingsSection.BackgroundRun.titleRes),
-                onClick = { onOpen(SettingsSection.BackgroundRun) }
-            )
-            PluginSettingsRows(pluginPages, PluginUiSlots.SETTINGS_PERMISSIONS, pluginLanguageTag, onOpenPluginPage)
-        }
-
-        // ── 数据与诊断 ──
-        SettingsGroupHeader(text = stringResource(R.string.settings_category_data))
-        SettingsGroup {
-            SettingsRow(
-                icon = FeatherIcons.MessageSquare,
-                title = stringResource(SettingsSection.SessionManagement.titleRes),
-                onClick = { onOpen(SettingsSection.SessionManagement) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.BarChart2,
-                title = stringResource(SettingsSection.TokenStats.titleRes),
-                onClick = { onOpen(SettingsSection.TokenStats) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.PieChart,
-                title = stringResource(SettingsSection.Storage.titleRes),
-                onClick = { onOpen(SettingsSection.Storage) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Save,
-                title = stringResource(SettingsSection.Backup.titleRes),
-                onClick = { onOpen(SettingsSection.Backup) }
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.FileText,
-                title = stringResource(SettingsSection.Log.titleRes),
-                onClick = { onOpen(SettingsSection.Log) }
-            )
-            PluginSettingsRows(pluginPages, PluginUiSlots.SETTINGS_DATA, pluginLanguageTag, onOpenPluginPage)
-        }
-
-        // ── 帮助与关于 ──
-        SettingsGroupHeader(text = stringResource(R.string.settings_category_help))
-        SettingsGroup {
-            SettingsRow(
-                icon = FeatherIcons.BookOpen,
-                title = stringResource(R.string.settings_user_guide),
-                onClick = onOpenManual
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Zap,
-                title = stringResource(R.string.settings_rerun_onboarding),
-                onClick = onRerunOnboarding
-            )
-            SettingsDivider()
-            SettingsRow(
-                icon = FeatherIcons.Info,
-                title = stringResource(SettingsSection.About.titleRes),
-                onClick = { onOpen(SettingsSection.About) }
-            )
-            PluginSettingsRows(pluginPages, PluginUiSlots.SETTINGS_HELP, pluginLanguageTag, onOpenPluginPage)
-        }
-    }
-
-}
-
-/** 插件槽位入口行：按槽位追加到对应分组末尾。 */
-@Composable
-private fun PluginSettingsRows(
-    pages: List<PluginPage>,
-    slot: String,
-    languageTag: String,
-    onOpen: (PluginPage) -> Unit
-) {
-    pages.filter { it.slot == slot }.forEach { page ->
-        SettingsDivider()
-        SettingsRow(
-            icon = pluginPageIcon(page.icon),
-            title = page.title.resolve(languageTag),
-            onClick = { onOpen(page) }
-        )
-    }
-}
-
 /** 导入结果弹窗：导入中显示转圈；完成时展示成功数量与逐个跳过原因（整体失败则直接报错误）。 */
 @Composable
 private fun SkillImportResultDialog(state: SkillImportState, onDismiss: () -> Unit) {
@@ -2616,4 +2496,197 @@ private fun SkillImportError.messageRes(): Int = when (this) {
     SkillImportError.INVALID_ARCHIVE -> R.string.skills_import_error_invalid_archive
     SkillImportError.UNSUPPORTED_FILE -> R.string.skills_import_error_unsupported_file
     SkillImportError.IO_FAILED -> R.string.skills_import_error_io
+}
+
+/**
+ * 技能页的数据源切换条：本地容器与云端容器共用一个页面，切换时清空旧选择并重新读取。
+ * 云端只负责切换容器/工作区，技能的增删改禁用仍走同一个 [SkillsSection] 和详情/编辑页。
+ */
+@Composable
+private fun SkillSourceBar(
+    cloudMode: Boolean,
+    cloudLoading: Boolean,
+    cloudError: String?,
+    containerName: String,
+    workspaceName: String,
+    cloudContainers: List<com.mini.bot.feature.cloud.data.CloudContainer>,
+    activeCloudProfileId: String? = null,
+    cloudWorkspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace>,
+    selectedCloudWorkspaceId: String?,
+    onSelectCloudContainer: (String?, String) -> Unit,
+    onSelectCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace) -> Unit,
+    onRefreshCloud: () -> Unit,
+) {
+    var showContainerPicker by remember { mutableStateOf(false) }
+    var showWorkspacePicker by remember { mutableStateOf(false) }
+    val currentName = if (cloudMode) {
+        containerName.ifBlank { stringResource(R.string.skills_source_cloud) }
+    } else {
+        stringResource(R.string.skills_source_local)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.lg, vertical = Spacing.xs),
+        verticalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = { onSelectCloudContainer(null, "") },
+                contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.skills_source_local),
+                    color = if (!cloudMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (!cloudMode) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
+            TextButton(
+                onClick = { showContainerPicker = true },
+                contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)
+            ) {
+                Text(
+                    text = currentName,
+                    color = if (cloudMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (cloudMode) FontWeight.SemiBold else FontWeight.Normal
+                )
+            }
+            if (cloudMode) {
+                TextButton(
+                    onClick = { showWorkspacePicker = true },
+                    contentPadding = PaddingValues(horizontal = Spacing.sm, vertical = 0.dp)
+                ) {
+                    Text(
+                        text = workspaceName.ifBlank { stringResource(R.string.workspace_select) },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onRefreshCloud, enabled = !cloudLoading) {
+                    if (cloudLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            FeatherIcons.RefreshCw,
+                            contentDescription = stringResource(R.string.file_browser_refresh),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            text = if (cloudMode) {
+                stringResource(R.string.skills_source_scope, "$containerName / $workspaceName")
+            } else {
+                stringResource(R.string.skills_source_isolation_hint)
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        cloudError?.takeIf { cloudMode }?.let { message ->
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+
+    if (showContainerPicker) {
+        AlertDialog(
+            onDismissRequest = { showContainerPicker = false },
+            title = { Text(stringResource(R.string.skills_source_container_title)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    TextButton(
+                        onClick = {
+                            showContainerPicker = false
+                            onSelectCloudContainer(null, "")
+                        }
+                    ) { Text(stringResource(R.string.skills_source_local)) }
+                    if (cloudContainers.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.skills_source_no_cloud),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        cloudContainers.forEach { container ->
+                            TextButton(
+                                onClick = {
+                                    showContainerPicker = false
+                                    onSelectCloudContainer(container.profile.id, container.profile.name)
+                                }
+                            ) {
+                                Text(
+                                    text = container.profile.name.ifBlank { container.profile.id },
+                                    color = if (container.profile.id == activeCloudProfileId) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showContainerPicker = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+
+    if (showWorkspacePicker) {
+        AlertDialog(
+            onDismissRequest = { showWorkspacePicker = false },
+            title = { Text(stringResource(R.string.skills_source_workspace_title)) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (cloudWorkspaces.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.chat_select_workspace_first),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        cloudWorkspaces.forEach { workspace ->
+                            TextButton(
+                                onClick = {
+                                    showWorkspacePicker = false
+                                    onSelectCloudWorkspace(workspace)
+                                }
+                            ) {
+                                Text(
+                                    text = workspace.name.ifBlank { workspace.id },
+                                    color = if (workspace.id == selectedCloudWorkspaceId) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showWorkspacePicker = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
 }

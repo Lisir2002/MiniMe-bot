@@ -7,6 +7,7 @@
 - **永远使用中文回复。**
 - 文件读写用已有的文件工具，不用 `cat` / `sed` / `echo >` 代替。
 - Android 应用：Kotlin + Compose + Hilt + Coroutines/Flow，模块 `:app` / `:terminal-emulator` / `:terminal-view`。
+- **按功能归属放代码**：页面入口负责导航、生命周期和状态接线；独立页面、弹层和渲染逻辑放在对应功能组件；业务状态和操作由对应功能持有，同一状态只保留一个所有者。修改超过 1,500 行的源码时，代码审查要确认新增逻辑确实属于该文件，否则优先放入对应功能文件。行数仅作审查提醒，不作 CI 门槛，不按行数机械拆分。
 - **优先使用项目自定义组件（硬规则）**：
   - **输入框**：优先使用 `core/ui/AppTextField.kt`（及其配套配色 `appTextFieldColors()`、弹窗专用 `dialogTextFieldColors()`），禁止在业务页面无故裸写带有长下划线的原生 `TextField`，禁止在各模块私自重复包装 OutlinedTextField。
   - **开关**：一律使用 `core/ui/AppSwitch.kt`，禁止使用原生 M3 `Switch`。
@@ -56,9 +57,9 @@ feature-based 分层 + DDD。入口 `AIEditorApp` 初始化日志 / 保活、MCP
 
 ### 插件系统（预览）
 
-- **安装与清单**：`PluginManager` 校验 `.zip` 与 `plugin.json`，包 / 数据装在容器 `~/.minibot/plugins`，安装记录在宿主 `filesDir/plugin-registry.json`；字段以 `PluginManifest.kt` 为准，`PluginApi.VERSION`（当前 1.0.0）不兼容直接拒绝。**改插件 API 必须同步改 `plugins/sdk` 与页面 SDK（`app/src/main/assets/plugin-ui/minibot.js` / `minibot-ui-vue.js`）。** 插件贡献包括技能、子代理、工作区工具、槽位页面（`uiEntries`）、AI 工具、hooks、MCP、OpenAI 兼容提供商、外部会话源（`sessionSources`）、Shizuku、系统浮层、备份扩展、模型句柄与配置页。
+- **安装与清单**：`PluginManager` 校验 `.zip` 与 `plugin.json`，包 / 数据装在容器 `~/.minibot/plugins`，安装记录在宿主 `filesDir/plugin-registry.json`；字段以 `PluginManifest.kt` 为准，`PluginApi.VERSION`（当前 1.1.0）不兼容直接拒绝。**改插件 API 必须同步改 `plugins/sdk` 与页面 SDK（`app/src/main/assets/plugin-ui/minibot.js` / `minibot-ui-vue.js`）。** 插件贡献包括技能、子代理、工作区工具、槽位页面（`uiEntries`）、AI 工具、hooks、MCP、OpenAI 兼容提供商、外部会话源（`sessionSources`）、Shizuku、系统浮层、备份扩展、模型句柄与配置页。
 - **运行时**：`PluginRuntimeManager` 在本地容器内以子进程运行 `runtime.entry`（JavaScript / Python），工具与 hooks 通过 JSON-RPC 调宿主；`PluginToolManager` 把生效插件的工具注册进 `ToolRegistry`，`PluginHookDispatcher` 派发 `app.started`、工具前后、HTTP、审批与备份等 hooks。
-- **商店标签（分类）**：`PluginTags`（`data/index/PluginIndexModels.kt`）固定 8 类 —— `provider` / `tool` / `skill` / `agent` / `mcp` / `ui` / `integration` / `other`；每个插件最多 4 个且不可重复；增删分类必须同步 `PluginIndexParser`、`plugin-index/schema/index.schema.json` 与索引 README。
+- **商店标签（分类）**：`PluginTags`（`data/index/PluginIndexModels.kt`）固定 9 类 —— `provider` / `tool` / `skill` / `agent` / `mcp` / `ui` / `integration` / `editor` / `other`；每个插件最多 4 个且不可重复；增删分类必须同步 `PluginIndexParser`、`plugin-index/schema/index.schema.json` 与索引 README。
 - **页面与浮层**：插件页面是 WebView HTML，经 `presentation/PluginWebBridge` 与 `assets/plugin-ui/minibot.js`（Vue 组件库 `minibot-ui-vue.js`）访问宿主能力；`overlay/` 管理可拖拽 / 吸附的系统浮层。SSH 模式下插件仍只在手机端运行；插件进程与 Bash 同级，宿主路径限制见 `PluginHostPaths`。
 - **仓库目录**：`plugins/`（共享 SDK、示例 `samples/`、独立模板 `template/` 与 TypeScript 构建脚本，`npm --prefix plugins run build:plugins`）随主仓库提交；`plugin-index/`、`plugin-official/`、`plugin-packages/` 被 `.gitignore` 忽略，分别是独立索引仓库、官方插件源码与 `scripts/package-plugins.py` 生成的打包产物，不要提交进主仓库。
 
@@ -89,6 +90,7 @@ Room（`feature/agent/data/local/database/AgentDatabase.kt` + 各 DAO），迁�
 - **功能或工具变化 → 检查 `docs-site/docs/`** 是否有使用文档要更新。
 - **UI 变化（新增页面、改交互、调布局、改文案）→ 必须更新 `docs-site/docs/`**；新增文档页同步加进 `docs-site/.vitepress/config.ts` 侧栏与 `docs-site/docs/guide/overview.md` 索引。
 - **插件 API 变更 → 必须同步改 SDK（硬规则）**：只要改动 `PluginApi.VERSION`、`plugin.json` 清单字段、宿主桥 / `host.*` 接口、hook 事件或页面组件/事件，就必须同步修改 `plugins/sdk`（运行时 `src/index.ts`、进程侧类型 `types/host.d.ts`、页面类型 `types/minibot.d.ts` / `types/minibot-vue.d.ts`）与 `app/src/main/assets/plugin-ui/minibot.js` / `minibot-ui-vue.js`，并同步 `docs-site/docs/advanced/plugin/` 与 `plugins/samples/`；不允许只改宿主实现、不改 SDK。改 `plugin-index` 的 `tags` 枚举或 `PluginTags` 时，同时更新 `PluginIndexParser`、`index.schema.json` 与索引 `README.md`。**删宿主 `host.*` 方法时不能直接从 `HostMethodMap` 删**：先搬进 `plugins/sdk/types/host.d.ts` 的 `DeprecatedHostMethodMap`（填 `replacedBy` / `removedIn`）、宿主保留分支过渡一版，下个小版本再真删；只有 `hostCall` 的 `@deprecated` 重载能让存量调用拿到删除线，给属性加 JSDoc 无效（`keyof` 会丢符号标记）。`plugin-packages/*.zip` 由 `python3 scripts/package-plugins.py` 生成，禁止手改。
+- **插件版本号只在发版时提升**：开发阶段新增清单字段、宿主桥或贡献类型时，`PluginApi.VERSION` 与 `plugins/schema/check-manifests.cjs` 的 `HOST_API_VERSION` 保持当前已发布版本，不随开发中的改动递增；发版时再统一提升，并同步 SDK、schema、文档与样例的 `engines.pluginApi` 范围。
 - **用户可见中文文案 → 必须进双语 strings.xml**：写入 `values/strings.xml`（中文）与 `values-en/strings.xml`（英文），代码用 `stringResource(R.string.xxx)` 引用。**禁止在 `.kt` 中硬编码中文 UI 文案。** 命名用语义化英文小写下划线，跨页面复用的加 `common_` 前缀。
 - **提供商预设只在仓库数据文件维护**：新增或调整内置 AI 供应商，**只改 `data/providers.json`**（App 启动时从仓库动态拉取的源）；**不要**同步改 `app/src/main/assets/providers.json`（内置兜底快照，随发版固化）与 `docs-site/` 文档。
 - **容器镜像目录由脚本生成，禁止手改**：`data/container-images.json` 由 CI（`sync-container-images.yml`，每日）跑 `scripts/sync-container-images.py` 抓上游生成后发布到 `data` 分支；`app/src/main/assets/container-images.json` 是内置兜底快照，**发版前用同一脚本刷新**（`python3 scripts/sync-container-images.py --out app/src/main/assets/container-images.json`）——它承载离线可用的版本号与 SHA-256 校验和，与 providers 快照「不维护」的策略刻意不同。要增删发行版或改镜像源，改脚本里的配置或 `sources` 表，不要改生成结果。

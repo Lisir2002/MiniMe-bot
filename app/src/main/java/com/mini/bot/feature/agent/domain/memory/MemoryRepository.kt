@@ -1,21 +1,19 @@
 package com.mini.bot.feature.agent.domain.memory
 
 import com.mini.bot.feature.agent.domain.container.ContainerInstaller
-import com.mini.bot.feature.settings.data.repository.ExecutionModeHolder
-import com.mini.bot.feature.workspace.domain.ProjectMiniBotRoot
+import com.mini.bot.feature.workspace.domain.ProjectAicodeRoot
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class MemoryRepository @Inject constructor(
     private val globalMemorySource: GlobalMemorySource,
-    private val executionModeHolder: ExecutionModeHolder,
     private val containerInstaller: ContainerInstaller,
-    private val projectMiniBotRoot: ProjectMiniBotRoot
+    private val projectAicodeRoot: ProjectAicodeRoot
 ) {
-    /** 按当前会话 projectRoot 创建项目级数据源（内部按执行模式决定存储位置）。 */
+    /** 按当前会话 projectRoot 创建项目级数据源（存储位置按当前/绑定后端决定）。 */
     private fun projectSource(projectRoot: String) =
-        ProjectMemorySource(projectRoot, executionModeHolder, containerInstaller, projectMiniBotRoot)
+        ProjectMemorySource(projectRoot, containerInstaller, projectAicodeRoot)
 
     /** 扫描并聚合全局和项目级的 memory。同名 memory 项目级优先。 */
     fun listMemories(projectRoot: String?): List<Memory> {

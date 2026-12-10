@@ -167,7 +167,7 @@
         });
       }
     },
-    // 监听插件进程与宿主事件；返回取消订阅函数。
+    // 宿主状态事件是变更通知；页面首次显示或恢复时仍应查询当前状态。
     events: {
       on: function (handler) {
         if (typeof handler !== 'function') return function () {};
@@ -622,14 +622,9 @@
       });
       try {
         window.dispatchEvent(new CustomEvent('minibot:theme', { detail: variables || {} }));
-        // 上游插件监听的是旧事件名，两个事件同时派发。
-        window.dispatchEvent(new CustomEvent('aicode:theme', { detail: variables || {} }));
       } catch (e) {
         // 旧 WebView 不支持 CustomEvent 时忽略。
       }
     }
   };
-
-  // 上游插件页仍从 window.aicode 调用宿主接口，保留同一对象的别名。
-  window.aicode = window.minibot;
 })();

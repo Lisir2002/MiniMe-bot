@@ -1,13 +1,11 @@
 package com.mini.bot.feature.settings.presentation
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mini.bot.core.net.AppProxy
-import com.mini.bot.core.util.AILogger
 import com.mini.bot.core.util.ApkInstaller
 import com.mini.bot.core.util.FileLogger
 import com.mini.bot.core.util.LogLevel
@@ -83,6 +81,7 @@ import com.mini.bot.feature.settings.data.repository.ExecutionModeHolder
 import com.mini.bot.feature.settings.data.repository.ExecutionModeRepository
 import com.mini.bot.feature.settings.data.repository.GeneralSettingsRepository
 import com.mini.bot.feature.settings.data.repository.DEFAULT_SFTP_CHANNEL_LIMIT
+import com.mini.bot.feature.settings.data.repository.DEFAULT_SUBAGENT_MAX_RUNNING
 import com.mini.bot.feature.settings.data.repository.AgentSoundSettingsRepository
 import com.mini.bot.feature.settings.data.repository.KeepaliveSettingsRepository
 import com.mini.bot.feature.settings.data.repository.LiveNotificationSettingsRepository
@@ -95,6 +94,8 @@ import com.mini.bot.feature.settings.data.repository.ScreenOnSettingsRepository
 import com.mini.bot.feature.settings.data.repository.LinkOpenMode
 import com.mini.bot.feature.settings.data.repository.StartupSessionMode
 import com.mini.bot.feature.settings.data.repository.ThemeSettingsRepository
+import com.mini.bot.feature.settings.data.repository.AppearanceConfiguration
+import com.mini.bot.feature.settings.data.repository.ThemePackRepository
 import com.mini.bot.feature.settings.data.repository.ToolSafetySettingsRepository
 import com.mini.bot.feature.settings.data.repository.BackgroundSettingsRepository
 import com.mini.bot.feature.settings.data.repository.ImageGenModelSettingsRepository
@@ -113,6 +114,10 @@ import com.mini.bot.feature.settings.domain.service.ProviderDashboardRunner
 import com.mini.bot.feature.settings.domain.model.ProviderType
 import com.mini.bot.feature.settings.domain.model.ProxyType
 import com.mini.bot.R
+import com.mini.bot.core.theme.ThemePackSlot
+import com.mini.bot.feature.editor.data.lsp.LspLocalRuntime
+import com.mini.bot.feature.plugin.domain.PluginManager
+import com.mini.bot.feature.plugin.domain.PluginTheme
 import com.mini.bot.feature.settings.domain.repository.AIProviderRepository
 import com.mini.bot.feature.terminal.data.repository.TerminalSettings
 import com.mini.bot.feature.terminal.data.repository.TerminalSettingsRepository
@@ -128,12 +133,14 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 
 sealed class FetchState {
@@ -373,6 +380,8 @@ class SettingsViewModel @Inject constructor(
     private val modelMetadataService: ModelMetadataService,
     private val logSettingsRepository: LogSettingsRepository,
     private val themeSettingsRepository: ThemeSettingsRepository,
+    private val themePacks: ThemePackRepository,
+    private val pluginManager: PluginManager,
     private val backgroundSettingsRepository: BackgroundSettingsRepository,
     private val keepaliveSettingsRepository: KeepaliveSettingsRepository,
     private val screenOnSettingsRepository: ScreenOnSettingsRepository,
@@ -408,7 +417,7 @@ class SettingsViewModel @Inject constructor(
     private val executionBackendSwitchCoordinator: ExecutionBackendSwitchCoordinator,
     private val remoteSshConnection: RemoteSshConnection,
     private val remoteRepository: RemoteRepository,
-    private val chatSessionDao: ChatSessionDao,
+    chatSessionDao: ChatSessionDao,
     private val llmCallRecordDao: LlmCallRecordDao,
     private val modelCostCalculator: ModelCostCalculator,
     private val updateCheckSettingsRepository: UpdateCheckSettingsRepository,
@@ -417,7 +426,8 @@ class SettingsViewModel @Inject constructor(
     private val apkVerifier: ApkVerifier,
     private val providerDashboardRunner: ProviderDashboardRunner,
     private val terminalSettingsRepository: TerminalSettingsRepository,
-    private val proxySettingsRepository: ProxySettingsRepository
+    private val proxySettingsRepository: ProxySettingsRepository,
+    private val lspLocalRuntime: LspLocalRuntime
 ) : ViewModel() {
     private companion object {
         /** 正式包的 applicationId：只有它能应用内覆盖安装 GitHub Releases 里的包。 */
@@ -548,11 +558,7 @@ class SettingsViewModel @Inject constructor(
     private val _logLevel = MutableStateFlow(LogLevel.VERBOSE)
     val logLevel: StateFlow<LogLevel> = _logLevel.asStateFlow()
 
-    private val _logViewerState = MutableStateFlow(LogViewerUiState())
-    val logViewerState: StateFlow<LogViewerUiState> = _logViewerState.asStateFlow()
-    private var logLoadJob: Job? = null
-    @Volatile
-    private var lastLoadedLogSignature: String? = null
+    internal val logViewer = SettingsLogViewer(context, chatSessionDao, viewModelScope)
 
     private val _updateCheckState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
     val updateCheckState: StateFlow<UpdateCheckUiState> = _updateCheckState.asStateFlow()
@@ -609,6 +615,9 @@ class SettingsViewModel @Inject constructor(
     private val _sftpChannelLimit = MutableStateFlow(DEFAULT_SFTP_CHANNEL_LIMIT)
     val sftpChannelLimit: StateFlow<Int> = _sftpChannelLimit.asStateFlow()
 
+    private val _subagentMaxRunning = MutableStateFlow(DEFAULT_SUBAGENT_MAX_RUNNING)
+    val subagentMaxRunning: StateFlow<Int> = _subagentMaxRunning.asStateFlow()
+
     private val _enterToSend = MutableStateFlow(false)
     val enterToSend: StateFlow<Boolean> = _enterToSend.asStateFlow()
 
@@ -641,6 +650,13 @@ class SettingsViewModel @Inject constructor(
 
     private val _dynamicColorEnabled = MutableStateFlow(false)
     val dynamicColorEnabled: StateFlow<Boolean> = _dynamicColorEnabled.asStateFlow()
+
+    internal val appearance = themePacks.appearanceFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppearanceConfiguration.Default)
+    internal val availableThemePacks = pluginManager.plugins
+        .map { installed -> installed.filter { it.isActive }.flatMap { it.content.themes }.sortedBy { it.spec.name } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    internal val themePacksLoaded = pluginManager.isLoaded
 
     /** 全局自定义背景图文件路径（null=未设置），供设置弹窗展示与预览。 */
     private val _backgroundImagePath = MutableStateFlow<String?>(null)
@@ -821,6 +837,20 @@ class SettingsViewModel @Inject constructor(
 
     /** 远程 SSH 连接状态，供 UI 显示指示器。 */
     val connectionState: StateFlow<ConnectionState> = remoteSshConnection.connectionState
+
+    /** 顶栏连接失败时的「重连」：立即尝试一次，失败后保持 FAILED 供再次点击。 */
+    fun reconnectSsh() {
+        remoteSshConnection.clearHostKeyDismissal()
+        viewModelScope.launch {
+            try {
+                remoteSshConnection.tryReconnectIfDisconnected()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                FileLogger.w("SettingsViewModel", "手动重连 SSH 失败", e)
+            }
+        }
+    }
 
     /** Token 统计：当前选中的统计周期。 */
     private val _tokenStatsPeriod = MutableStateFlow(TokenStatsPeriod.LAST_7_DAYS)
@@ -1044,6 +1074,12 @@ class SettingsViewModel @Inject constructor(
             launch {
                 generalSettingsRepository.sftpChannelLimitFlow.collectLatest {
                     _sftpChannelLimit.value = it
+                }
+            }
+
+            launch {
+                generalSettingsRepository.subagentMaxRunningFlow.collectLatest {
+                    _subagentMaxRunning.value = it
                 }
             }
 
@@ -1899,8 +1935,8 @@ class SettingsViewModel @Inject constructor(
     // ── 检查更新 ──
 
     /**
-     * 检查更新。手动模式（关于页点击）不受开关与每日限制；自动模式（主页启动）
-     * 需开关开启且当天未检测过，失败时静默（不弹错误窗），无论结果都记录当天已检。
+     * 检查更新。手动模式（关于页点击）不受开关与间隔限制；自动模式（主页启动）
+     * 需开关开启且距上次自动检测已满 12 小时，失败时静默（不弹错误窗），无论结果都记录检测时间。
      */
     fun checkUpdate(manual: Boolean) {
         val current = _updateCheckState.value
@@ -1916,7 +1952,7 @@ class SettingsViewModel @Inject constructor(
         }
         if (!manual) {
             if (!updateCheckSettingsRepository.autoCheckEnabled) return
-            if (updateCheckSettingsRepository.hasCheckedToday()) return
+            if (updateCheckSettingsRepository.hasCheckedRecently()) return
         }
         viewModelScope.launch {
             // 手动检查显示「检测中」反馈；自动检查全程无感，仅检测到新版本才弹窗
@@ -1951,7 +1987,7 @@ class SettingsViewModel @Inject constructor(
                 result = result
             )
             if (!manual) {
-                updateCheckSettingsRepository.markCheckedToday()
+                updateCheckSettingsRepository.markCheckedNow()
             }
         }
     }
@@ -2109,441 +2145,6 @@ class SettingsViewModel @Inject constructor(
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
     }.getOrDefault("unknown")
 
-    fun refreshLogs(filterServerName: String? = _logViewerState.value.filterServerName, silent: Boolean = false) {
-        val normalizedServer = filterServerName?.takeIf { it.isNotBlank() }
-        val current = _logViewerState.value
-        val forceAppSource = normalizedServer != null && current.source != LogSourceTab.APP
-        loadLogs(
-            source = if (forceAppSource) LogSourceTab.APP else current.source,
-            filterServerName = normalizedServer,
-            filterTag = if (normalizedServer != null && normalizedServer != current.filterServerName) null else current.filterTag,
-            levelFilter = if (normalizedServer != null && normalizedServer != current.filterServerName) LogLevelFilter.ALL else current.levelFilter,
-            preferredFileName = if (forceAppSource) null else current.selectedFileName,
-            maxVisibleLines = current.maxVisibleLines,
-            maxVisibleAiBlocks = current.maxVisibleAiBlocks,
-            silent = silent
-        )
-    }
-
-    fun selectLogSource(source: LogSourceTab) {
-        val current = _logViewerState.value
-        if (current.source == source) return
-        lastLoadedLogSignature = null
-        loadLogs(
-            source = source,
-            filterServerName = if (source == LogSourceTab.APP) current.filterServerName else null,
-            filterTag = if (source == LogSourceTab.APP) current.filterTag else null,
-            levelFilter = if (source == LogSourceTab.APP) current.levelFilter else LogLevelFilter.ALL,
-            preferredFileName = null,
-            maxVisibleLines = LogViewerUiState.INITIAL_LOG_LINES,
-            maxVisibleAiBlocks = LogViewerUiState.INITIAL_AI_BLOCKS,
-            silent = false
-        )
-    }
-
-    fun selectLogFile(fileName: String) {
-        val current = _logViewerState.value
-        lastLoadedLogSignature = null
-        loadLogs(
-            source = current.source,
-            filterServerName = current.filterServerName,
-            filterTag = current.filterTag,
-            levelFilter = current.levelFilter,
-            preferredFileName = fileName,
-            maxVisibleLines = LogViewerUiState.INITIAL_LOG_LINES,
-            maxVisibleAiBlocks = LogViewerUiState.INITIAL_AI_BLOCKS,
-            silent = false
-        )
-    }
-
-    fun setLogLevelFilter(levelFilter: LogLevelFilter) {
-        val current = _logViewerState.value
-        if (current.levelFilter == levelFilter) return
-        lastLoadedLogSignature = null
-        loadLogs(
-            source = current.source,
-            filterServerName = current.filterServerName,
-            filterTag = current.filterTag,
-            levelFilter = levelFilter,
-            preferredFileName = current.selectedFileName,
-            maxVisibleLines = LogViewerUiState.INITIAL_LOG_LINES,
-            maxVisibleAiBlocks = current.maxVisibleAiBlocks,
-            silent = false
-        )
-    }
-
-    fun setLogTagFilter(tag: String?) {
-        val normalized = tag?.takeIf { it.isNotBlank() }
-        val current = _logViewerState.value
-        if (current.filterTag == normalized) return
-        lastLoadedLogSignature = null
-        loadLogs(
-            source = current.source,
-            filterServerName = current.filterServerName,
-            filterTag = normalized,
-            levelFilter = current.levelFilter,
-            preferredFileName = current.selectedFileName,
-            maxVisibleLines = LogViewerUiState.INITIAL_LOG_LINES,
-            maxVisibleAiBlocks = current.maxVisibleAiBlocks,
-            silent = false
-        )
-    }
-
-    fun loadEarlierLogs() {
-        val current = _logViewerState.value
-        if (!current.hasMoreEarlier || current.loading) return
-        lastLoadedLogSignature = null
-        loadLogs(
-            source = current.source,
-            filterServerName = current.filterServerName,
-            filterTag = current.filterTag,
-            levelFilter = current.levelFilter,
-            preferredFileName = current.selectedFileName,
-            maxVisibleLines = if (current.source == LogSourceTab.APP) {
-                current.maxVisibleLines + LogViewerUiState.LOG_LINES_PAGE_STEP
-            } else {
-                current.maxVisibleLines
-            },
-            maxVisibleAiBlocks = if (current.source == LogSourceTab.AI) {
-                current.maxVisibleAiBlocks + LogViewerUiState.AI_BLOCKS_PAGE_STEP
-            } else {
-                current.maxVisibleAiBlocks
-            },
-            silent = false
-        )
-    }
-
-    /** 展开 AI 调用卡片时按需读取该条目的完整请求/响应正文。 */
-    fun loadAiBlockDetail(seq: Int) {
-        val current = _logViewerState.value
-        if (current.source != LogSourceTab.AI || seq in current.aiBlockDetails) return
-        val fileName = current.selectedFileName ?: return
-        val block = current.aiBlocks.firstOrNull { it.seq == seq } ?: return
-
-        viewModelScope.launch {
-            val detail = withContext(Dispatchers.IO) {
-                val file = AILogger.listLogFiles().firstOrNull { it.name == fileName }
-                    ?: return@withContext null
-                runCatching { LogViewerHelper.readAiBlockDetail(file, block) }.getOrNull()
-            } ?: return@launch
-            _logViewerState.update { state ->
-                if (state.selectedFileName == fileName && state.source == LogSourceTab.AI) {
-                    state.copy(aiBlockDetails = state.aiBlockDetails + (seq to detail))
-                } else {
-                    state
-                }
-            }
-        }
-    }
-
-    fun deleteLogFile(fileName: String) {
-        val current = _logViewerState.value
-        lastLoadedLogSignature = null
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                when (current.source) {
-                    LogSourceTab.APP -> FileLogger.deleteLogFile(fileName)
-                    LogSourceTab.AI -> AILogger.deleteLogFile(fileName)
-                    LogSourceTab.CRASH -> FileLogger.deleteCrashTraceFile(fileName)
-                }
-            }
-            val nextPreferred = if (current.selectedFileName == fileName) null else current.selectedFileName
-            loadLogs(
-                source = current.source,
-                filterServerName = current.filterServerName,
-                filterTag = current.filterTag,
-                levelFilter = current.levelFilter,
-                preferredFileName = nextPreferred,
-                maxVisibleLines = LogViewerUiState.INITIAL_LOG_LINES,
-                maxVisibleAiBlocks = LogViewerUiState.INITIAL_AI_BLOCKS,
-                silent = false
-            )
-        }
-    }
-
-    fun clearLogs(currentSourceOnly: Boolean) {
-        val current = _logViewerState.value
-        lastLoadedLogSignature = null
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                if (currentSourceOnly) {
-                    when (current.source) {
-                        LogSourceTab.APP -> FileLogger.clearLogs()
-                        LogSourceTab.AI -> AILogger.clearLogs()
-                        LogSourceTab.CRASH -> FileLogger.clearCrashTraces()
-                    }
-                } else {
-                    FileLogger.clearLogs()
-                    AILogger.clearLogs()
-                    FileLogger.clearCrashTraces()
-                }
-            }
-            loadLogs(
-                source = current.source,
-                filterServerName = current.filterServerName,
-                filterTag = current.filterTag,
-                levelFilter = current.levelFilter,
-                preferredFileName = null,
-                maxVisibleLines = LogViewerUiState.INITIAL_LOG_LINES,
-                maxVisibleAiBlocks = LogViewerUiState.INITIAL_AI_BLOCKS,
-                silent = false
-            )
-        }
-    }
-
-    fun prepareShareCurrentLog(
-        onReady: (Intent) -> Unit,
-        onError: (String) -> Unit
-    ) {
-        val current = _logViewerState.value
-        val fileName = current.selectedFileName
-        if (fileName == null) {
-            onError(context.getString(R.string.settings_log_no_files))
-            return
-        }
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val file = when (current.source) {
-                        LogSourceTab.APP -> FileLogger.listLogFiles().firstOrNull { it.name == fileName }
-                        LogSourceTab.AI -> AILogger.listLogFiles().firstOrNull { it.name == fileName }
-                        LogSourceTab.CRASH -> FileLogger.listCrashTraceFiles().firstOrNull { it.name == fileName }
-                    } ?: error(context.getString(R.string.settings_log_no_files))
-                    LogViewerHelper.buildShareSingleFileIntent(
-                        context = context,
-                        file = file,
-                        isCrashPb = current.source == LogSourceTab.CRASH && file.name.endsWith(".pb", ignoreCase = true)
-                    )
-                }
-            }
-            result.onSuccess(onReady)
-                .onFailure { onError(context.getString(R.string.log_share_failed, it.message ?: "")) }
-        }
-    }
-
-    fun prepareShareAllLogs(
-        onReady: (Intent) -> Unit,
-        onError: (String) -> Unit
-    ) {
-        viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    LogViewerHelper.buildShareAllZipIntent(context)
-                        ?: error(context.getString(R.string.settings_log_no_files))
-                }
-            }
-            result.onSuccess(onReady)
-                .onFailure { onError(context.getString(R.string.log_share_failed, it.message ?: "")) }
-        }
-    }
-
-    private fun loadLogs(
-        source: LogSourceTab,
-        filterServerName: String?,
-        filterTag: String?,
-        levelFilter: LogLevelFilter,
-        preferredFileName: String?,
-        maxVisibleLines: Int,
-        maxVisibleAiBlocks: Int,
-        silent: Boolean
-    ) {
-        logLoadJob?.cancel()
-        logLoadJob = viewModelScope.launch {
-            if (!silent) {
-                _logViewerState.update {
-                    it.copy(
-                        source = source,
-                        loading = true,
-                        filterServerName = filterServerName,
-                        filterTag = filterTag,
-                        levelFilter = levelFilter,
-                        maxVisibleLines = maxVisibleLines,
-                        maxVisibleAiBlocks = maxVisibleAiBlocks,
-                        error = null
-                    )
-                }
-            }
-            val state = withContext(Dispatchers.IO) {
-                runCatching {
-                    when (source) {
-                        LogSourceTab.APP -> loadAppLogsState(
-                            filterServerName = filterServerName,
-                            filterTag = filterTag,
-                            levelFilter = levelFilter,
-                            preferredFileName = preferredFileName,
-                            maxVisibleLines = maxVisibleLines,
-                            silent = silent
-                        )
-                        LogSourceTab.AI -> loadAiLogsState(
-                            preferredFileName = preferredFileName,
-                            maxVisibleAiBlocks = maxVisibleAiBlocks
-                        )
-                        LogSourceTab.CRASH -> loadCrashLogsState(
-                            preferredFileName = preferredFileName
-                        )
-                    }
-                }.getOrElse { e ->
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    LogViewerUiState(
-                        source = source,
-                        filterServerName = filterServerName,
-                        filterTag = filterTag,
-                        levelFilter = levelFilter,
-                        maxVisibleLines = maxVisibleLines,
-                        maxVisibleAiBlocks = maxVisibleAiBlocks,
-                        error = context.getString(R.string.settings_log_read_failed, e.message ?: "")
-                    )
-                }
-            }
-            if (state != null) {
-                _logViewerState.value = state
-            }
-        }
-    }
-
-    private fun loadAppLogsState(
-        filterServerName: String?,
-        filterTag: String?,
-        levelFilter: LogLevelFilter,
-        preferredFileName: String?,
-        maxVisibleLines: Int,
-        silent: Boolean
-    ): LogViewerUiState? {
-        val rawFiles = FileLogger.listLogFiles()
-        val files = rawFiles.reversed().map { file ->
-            LogFileItem(
-                fileName = file.name,
-                displayName = file.name.removePrefix("log-").removeSuffix(".txt"),
-                sizeBytes = file.length(),
-                lastModified = file.lastModified()
-            )
-        }
-        val todayName = "log-${java.time.LocalDate.now()}.txt"
-        val selected = rawFiles.firstOrNull { it.name == preferredFileName }
-            ?: rawFiles.firstOrNull { it.name == todayName }
-            ?: rawFiles.lastOrNull()
-        if (selected == null) {
-            lastLoadedLogSignature = null
-            return LogViewerUiState(
-                source = LogSourceTab.APP,
-                files = files,
-                filterServerName = filterServerName,
-                filterTag = filterTag,
-                levelFilter = levelFilter,
-                maxVisibleLines = maxVisibleLines
-            )
-        }
-
-        val signature = "APP|${selected.name}|${selected.length()}|${selected.lastModified()}|$filterServerName|$filterTag|$levelFilter|$maxVisibleLines"
-        if (silent && signature == lastLoadedLogSignature) {
-            return null
-        }
-
-        val tail = LogViewerHelper.readFilteredAppLogTail(
-            file = selected,
-            mcpServerName = filterServerName,
-            levelFilter = levelFilter,
-            tagFilter = filterTag,
-            maxLines = maxVisibleLines
-        )
-        lastLoadedLogSignature = signature
-        return LogViewerUiState(
-            source = LogSourceTab.APP,
-            files = files,
-            selectedFileName = selected.name,
-            filterServerName = filterServerName,
-            filterTag = filterTag,
-            levelFilter = levelFilter,
-            maxVisibleLines = maxVisibleLines,
-            content = tail.visibleLines.joinToString("\n"),
-            totalLines = tail.totalLines,
-            shownLines = tail.visibleLines.size,
-            hasMoreEarlier = tail.hasMoreEarlier
-        )
-    }
-
-    private suspend fun loadAiLogsState(
-        preferredFileName: String?,
-        maxVisibleAiBlocks: Int
-    ): LogViewerUiState {
-        val rawFiles = AILogger.listLogFiles().sortedByDescending { it.lastModified() }
-        val sessionTitles = runCatching {
-            chatSessionDao.getAllOnce().associate { it.id to it.title }
-        }.getOrDefault(emptyMap())
-
-        val files = rawFiles.map { file ->
-            val archiveSuffix = file.name.substringAfter(".log", "").takeIf { it.startsWith(".") }
-            val sessionId = file.name
-                .removePrefix("session-")
-                .substringBefore(".log")
-            val title = sessionTitles[sessionId]?.takeIf { it.isNotBlank() }
-            val shortId = sessionId.take(8)
-            val display = when {
-                title != null && archiveSuffix != null -> "$title ($archiveSuffix)"
-                title != null -> title
-                archiveSuffix != null -> "${shortId}$archiveSuffix"
-                else -> shortId
-            }
-            LogFileItem(
-                fileName = file.name,
-                displayName = display,
-                sizeBytes = file.length(),
-                lastModified = file.lastModified(),
-                subLabel = "session-$shortId"
-            )
-        }
-        val selected = rawFiles.firstOrNull { it.name == preferredFileName } ?: rawFiles.firstOrNull()
-        if (selected == null) {
-            return LogViewerUiState(source = LogSourceTab.AI, files = files)
-        }
-
-        val allBlocks = LogViewerHelper.indexAiLogFile(selected)
-        val visibleBlocks = allBlocks.takeLast(maxVisibleAiBlocks)
-        return LogViewerUiState(
-            source = LogSourceTab.AI,
-            files = files,
-            selectedFileName = selected.name,
-            maxVisibleAiBlocks = maxVisibleAiBlocks,
-            aiBlocks = visibleBlocks,
-            aiBlockDetails = emptyMap(),
-            totalLines = allBlocks.size,
-            shownLines = visibleBlocks.size,
-            hasMoreEarlier = allBlocks.size > visibleBlocks.size
-        )
-    }
-
-    private fun loadCrashLogsState(preferredFileName: String?): LogViewerUiState {
-        val rawFiles = FileLogger.listCrashTraceFiles()
-        val files = rawFiles.map { file ->
-            val display = file.name
-                .removePrefix("tombstone-")
-                .removeSuffix(".pb")
-                .removeSuffix(".txt")
-            LogFileItem(
-                fileName = file.name,
-                displayName = display,
-                sizeBytes = file.length(),
-                lastModified = file.lastModified(),
-                subLabel = if (file.name.endsWith(".pb", ignoreCase = true)) "Native Tombstone" else file.name
-            )
-        }
-        val selected = rawFiles.firstOrNull { it.name == preferredFileName } ?: rawFiles.firstOrNull()
-        if (selected == null) {
-            return LogViewerUiState(source = LogSourceTab.CRASH, files = files)
-        }
-
-        val text = LogViewerHelper.readCrashTraceText(selected)
-        val lines = text.lineSequence().count()
-        return LogViewerUiState(
-            source = LogSourceTab.CRASH,
-            files = files,
-            selectedFileName = selected.name,
-            content = text,
-            totalLines = lines,
-            shownLines = lines
-        )
-    }
-
     // 仅持久化标志位——启停 Service 由 AIEditorApp 监听 enabledFlow 统一完成。
     fun setKeepaliveEnabled(enabled: Boolean) {
         viewModelScope.launch {
@@ -2625,6 +2226,13 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** 每个会话同时运行的子代理上限。 */
+    fun setSubagentMaxRunning(limit: Int) {
+        viewModelScope.launch {
+            generalSettingsRepository.setSubagentMaxRunning(limit)
+        }
+    }
+
     /** 回车键是否直接发送消息。 */
     fun setEnterToSend(enabled: Boolean) {
         viewModelScope.launch {
@@ -2690,6 +2298,50 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             themeSettingsRepository.setDynamicColorEnabled(enabled)
         }
+    }
+
+    internal fun loadThemePacks() {
+        viewModelScope.launch(Dispatchers.IO) { pluginManager.ensureLoaded() }
+    }
+
+    internal suspend fun applyThemePack(theme: PluginTheme, slots: Set<ThemePackSlot>): Boolean =
+        pluginManager.applyTheme(theme, slots)
+
+    internal suspend fun selectAppearancePreset(id: String): Boolean = updateThemeSource {
+        themeSettingsRepository.setThemePresetId(id)
+    }
+
+    internal suspend fun selectDynamicAppearance(): Boolean = updateThemeSource {
+        themeSettingsRepository.setDynamicColorEnabled(true)
+    }
+
+    internal suspend fun useBuiltInIcons(): Boolean = updateThemeSource {
+        themePacks.useBuiltInIcons()
+    }
+
+    internal suspend fun selectTerminalAppearance(id: String): Boolean = updateThemeSource {
+        terminalSettingsRepository.setThemeId(id)
+    }
+
+    internal suspend fun useBuiltInEditorTheme(): Boolean = updateThemeSource {
+        themePacks.useBuiltInEditorTheme()
+    }
+
+    internal suspend fun selectAppearanceBackground(usePersonal: Boolean): Boolean = updateThemeSource {
+        backgroundAlphaWriteJob?.cancel()
+        themePacks.selectBackground(usePersonal)
+    }
+
+    internal suspend fun resetAppearanceSources(): Boolean = updateThemeSource {
+        backgroundAlphaWriteJob?.cancel()
+        themePacks.resetSources()
+    }
+
+    private suspend fun updateThemeSource(update: suspend () -> Unit): Boolean = try {
+        update()
+        true
+    } catch (_: IOException) {
+        false
     }
 
     /** 选择新背景图（拷贝到私有目录后替换）。 */
@@ -2791,11 +2443,14 @@ class SettingsViewModel @Inject constructor(
     fun resetContainer(profile: ContainerProfile) {
         if (_containerReset.value != null) return
         viewModelScope.launch {
-            if (profile.isBuiltin) {
-                containerSettingsRepository.upsertCustomProfile(ContainerProfile.BUILTIN_ALPINE)
-            }
-            withResetProgress(profile) { onProgress ->
-                containerInstaller.resetRootfs(profile, onProgress)
+            // 与 LSP 启动共享维护门控：先终止旧进程并拒绝新进程，再删除 rootfs。
+            withLspMaintenance {
+                if (profile.isBuiltin) {
+                    containerSettingsRepository.upsertCustomProfile(ContainerProfile.BUILTIN_ALPINE)
+                }
+                withResetProgress(profile) { onProgress ->
+                    containerInstaller.resetRootfs(profile, onProgress)
+                }
             }
         }
     }
@@ -2808,6 +2463,17 @@ class SettingsViewModel @Inject constructor(
         }
         withResetProgress(profile) { onProgress ->
             containerInstaller.deleteCustomRootfs(profile, onProgress)
+        }
+    }
+
+    /** LSP 维护门控失败时中止容器操作（fail closed），不把异常抛到 viewModelScope 造成崩溃。 */
+    private suspend fun withLspMaintenance(block: suspend () -> Unit) {
+        try {
+            lspLocalRuntime.withMaintenance(block)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            FileLogger.w("SettingsViewModel", "LSP 维护门控失败，已中止容器操作: ${e.javaClass.simpleName}")
         }
     }
 
@@ -2861,36 +2527,42 @@ class SettingsViewModel @Inject constructor(
     /** 编辑自定义 profile：覆盖配置；若镜像来源变了则删旧 rootfs 触发重新解压。 */
     fun editCustomContainerProfile(profile: ContainerProfile) {
         viewModelScope.launch {
-            val old = _customProfiles.value.firstOrNull { it.id == profile.id }
-            if (_activeProfileId.value == profile.id && old != profile) {
-                executionBackendSwitchCoordinator.cleanup(executionBackendRegistry.currentBackend())
+            // 镜像来源变化 = reimport：整个清理+保存过程都挡住 LSP 新进程，避免旧 ty 进程钉在旧 rootfs。
+            withLspMaintenance {
+                val old = _customProfiles.value.firstOrNull { it.id == profile.id }
+                if (_activeProfileId.value == profile.id && old != profile) {
+                    executionBackendSwitchCoordinator.cleanup(executionBackendRegistry.currentBackend())
+                }
+                val oldUri = (old?.rootfsSource as? RootfsSource.LocalFile)?.uri
+                val newUri = (profile.rootfsSource as? RootfsSource.LocalFile)?.uri
+                if (old != null && oldUri != newUri) {
+                    cleanRootfsWithProgress(profile)
+                }
+                containerSettingsRepository.upsertCustomProfile(profile)
             }
-            val oldUri = (old?.rootfsSource as? RootfsSource.LocalFile)?.uri
-            val newUri = (profile.rootfsSource as? RootfsSource.LocalFile)?.uri
-            if (old != null && oldUri != newUri) {
-                cleanRootfsWithProgress(profile)
-            }
-            containerSettingsRepository.upsertCustomProfile(profile)
         }
     }
 
     /** 删除容器 profile（内置 Alpine 也可删，删光后由空态恢复），连带清理本地 rootfs。 */
     fun deleteContainerProfile(profile: ContainerProfile) {
         viewModelScope.launch {
-            if (_activeProfileId.value == profile.id) {
-                executionBackendSwitchCoordinator.cleanup(executionBackendRegistry.currentBackend())
-            }
-            containerSettingsRepository.deleteCustomProfile(profile.id)
-            if (_defaultContainerId.value == profile.id) {
-                val next = _customProfiles.value
-                    .firstOrNull { it.id != profile.id && it.mode == ExecutionMode.LOCAL_PROOT }
-                containerSettingsRepository.setDefaultContainerId(next?.id ?: ContainerProfile.BUILTIN_ID)
-            }
-            cleanRootfsWithProgress(profile)
-            if (_activeProfileId.value == profile.id) {
-                // 删除的是当前激活项：切到剩余第一个；列表空则回退内置 id（引擎 Alpine 兜底）
-                val remaining = _customProfiles.value.filterNot { it.id == profile.id }
-                applyProfile(remaining.firstOrNull()?.id ?: ContainerProfile.BUILTIN_ID)
+            // 删除 profile/rootfs 期间终止并挡住 LSP，防止旧进程在目录删除后继续持有 fd。
+            withLspMaintenance {
+                if (_activeProfileId.value == profile.id) {
+                    executionBackendSwitchCoordinator.cleanup(executionBackendRegistry.currentBackend())
+                }
+                containerSettingsRepository.deleteCustomProfile(profile.id)
+                if (_defaultContainerId.value == profile.id) {
+                    val next = _customProfiles.value
+                        .firstOrNull { it.id != profile.id && it.mode == ExecutionMode.LOCAL_PROOT }
+                    containerSettingsRepository.setDefaultContainerId(next?.id ?: ContainerProfile.BUILTIN_ID)
+                }
+                cleanRootfsWithProgress(profile)
+                if (_activeProfileId.value == profile.id) {
+                    // 删除的是当前激活项：切到剩余第一个；列表空则回退内置 id（引擎 Alpine 兜底）
+                    val remaining = _customProfiles.value.filterNot { it.id == profile.id }
+                    applyProfile(remaining.firstOrNull()?.id ?: ContainerProfile.BUILTIN_ID)
+                }
             }
         }
     }

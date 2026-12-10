@@ -1,6 +1,6 @@
 # 打包、导入与排错
 
-开发期间使用[开发者侧载](/advanced/plugin/quick-start#_3-开发者侧载)，交付时将清单和运行文件打成 `.zip`。源码的构建约定见 [TypeScript + Vue 开发与构建](/advanced/plugin/source-build)。
+运行时和页面插件可以先用[开发者侧载](/advanced/plugin/quick-start#_3-开发者侧载)验证，交付时将清单和运行文件打成 `.zip`。源码的构建约定见 [TypeScript + Vue 开发与构建](/advanced/plugin/source-build)。纯资源主题包直接使用 ZIP 导入验证。
 
 ## 打包
 
@@ -26,6 +26,20 @@ zip -r ../my-plugin-1.0.0.zip plugin.json dist schemas
 
 压缩包根部必须直接包含 `plugin.json`，不能是 `my-plugin/plugin.json`。页面 assets 也要随包发布，不能只放 HTML。
 
+### 纯资源主题包
+
+参考[主题清单](/advanced/plugin/manifest#themes)编写 `plugin.json` 和主题 JSON，再把引用的图片一并放进 ZIP。例如，主题放在 `themes/`、图片放在 `images/` 时：
+
+```bash
+zip -r ../paper-theme-1.0.0.zip plugin.json themes images
+```
+
+如仅提供配色，省略 `images`。主题包不需要构建，不支持开发者侧载，可用 ZIP 导入或按普通插件在商店发布。确认安装后先启用，再到「设置 → 外观主题 → 主题包」选择整套主题，或分别指定每一项的来源；启用不会自动改变当前外观。已选中的主题在更新时按同一局部 ID 继续使用，只有新版仍提供的外观部分会保留。停用或卸载主题包会撤销来自该包的选择，不改动其他来源的外观设置。
+
+补全词表插件同样是纯资源包：清单声明 `contributes.completions`，把 JSON 词表放进 ZIP 即可，不需要 `runtime`，也不需要构建。参考 `plugins/samples/editor-completions/`。
+
+本地 LSP server 声明（`contributes.languageServers`）同样不需要 `runtime` 或构建；不要把 server 二进制打进 ZIP，请在使用侧装到容器 `PATH`。插件可以用 `install` 声明安装命令，让使用者在插件详情或编辑器状态条里一键安装。参考 `plugins/samples/lsp-gopls/`。
+
 ### 主仓库项目
 
 位于 `plugins/samples/` 的项目可在仓库根目录使用打包脚本，`<目录名>` 替换为实际目录名：
@@ -42,27 +56,31 @@ python3 scripts/package-plugins.py <目录名>
 
 | 项 | 限制 |
 | --- | --- |
-| 压缩包大小 | 16 MiB |
-| 文件数量 | 512 个 |
-| 单个文件 | 4 MiB |
-| 解压后总大小 | 32 MiB |
+| 压缩包大小 | 64 MiB |
+| 文件数量 | 2000 个 |
+| 单个文件 | 32 MiB |
+| 解压后总大小 | 128 MiB |
 | 路径 | 不能是绝对路径，不能含 `..`、`.`、空段或反斜杠，长度不超过 200，层级不超过 8 |
 | 重复文件 | 不允许，包括仅大小写不同的情况 |
+
+这些上限允许随包携带编译好的二进制与前端构建产物。注意压缩包上限按**压缩后**体积计算，而静态链接的可执行文件本身已是打包格式、压缩比很低，规划体积时应以解压后大小为准。
 
 声明文件另有单文件上限：
 
 | 内容 | 上限 |
 | --- | --- |
 | `plugin.json` | 256 KiB |
-| 运行时入口 | 512 KiB |
+| 运行时入口 | 2 MiB |
 | 技能 / 子代理 Markdown | 512 KiB |
-| 页面 HTML | 512 KiB |
+| 页面 HTML | 2 MiB |
 | 工具 JSON Schema | 256 KiB |
 | MCP 配置 | 256 KiB |
+| 主题 JSON | 128 KiB |
+| 主题图标图片 | 256 KiB |
 
 ## 导入与更新
 
-将 `.zip` 传输到手机，打开「设置 → 插件」，点击右上角导入并选择文件。安装确认页会列出插件提供的能力，确认后启用。
+将 `.zip` 传输到手机，打开「设置 → 插件」，点击右上角导入并选择文件。安装确认页会列出插件提供的能力；确认后完成安装，插件默认处于停用状态，需在列表或详情页手动启用。
 
 - 同一 `id` 的包会替换原安装目录，版本号相同时也可覆盖；每次导入都要重新确认。
 - 停用仅关闭能力；卸载会清理插件目录和 `data://` 数据。

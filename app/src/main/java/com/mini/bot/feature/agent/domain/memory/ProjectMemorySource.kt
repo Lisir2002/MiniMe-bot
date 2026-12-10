@@ -2,9 +2,7 @@ package com.mini.bot.feature.agent.domain.memory
 
 import com.mini.bot.core.util.FileLogger
 import com.mini.bot.feature.agent.domain.container.ContainerInstaller
-import com.mini.bot.feature.agent.domain.container.ProjectConfigLocation
-import com.mini.bot.feature.settings.data.repository.ExecutionModeHolder
-import com.mini.bot.feature.workspace.domain.ProjectMiniBotRoot
+import com.mini.bot.feature.workspace.domain.ProjectAicodeRoot
 import java.io.File
 
 /**
@@ -18,14 +16,13 @@ import java.io.File
  */
 class ProjectMemorySource(
     private val projectRoot: String,
-    private val executionModeHolder: ExecutionModeHolder,
     private val containerInstaller: ContainerInstaller,
-    private val projectMiniBotRoot: ProjectMiniBotRoot
+    private val projectAicodeRoot: ProjectAicodeRoot
 ) : MemorySource {
 
     private val memoryRoot: File by lazy {
-        if (executionModeHolder.capabilities().projectConfigLocation == ProjectConfigLocation.APP_PRIVATE_DIR) {
-            File(File(containerInstaller.minibotDir, "memory/projects"), projectMiniBotRoot.projectKey(projectRoot))
+        if (projectAicodeRoot.usesAppPrivateStorage()) {
+            File(File(containerInstaller.minibotDir, "memory/projects"), projectAicodeRoot.projectKey(projectRoot))
         } else {
             File(projectRoot, ".minibot/memory")
         }

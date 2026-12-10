@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mini.bot.feature.editor.data.EditorSettings
 import com.mini.bot.feature.editor.data.EditorSettingsRepository
+import com.mini.bot.feature.editor.domain.model.EditorShortcutBarConfig
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -38,5 +39,25 @@ class EditorSettingsViewModel @Inject constructor(
 
     fun setShowWhitespace(enabled: Boolean) {
         viewModelScope.launch { editorSettings.setShowWhitespace(enabled) }
+    }
+
+    fun setCompletionEnabled(enabled: Boolean) {
+        viewModelScope.launch { editorSettings.setCompletionEnabled(enabled) }
+    }
+
+    fun setLspEnabled(enabled: Boolean) {
+        viewModelScope.launch { editorSettings.setLspEnabled(enabled) }
+    }
+
+    fun setThemeId(themeId: String) {
+        viewModelScope.launch { editorSettings.setThemeId(themeId) }
+    }
+
+    fun saveShortcutBarConfig(config: EditorShortcutBarConfig) {
+        viewModelScope.launch { editorSettings.setShortcutBarConfig(config) }
+    }
+
+    fun selectShortcutBarGroup(groupId: String) {
+        viewModelScope.launch { editorSettings.setActiveShortcutGroup(groupId) }
     }
 }

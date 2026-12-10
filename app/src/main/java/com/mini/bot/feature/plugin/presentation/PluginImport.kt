@@ -69,9 +69,8 @@ internal fun PluginImportHost(viewModel: PluginsViewModel) {
         PluginImportState.Idle -> Unit
         PluginImportState.Reading -> ProgressDialog(R.string.plugins_reading)
         is PluginImportState.Failed -> ImportFailedDialog(current.errors, onDismiss = viewModel::dismissImport)
-        is PluginImportState.Preview -> if (current.installImmediately && current.installing) {
-            ProgressDialog(R.string.plugins_installing)
-        } else {
+        is PluginImportState.Preview -> if (!current.installImmediately || !current.installing) {
+            // 商店安装进度由详情页底部按钮展示，这里不再弹「安装中」对话框。
             PluginPreviewSheet(
                 state = current,
                 onInstall = viewModel::confirmInstall,
@@ -285,6 +284,7 @@ internal fun pluginErrorMessage(error: PluginError): String {
         PluginErrorCode.DUPLICATE_ID -> stringResource(R.string.plugins_error_duplicate_id, detail)
         PluginErrorCode.FILE_MISSING -> stringResource(R.string.plugins_error_file_missing, detail)
         PluginErrorCode.CONTENT_INVALID -> stringResource(R.string.plugins_error_content_invalid, detail)
+        PluginErrorCode.THEME_DEV_UNSUPPORTED -> stringResource(R.string.plugin_theme_dev_unsupported)
         PluginErrorCode.STORAGE_FAILED -> stringResource(R.string.plugins_error_storage_failed)
         PluginErrorCode.PREVIEW_EXPIRED -> stringResource(R.string.plugins_error_preview_expired)
     }

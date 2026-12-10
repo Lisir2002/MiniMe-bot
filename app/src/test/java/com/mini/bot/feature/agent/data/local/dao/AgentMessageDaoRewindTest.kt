@@ -101,7 +101,7 @@ class AgentMessageDaoRewindTest {
         assertFalse(byId.getValue("marker").isCompacted)
 
         // 回放上下文仍是「摘要 + 保留的压缩后历史」，没有退回压缩前的全量历史。
-        val history = MessagePersistenceUseCase(dao, db).buildHistory(SESSION, "pending")
+        val history = MessagePersistenceUseCase(dao, db, com.mini.bot.feature.plugin.runtime.PluginObservationEvents { null }).buildHistory(SESSION, "pending")
         assertEquals(listOf("marker", "summary", "kept"), history.map { it.id })
     }
 
@@ -170,7 +170,7 @@ class AgentMessageDaoRewindTest {
     @Test
     fun automaticRoomCompactionPersistsMarkerSummaryAndTailForNextTurn() = runTest {
         val originalRows = seedCompactionHistory()
-        val persistence = MessagePersistenceUseCase(dao, db)
+        val persistence = MessagePersistenceUseCase(dao, db, com.mini.bot.feature.plugin.runtime.PluginObservationEvents { null })
         val original = persistence.buildHistory(SESSION, "pending")
         assertEquals(originalRows.map { it.id }, original.map { it.id })
         val sink = mockk<TurnPersistence>(relaxed = true)
@@ -201,7 +201,7 @@ class AgentMessageDaoRewindTest {
     fun automaticRoomCompactionReplacesOlderSummaryWithoutPersistedMarker() = runTest {
         seedCompactionHistory()
         dao.insert(message("legacy-summary", 50, role = "ASSISTANT", summary = true))
-        val persistence = MessagePersistenceUseCase(dao, db)
+        val persistence = MessagePersistenceUseCase(dao, db, com.mini.bot.feature.plugin.runtime.PluginObservationEvents { null })
         val original = persistence.buildHistory(SESSION, "pending")
         val result = compactor(persistence).compactIfNeeded(original, summaryProvider(), sessionId = SESSION)
 
@@ -214,7 +214,7 @@ class AgentMessageDaoRewindTest {
     @Test
     fun automaticRoomCompactionKeepsHistoryWhenCandidateContentChangesDuringSummary() = runTest {
         val originalRows = seedCompactionHistory()
-        val persistence = MessagePersistenceUseCase(dao, db)
+        val persistence = MessagePersistenceUseCase(dao, db, com.mini.bot.feature.plugin.runtime.PluginObservationEvents { null })
         val original = persistence.buildHistory(SESSION, "pending")
         val editedTail = originalRows.last().copy(content = "updated request")
         val sink = mockk<TurnPersistence>(relaxed = true)
@@ -232,7 +232,7 @@ class AgentMessageDaoRewindTest {
         assertSame(original, result.messages)
         assertEquals("History changed while summarizing", events.filterIsInstance<AgentEvent.CompactionFailed>().single().reason)
         assertEquals(originalRows.dropLast(1) + editedTail, dao.getMessagesBySessionOnce(SESSION))
-        val replay = MessagePersistenceUseCase(dao, db).buildHistory(SESSION, "pending")
+        val replay = MessagePersistenceUseCase(dao, db, com.mini.bot.feature.plugin.runtime.PluginObservationEvents { null }).buildHistory(SESSION, "pending")
         assertEquals(
             original.dropLast(1) + AgentMessage.UserMessage(id = editedTail.id, content = editedTail.content),
             replay

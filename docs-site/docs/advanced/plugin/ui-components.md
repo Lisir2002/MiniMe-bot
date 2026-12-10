@@ -44,7 +44,7 @@
 
 ## Vue 组件库
 
-按 [Vue 入口](/advanced/plugin/source-build#vue-入口)注册 `MiniBotUI` 后，在单文件组件中使用 `minibot-*`：
+按 [Vue 入口](/advanced/plugin/source-build#vue-入口)注册 `AicodeUI` 后，在单文件组件中使用 `minibot-*`：
 
 ```vue
 <template>
@@ -123,7 +123,7 @@ await minibot.ui.setOverlay(true, {
 await minibot.ui.setOverlay(false);
 ```
 
-`MiniBotBottomSheet`、`MiniBotDialog` 打开时会自动上报弹层矩形并调用 `setOverlay(true, rect)`，关闭后恢复。页面自行绘制的弹层不应依赖这两个组件的行为。
+`AicodeBottomSheet`、`AicodeDialog` 打开时会自动上报弹层矩形并调用 `setOverlay(true, rect)`，关闭后恢复。页面自行绘制的弹层不应依赖这两个组件的行为。
 
 ## 插件事件
 
@@ -223,6 +223,8 @@ minibot.events.on((event) => {
 ```
 
 `status` 为 `running` / `success` / `error` / `cancelled`；这些事件只说明轮次状态，正文仍通过 `minibot.chat.listMessages` 读取。
+
+可见页面也能监听 `chat.messages.changed`。它在当前工作区某个会话有已落库消息时发出，payload 只有 `sessionId`；可以用它触发增量读取，不需要定时轮询。工作区、前后台、会话选中、模型、模式和审批事件同样通过 `events.on` 接收，字段见 [生命周期 Hooks](/advanced/plugin/hooks#事件内容)。页面首次打开或恢复时仍应主动读取当前状态。
 
 `minibot.context()` 返回当前 `contextKey` 和 `visible`。文件方法可在最后一个 `options` 参数中传入 `{contextKey}`；上下文已经变化时请求返回 `STALE_CONTEXT`，用于拦截仍在排队的旧项目操作。异步刷新结果仍应在页面侧核对上下文，正在编辑的输入不得被刷新直接覆盖。
 

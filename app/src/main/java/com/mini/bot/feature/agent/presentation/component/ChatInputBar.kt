@@ -86,6 +86,8 @@ import com.mini.bot.R
 import com.mini.bot.core.theme.Brand
 import com.mini.bot.core.theme.Radius
 import com.mini.bot.core.theme.Spacing
+import com.mini.bot.core.theme.ThemeIcon
+import com.mini.bot.core.theme.ThemeIconRole
 import com.mini.bot.core.theme.semanticColors
 import com.mini.bot.core.ui.rememberImeBottomInset
 import com.mini.bot.feature.onboarding.domain.OnboardingStep
@@ -556,8 +558,9 @@ internal fun ChatInputBar(
                             onClick = { showFullScreenInput = true },
                             modifier = Modifier.size(32.dp)
                         ) {
-                            Icon(
-                                FeatherIcons.Maximize,
+                            ThemeIcon(
+                                key = "chat.expandInput",
+                                imageVector = FeatherIcons.Maximize,
                                 contentDescription = stringResource(R.string.chat_input_expand),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
@@ -576,15 +579,12 @@ internal fun ChatInputBar(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val modeColor = when (currentMode) {
-                            AgentMode.PLAN -> MaterialTheme.colorScheme.primaryContainer
-                            AgentMode.AUTO -> MaterialTheme.colorScheme.error
-                            AgentMode.BUILD -> MaterialTheme.semanticColors.success
-                        }
-                        val modeTextColor = when (currentMode) {
-                            AgentMode.PLAN -> MaterialTheme.colorScheme.onPrimaryContainer
-                            AgentMode.AUTO -> MaterialTheme.colorScheme.onError
-                            AgentMode.BUILD -> MaterialTheme.semanticColors.onSuccess
+                        val colors = MaterialTheme.colorScheme
+                        val semantic = MaterialTheme.semanticColors
+                        val (modeColor, modeTextColor) = when (currentMode) {
+                            AgentMode.PLAN -> colors.primaryContainer to colors.onPrimaryContainer
+                            AgentMode.AUTO -> semantic.warningContainer to semantic.onWarningContainer
+                            AgentMode.BUILD -> semantic.successContainer to semantic.onSuccessContainer
                         }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
@@ -672,6 +672,7 @@ internal fun ChatInputBar(
                     UploadIconButton(
                         enabled = !isBusy,
                         icon = FeatherIcons.Plus,
+                        iconKey = "chat.add",
                         contentDescription = stringResource(R.string.chat_add_attachment),
                         onClick = { showAttachmentSheet = true }
                     )
@@ -772,8 +773,9 @@ private fun FullScreenInputDialog(
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(
-                            FeatherIcons.Minimize,
+                        ThemeIcon(
+                            key = "chat.collapseInput",
+                            imageVector = FeatherIcons.Minimize,
                             contentDescription = stringResource(R.string.common_collapse_action),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -812,6 +814,7 @@ internal fun UploadIconButton(
     enabled: Boolean,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
+    iconKey: String? = null,
     onClick: () -> Unit
 ) {
     IconButton(
@@ -819,12 +822,23 @@ internal fun UploadIconButton(
         enabled = enabled,
         modifier = Modifier.size(36.dp)
     ) {
-        Icon(
-            icon,
-            contentDescription = contentDescription,
-            tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-            modifier = Modifier.size(20.dp)
-        )
+        val tint = MaterialTheme.colorScheme.onSurfaceVariant
+        if (iconKey != null && enabled) {
+            ThemeIcon(
+                key = iconKey,
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(20.dp)
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) tint else tint.copy(alpha = 0.38f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
@@ -842,19 +856,20 @@ internal fun SendButton(
     // AI 工作中：输入框为空显示停止按钮；有内容显示橙色发送（消息排队发送）；空闲时按常规发送按钮
     val showStop = isBusy && !hasContent
     val clickable = showStop || canSend
+    val colors = MaterialTheme.colorScheme
     val buttonColor = when {
-        showStop -> MaterialTheme.colorScheme.error
+        showStop -> colors.error
         isBusy -> Brand.Orange
-        canSend -> MaterialTheme.semanticColors.success
-        else -> MaterialTheme.colorScheme.surfaceVariant
+        canSend -> colors.primary
+        else -> colors.onSurface.copy(alpha = 0.08f)
     }
-    // 前景色相对按钮底色而非主题：深色主题下的亮绿底用主题 onSurface（近白）会看不清。
+    // 相对亮度约 0.18 时黑白前景的对比度相等，不用 App 明暗模式判断按钮图标颜色。
     val iconTint = when {
-        !clickable -> MaterialTheme.colorScheme.onSurfaceVariant
-        buttonColor.luminance() > 0.5f -> Color(0xFF1C1C1E)
+        !clickable -> colors.onSurface.copy(alpha = 0.38f)
+        buttonColor.luminance() >= 0.18f -> Color.Black
         else -> Color.White
     }
-    val arcColor = buttonColor.copy(alpha = 0.85f)
+    val arcColor = (if (clickable) buttonColor else colors.onSurfaceVariant).copy(alpha = 0.85f)
     val clampedProgress = tokenProgress.coerceIn(0f, 1f)
     Box(
         modifier = Modifier
@@ -902,19 +917,21 @@ internal fun SendButton(
                 .clickable(enabled = clickable, onClick = if (showStop) onStop else onSend),
             contentAlignment = Alignment.Center
         ) {
-            if (showStop) {
+            if (isBusy) {
                 Icon(
-                    FeatherIcons.Square,
-                    contentDescription = stringResource(R.string.chat_stop),
+                    imageVector = if (showStop) FeatherIcons.Square else FeatherIcons.ArrowUp,
+                    contentDescription = stringResource(if (showStop) R.string.chat_stop else R.string.chat_send),
                     tint = iconTint,
                     modifier = Modifier.size(18.dp)
                 )
             } else {
-                Icon(
-                    FeatherIcons.ArrowUp,
+                ThemeIcon(
+                    key = "chat.idleSend",
+                    imageVector = FeatherIcons.ArrowUp,
                     contentDescription = stringResource(R.string.chat_send),
                     tint = iconTint,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(18.dp),
+                    role = if (canSend) ThemeIconRole.NORMAL else ThemeIconRole.MUTED
                 )
             }
         }

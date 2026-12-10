@@ -40,6 +40,7 @@ data class PluginIndexPlugin(
     val tags: List<String> = emptyList(),
     val version: String? = null,
     @SerialName("min_app_version") val minAppVersion: String? = null,
+    @SerialName("min_plugin_api_version") val minPluginApiVersion: String? = null,
     /**
      * 插件包直链。给了就按直链下载，不再走 GitHub Release API：
      * 未登录的 API 每小时只有 60 次，逛几页商店就会 403。
@@ -99,9 +100,13 @@ object PluginTags {
     const val MCP = "mcp"
     const val UI = "ui"
     const val INTEGRATION = "integration"
+    const val EDITOR = "editor"
     const val OTHER = "other"
 
-    val ALL = setOf(PROVIDER, TOOL, SKILL, AGENT, MCP, UI, INTEGRATION, OTHER)
+val ALL = setOf(PROVIDER, TOOL, SKILL, AGENT, MCP, UI, INTEGRATION, EDITOR, OTHER)
+
+    /** 商店筛选栏的固定展示顺序。 */
+    val ORDER = listOf(PROVIDER, TOOL, SKILL, AGENT, MCP, UI, INTEGRATION, EDITOR, OTHER)
 
     /**
      * 把索引里的标签收敛到本版本认识的集合：未知标签归入 [OTHER]。

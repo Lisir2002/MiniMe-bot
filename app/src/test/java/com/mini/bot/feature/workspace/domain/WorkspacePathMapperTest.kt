@@ -5,6 +5,7 @@ import com.mini.bot.feature.settings.data.repository.ContainerSettingsRepository
 import com.mini.bot.feature.workspace.data.repository.WorkspaceRepository
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.flow.emptyFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -83,12 +84,12 @@ class WorkspacePathMapperTest {
     }
 
     @Test
-    fun toHostFile_minibotRoot_mapsToMiniBotDir() {
+    fun toHostFile_minibotRoot_mapsToAicodeDir() {
         assertEquals(File(minibotDir), newMapper().toHostFile("/root/.minibot"))
     }
 
     @Test
-    fun toHostFile_minibotChild_mapsUnderMiniBotDir() {
+    fun toHostFile_minibotChild_mapsUnderAicodeDir() {
         assertEquals(File(minibotDir, "skills/x/SKILL.md"), newMapper().toHostFile("/root/.minibot/skills/x/SKILL.md"))
     }
 
@@ -107,6 +108,17 @@ class WorkspacePathMapperTest {
     @Test
     fun toHostFile_inputIsTrimmed() {
         assertEquals(File(wsRoot), newMapper().toHostFile("  ~/workspace  "))
+    }
+
+    @Test
+    fun toHostFile_explicitWorkspacePath_doesNotReadCurrentWorkspace() {
+        val mapper = newMapper()
+        every { workspaceRepository.currentPath() } throws
+            IllegalStateException("explicit workspace path must not read current workspace")
+
+        assertEquals(File("/other/ws/src/Main.kt"), mapper.toHostFile("~/workspace/src/Main.kt", "/other/ws"))
+        assertEquals(File("/other/ws/src/Main.kt"), mapper.toHostFile("src/Main.kt", "/other/ws"))
+        verify(exactly = 0) { workspaceRepository.currentPath() }
     }
 
     // ---------- toContainerPath：宿主路径 → 容器路径 ----------
@@ -128,7 +140,7 @@ class WorkspacePathMapperTest {
     }
 
     @Test
-    fun toContainerPath_minibot_mapsToMiniBotRootForm() {
+    fun toContainerPath_minibot_mapsToAicodeRootForm() {
         assertEquals("/root/.minibot", newMapper().toContainerPath(minibotDir))
         assertEquals("/root/.minibot/skills/x/SKILL.md", newMapper().toContainerPath("$minibotDir/skills/x/SKILL.md"))
     }

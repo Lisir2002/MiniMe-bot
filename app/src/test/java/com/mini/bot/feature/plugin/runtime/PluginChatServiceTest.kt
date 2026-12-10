@@ -28,6 +28,7 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -82,15 +83,16 @@ class PluginChatServiceTest {
         toolPermissionManager: ToolPermissionManager = mockk(relaxed = true),
         askUserQuestionManager: AskUserQuestionManager = mockk(relaxed = true),
         planApprovalManager: PlanApprovalManager = mockk(relaxed = true),
+        pluginObservations: PluginObservationEvents = mockk(relaxed = true),
         workspace: String? = workspacePath
     ): PluginChatService {
         val pluginManager = mockk<PluginManager>(relaxed = true)
         every { pluginManager.plugins } returns MutableStateFlow(listOf(activePlugin()))
 
         val workspaceRepository = mockk<WorkspaceRepository>(relaxed = true)
-        every { workspaceRepository.current } returns MutableStateFlow(
-            workspace?.let { Workspace(name = "project", path = it) }
-        )
+        val current = workspace?.let { Workspace(name = "project", path = it) }
+        every { workspaceRepository.activeWorkspace() } returns current
+        every { workspaceRepository.workspaces } returns MutableStateFlow(listOfNotNull(current))
 
         val defaultModel = mockk<DefaultModelSettingsRepository>(relaxed = true)
         coEvery { defaultModel.getDefaultProviderId() } returns "provider"
@@ -116,23 +118,29 @@ class PluginChatServiceTest {
             runStateStore = runStateStore,
             toolPermissionManager = toolPermissionManager,
             askUserQuestionManager = askUserQuestionManager,
-            planApprovalManager = planApprovalManager
+            planApprovalManager = planApprovalManager,
+            pluginObservations = pluginObservations
         )
     }
 
     @Test
     fun createSession_usesCurrentWorkspaceAndDefaultModel() = runTest {
         val sessionUseCase = mockk<SessionUseCase>(relaxed = true)
+        val ref = Workspace("project", workspacePath).ref
         every {
             sessionUseCase.newSessionEntity(
+                ref,
                 workspacePath,
                 "provider",
                 "model",
                 "high"
             )
-        } returns session()
-        coEvery { sessionUseCase.upsertSession(any()) } just Runs
-        val service = service(sessionUseCase = sessionUseCase)
+        } returns session().copy(backendInstanceId = ref.backendInstanceId, workspaceId = ref.workspaceId)
+        val observations = mockk<PluginObservationEvents>(relaxed = true)
+        var committed = false
+        coEvery { sessionUseCase.upsertSession(any()) } coAnswers { committed = true }
+        every { observations.sessionCreated(any(), any(), any()) } answers { assertTrue(committed) }
+        val service = service(sessionUseCase = sessionUseCase, pluginObservations = observations)
 
         val result = service.createSession(pluginId, buildJsonObject { put("mode", "plan") }) as JsonObject
         val created = result["session"]!!.jsonObject
@@ -141,8 +149,39 @@ class PluginChatServiceTest {
         assertEquals("New Chat", created["title"]!!.jsonPrimitive.content)
         assertEquals("plan", created["mode"]!!.jsonPrimitive.content)
         coVerify {
-            sessionUseCase.upsertSession(match { it.workspacePath == workspacePath && it.mode == AgentMode.PLAN.name })
+            sessionUseCase.upsertSession(match { it.workspaceRef == ref && it.workspacePath == workspacePath && it.mode == AgentMode.PLAN.name })
         }
+        verify(exactly = 1) { observations.sessionCreated("session-1", "plugin", Workspace("project", workspacePath).ref) }
+    }
+
+    @Test
+    fun getSession_rejectsAnotherBackendInstanceEvenWhenPathMatches() = runTest {
+        val sessionUseCase = mockk<SessionUseCase>()
+        val other = session().copy(backendInstanceId = "other-backend", workspaceId = workspacePath)
+        coEvery { sessionUseCase.getSessionById(other.id) } returns other
+        val service = service(sessionUseCase = sessionUseCase)
+
+        val error = runCatching {
+            service.getSession(pluginId, buildJsonObject { put("sessionId", other.id) })
+        }.exceptionOrNull()
+        assertEquals("SESSION_FORBIDDEN", (error as PluginHostException).code)
+    }
+
+    @Test
+    fun ambiguousLegacySessionIsNotExposedToPlugin() = runTest {
+        val sessionDao = mockk<ChatSessionDao>(relaxed = true)
+        val sessionUseCase = mockk<SessionUseCase>(relaxed = true)
+        val ref = Workspace("project", workspacePath).ref
+        coEvery { sessionUseCase.getSessionById("session-1") } returns session()
+        coEvery { sessionDao.hasConflictingWorkspaceOnPath(workspacePath, ref.backendInstanceId, ref.workspaceId) } returns true
+        val service = service(sessionDao = sessionDao, sessionUseCase = sessionUseCase)
+
+        val error = runCatching {
+            service.getSession(pluginId, buildJsonObject { put("sessionId", "session-1") })
+        }.exceptionOrNull()
+        assertEquals("SESSION_FORBIDDEN", (error as PluginHostException).code)
+        service.listSessions(pluginId, buildJsonObject {})
+        coVerify(exactly = 0) { sessionDao.getRootSessionsByWorkspaceOnce(any()) }
     }
 
     @Test

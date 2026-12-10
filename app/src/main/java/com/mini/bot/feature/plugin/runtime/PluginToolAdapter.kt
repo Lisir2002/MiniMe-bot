@@ -3,6 +3,8 @@ package com.mini.bot.feature.plugin.runtime
 import android.content.Context
 import com.mini.bot.R
 import com.mini.bot.core.util.FileLogger
+import com.mini.bot.feature.agent.domain.container.BackendExecutionBinding
+import com.mini.bot.feature.agent.domain.container.BackendExecutionContext
 import com.mini.bot.feature.agent.domain.tool.AgentTool
 import com.mini.bot.feature.agent.domain.tool.PendingToolPermission
 import com.mini.bot.feature.agent.domain.tool.ToolCapability
@@ -36,7 +38,9 @@ class PluginToolAdapter(
     private val pluginVersion: String,
     private val tool: PluginTool,
     private val runtime: PluginRuntimeManager,
-    private val isStillAuthorized: () -> Boolean
+    private val isStillAuthorized: () -> Boolean,
+    /** 绑定运行是否仍处于前台同一工作区/后端；默认放行以保持直接构造的旧语义。 */
+    private val isForegroundBinding: (BackendExecutionBinding) -> Boolean = { true }
 ) : AgentTool() {
 
     override val name: String = buildNamespacedName(pluginId, tool.localId)
@@ -63,6 +67,14 @@ class PluginToolAdapter(
                 context.getString(R.string.plugin_tool_not_authorized),
                 "PLUGIN_DISABLED"
             )
+        }
+        BackendExecutionContext.binding()?.let { binding ->
+            if (!isForegroundBinding(binding)) {
+                return com.minibot.tool.ToolResult.Error(
+                    context.getString(R.string.chat_workspace_unavailable),
+                    "STALE_CONTEXT"
+                )
+            }
         }
         return try {
             val result = runtime.invoke(

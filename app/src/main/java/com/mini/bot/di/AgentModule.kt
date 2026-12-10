@@ -466,6 +466,7 @@ object AgentModule {
         eventInjector: AgentEventInjector,
         fileAccess: FileAccessProvider,
         pluginHookDispatcher: com.mini.bot.feature.plugin.runtime.PluginHookDispatcher,
+        pluginObservations: com.mini.bot.feature.plugin.runtime.PluginObservationEvents,
         @ApplicationContext context: Context
     ): AgentWorkflow {
         return StatefulAgentWorkflow(
@@ -490,6 +491,7 @@ object AgentModule {
             eventInjector,
             fileAccess,
             pluginHookDispatcher,
+            pluginObservations,
             context
         )
     }
