@@ -269,6 +269,11 @@ internal fun AgentMessageItem(
         return
     }
 
+    if (message.isTurnFailure) {
+        TurnFailureCard(message)
+        return
+    }
+
     if (message.isBackgroundNotification) {
         BackgroundNotificationBar(message)
         return
@@ -614,6 +619,46 @@ private fun MessageActionIconButton(
         colors = IconButtonDefaults.iconButtonColors(contentColor = tint),
     ) {
         Icon(icon, contentDescription = contentDescription, modifier = Modifier.size(14.dp))
+    }
+}
+
+/**
+ * 整轮失败的说明条：失败原因必须让人一眼看见。
+ * 以前这类提示混在「后台命令已完成」那种轻提示里，正文丢了，看起来就像对话被无声掐断。
+ */
+@Composable
+private fun TurnFailureCard(message: AgentUIMessage) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.xs)) {
+        ChatHairline()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(ChatStyle.panelCorner))
+                .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.32f))
+                .padding(horizontal = Spacing.md, vertical = Spacing.sm)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.error)
+                )
+                Spacer(Modifier.width(Spacing.sm))
+                Text(
+                    text = stringResource(R.string.chat_turn_failed_title),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+            Spacer(Modifier.height(Spacing.xs))
+            Text(
+                text = message.content,
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
     }
 }
 

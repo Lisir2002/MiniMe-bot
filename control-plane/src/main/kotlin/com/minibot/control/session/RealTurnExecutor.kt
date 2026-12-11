@@ -28,6 +28,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
@@ -215,6 +216,8 @@ class RealTurnExecutor(
             )
             var overflowRecoveryAttempted = false
             var firstTokenRetryAttempted = false
+            // 传输层失败（连不上、连接被掐）时这一步还什么都没执行，重发同一条请求不会产生副作用。
+            var transportRetryAttempted = false
             var firstResult: ModelCallResult? = null
             while (firstResult == null) {
                 try {
@@ -264,6 +267,22 @@ class RealTurnExecutor(
                             ),
                         )
                         lastInputTokens = 0
+                        continue
+                    }
+                    // 模型服务只是连不上时，把这一步整体再试一次：工具还没执行，重发没有副作用，
+                    // 比让整轮对话当场失败、界面停在半路更划算。已经吐出内容的请求不重试，避免重复半截输出。
+                    if (modelError != null &&
+                        modelError.code in TRANSPORT_ERROR_CODES &&
+                        !transportRetryAttempted &&
+                        buffer.totalText.isEmpty()
+                    ) {
+                        transportRetryAttempted = true
+                        logger.warn(
+                            "Model transport error, retrying the same step once: session={} code={}",
+                            session.id,
+                            modelError.code,
+                        )
+                        delay(TRANSPORT_RETRY_DELAY_MS)
                         continue
                     }
                     buffer.flush()
@@ -1028,3 +1047,9 @@ private const val TRUNCATION_RECOVERY_HINT =
     "上一条输出触发了单次输出上限，工具调用参数不完整已被丢弃，文件尚未写入。" +
         "请改用小步写入：先用 writeFile 写入首块（每次不超过 8KB），再用 appendFile 逐块追加剩余内容，" +
         "每块之间先不要输出长段说明。已经写入的部分不要重复。"
+
+/** 传输层故障（连不上、连接中断）才值得整步重试，其余错误重试只会重复失败。 */
+private val TRANSPORT_ERROR_CODES = setOf("network_error")
+
+/** 重试前留一点间隔，等运营商或供应商那边的抖动过去。 */
+private const val TRANSPORT_RETRY_DELAY_MS = 1_500L

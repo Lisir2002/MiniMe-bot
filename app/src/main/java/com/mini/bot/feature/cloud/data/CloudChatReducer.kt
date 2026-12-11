@@ -39,6 +39,8 @@ data class CloudChatItem(
     val attachments: List<CloudMessageAttachment> = emptyList(),
     /** 工具输出达到服务端上限被截断：卡片要明确说明，不能让用户以为命令只回了这么多。 */
     val truncated: Boolean = false,
+    /** 轮次失败的系统提示：要按错误条渲染，不能混进后台通知那种弱提示里。 */
+    val isFailure: Boolean = false,
 ) {
     enum class Kind { User, Assistant, Tool, Approval, Notice, Compaction }
 }
@@ -67,13 +69,21 @@ class CloudChatReducer {
                 items.filterNot { it.kind == CloudChatItem.Kind.Compaction }
             TurnEventTypes.APPROVAL_REQUESTED -> onApprovalRequested(items, event, payload)
             TurnEventTypes.APPROVAL_RESOLVED -> onApprovalResolved(items, payload)
-            TurnEventTypes.TURN_FAILED -> items + CloudChatItem(
+            // 轮次失败时先把半截的流式占位和「正在准备」提示收掉，否则界面会停在省略号上，
+            // 看起来像还在生成。再把失败原因作为一条独立的错误提示接在末尾。
+            TurnEventTypes.TURN_FAILED -> items.filterNot {
+                it.streaming || it.id.startsWith(PREPARING_PREFIX)
+            } + CloudChatItem(
                 id = "failed-${event.seq}",
                 kind = CloudChatItem.Kind.Notice,
                 text = cloudModelFailureText(payload.string("message").orEmpty()),
+                isFailure = true,
             )
             // 轮次收尾时把末条助手消息的时间推到 turn 结束：任务耗时按「用户发消息 → 轮次收工」算，
             // 只用 message.completed 的时刻会漏掉收尾动作占用的那一小段。
+            TurnEventTypes.TURN_INTERRUPTED -> items
+                .filterNot { it.id.startsWith(PREPARING_PREFIX) }
+                .map { if (it.streaming) it.copy(streaming = false) else it }
             TurnEventTypes.TURN_COMPLETED -> {
                 val finishedAt = event.createdAtMillis() ?: 0
                 val tail = items.lastOrNull { it.kind == CloudChatItem.Kind.Assistant || it.kind == CloudChatItem.Kind.Tool }

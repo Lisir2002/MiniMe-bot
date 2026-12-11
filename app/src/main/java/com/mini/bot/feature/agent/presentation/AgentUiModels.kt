@@ -197,6 +197,8 @@ data class AgentUIMessage(
     val isCompactionFailure: Boolean = false,
     // 后台任务完成通知：参与模型上下文但不显示为普通用户气泡，渲染为轻量提示条。
     val isBackgroundNotification: Boolean = false,
+    // 整轮执行失败的说明（网络中断、上下文超限等）：渲染为独立错误条，带上可继续的提示。
+    val isTurnFailure: Boolean = false,
     /** 消息来源执行环境；云端会话消息用于工具卡来源标识与本地消息区分。 */
     val origin: MessageOrigin = MessageOrigin.LOCAL,
     /** 仅 TOOL 消息：服务端预览达到上限被截断，卡片需明确说明。 */

@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -83,6 +84,9 @@ class CloudChatController(
     private val cacheStore = CloudChatCacheStore(context)
     private val json = Json { ignoreUnknownKeys = true }
     private val cacheWriteMutex = Mutex()
+
+    /** 兜底对账：running 卡住时按快照纠偏，不能让界面永远停在「正在生成」。 */
+    private var reconcileJob: Job? = null
 
     /** 最近用过的会话直接放内存，避免切回时还要读盘。 */
     private val memoryCache = object : java.util.LinkedHashMap<String, CloudChatCache>(8, 0.75f, true) {
@@ -152,6 +156,21 @@ class CloudChatController(
             restoreCache(cached, session)
         } else {
             _state.value = CloudChatState(session = session, loading = true)
+        }
+
+        reconcileJob?.cancel()
+        reconcileJob = scope.launch {
+            // 事件流断在半路时（手机切网、进程被冻结），本地会一直以为这轮还在跑。
+            // 定期拿快照对一次：服务端已经没有活跃轮次就收掉 running，界面不会一直转圈。
+            while (isActive) {
+                delay(RUNNING_RECONCILE_MS)
+                val id = _state.value.session?.id ?: continue
+                if (!_state.value.running) continue
+                val snapshot = runCatching { api.snapshot(id) }.getOrNull() ?: continue
+                if (_state.value.session?.id != id) continue
+                // 不推进 lastSeq：事件仍靠流补齐，这里只负责把 running 与服务端对齐。
+                applySnapshot(snapshot, advanceSeq = false)
+            }
         }
 
         streamJob = scope.launch {
@@ -596,6 +615,8 @@ class CloudChatController(
         flushCurrentSession()
         streamJob?.cancel()
         streamJob = null
+        reconcileJob?.cancel()
+        reconcileJob = null
         persistJob?.cancel()
         items = emptyList()
         lastSeq = 0
@@ -1031,12 +1052,16 @@ class CloudChatController(
                 origin = MessageOrigin.CLOUD,
                 truncated = item.truncated,
             )
+            // 失败提示走错误条：以前塞进「后台通知」轻提示里，正文被丢掉只剩一句弱灰字，
+            // 用户看不到原因，就以为对话被无声掐断了。
             CloudChatItem.Kind.Notice -> AgentUIMessage(
                 id = item.id,
                 role = MessageRole.ASSISTANT,
                 content = item.text,
                 timestamp = timestamp,
-                isBackgroundNotification = true,
+                isError = item.isFailure,
+                isTurnFailure = item.isFailure,
+                isBackgroundNotification = !item.isFailure,
                 origin = MessageOrigin.CLOUD,
             )
             // 审批不走消息流：由聊天页在输入框上方单独渲染决策条。
@@ -1093,3 +1118,6 @@ internal fun cloudModelFailureText(raw: String): String = when {
     raw.isBlank() -> "云端执行失败，稍后再试"
     else -> raw
 }
+
+/** 怀疑本地 running 与服务端不一致时的对账间隔。 */
+private const val RUNNING_RECONCILE_MS = 45_000L

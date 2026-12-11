@@ -1186,6 +1186,7 @@
     <string name="chat_turn_completed">Completed in %1$s</string>
     <string name="chat_turn_completed_plain">Completed</string>
     <string name="chat_context_usage">Context %1$d%% used</string>
+    <string name="chat_turn_failed_title">Turn interrupted</string>
     <string name="chat_bg_command_done">Background command completed</string>
     <string name="chat_bg_commands_done">%1$d background tasks completed</string>
     <string name="chat_bg_commands_partial_failed">%1$d background tasks finished, %2$d failed</string>
