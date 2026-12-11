@@ -81,6 +81,7 @@ import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotific
 import com.mini.bot.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
 import com.mini.bot.feature.agent.presentation.notification.AgentLiveNotificationManager
 import com.mini.bot.feature.agent.presentation.component.toolRunningLabelRes
+import com.mini.bot.feature.agent.domain.activity.AgentActivityGate
 import com.mini.bot.feature.settings.data.repository.AgentSoundSettingsRepository
 import com.mini.bot.feature.plugin.runtime.PluginObservationEvents
 import com.mini.bot.feature.settings.data.repository.ApprovalNotificationSettingsRepository
@@ -186,6 +187,7 @@ class AgentRunManager @Inject constructor(
     private val terminalSessionManager: TerminalSessionManager,
     private val terminalSessionProvider: TerminalSessionProvider,
     private val agentSoundSettings: AgentSoundSettingsRepository,
+    private val activityGate: AgentActivityGate,
     private val generalSettingsRepository: GeneralSettingsRepository,
     private val keepaliveSettings: KeepaliveSettingsRepository,
     private val liveNotificationSettings: LiveNotificationSettingsRepository,
@@ -226,6 +228,7 @@ class AgentRunManager @Inject constructor(
 
     private fun trackLocalJob(sessionId: String, job: Job) {
         localJobs.getOrPut(sessionId) { mutableSetOf() }.add(job)
+        refreshActivityGate()
         job.invokeOnCompletion {
             synchronized(sessionJobs) {
                 localJobs[sessionId]?.let { jobs ->
@@ -233,7 +236,16 @@ class AgentRunManager @Inject constructor(
                     if (jobs.isEmpty()) localJobs.remove(sessionId)
                 }
             }
+            refreshActivityGate()
         }
+    }
+
+    /**
+     * 同步「本地是否有轮次在跑」给编辑器只读闸门。
+     * 只看会话级任务是否存活，排队中的请求不算——那会儿还没有任何写文件的可能。
+     */
+    private fun refreshActivityGate() {
+        activityGate.setLocalRunning(activeSessionIds().isNotEmpty())
     }
     private val chatRequestConsumerId = UUID.randomUUID().toString()
     private val goalEmptyTurnCounts = ConcurrentHashMap<String, Int>()

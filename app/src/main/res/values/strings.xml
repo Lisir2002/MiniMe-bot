@@ -430,6 +430,8 @@
     <string name="notification_channel_agent_live">AI 实时进度</string>
     <string name="notification_channel_agent_live_desc">AI 在后台工作时展示当前进度的通知</string>
     <string name="notification_agent_live_title_multi">%1$d 个任务进行中</string>
+    <string name="notification_cloud_queued">排队等待执行</string>
+    <string name="notification_cloud_waiting_runtime">等待容器就绪</string>
     <string name="notification_channel_agent_approval">授权审批通知</string>
     <string name="notification_channel_agent_approval_desc">AI 在后台请求授权、提问或等待计划审批时弹出的通知</string>
     <string name="notification_channel_plugin_events">插件通知</string>
@@ -982,6 +984,8 @@
     <string name="editor_save_all_and_switch">全部保存并切换</string>
     <string name="editor_file_unavailable">无法访问原文件，修改仍保留在标签中</string>
     <string name="editor_edits_changed">文件又有修改，较新的内容已保留</string>
+    <string name="editor_read_only_ai_running">AI 正在运行，暂时只读；等这一轮结束再改</string>
+    <string name="editor_read_only_banner">AI 正在运行：这一轮结束前无法编辑文件</string>
     <string name="editor_dont_save">不保存</string>
     <string name="editor_md_preview">预览 Markdown</string>
     <string name="editor_md_show_source">显示源码</string>

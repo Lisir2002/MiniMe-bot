@@ -317,6 +317,10 @@ class AIEditorApp : Application(), Configuration.Provider {
     @Inject
     lateinit var networkConnectivityObserver: com.mini.bot.core.net.NetworkConnectivityObserver
 
+    /** 云端会话通知协调器：云端轮次跑在服务端，App 不在前台时也要能提醒运行状态与待批审批。 */
+    @Inject
+    lateinit var cloudNotificationCoordinator: com.mini.bot.feature.cloud.notification.CloudNotificationCoordinator
+
     @Inject
     lateinit var remoteTerminalSessionManager: com.mini.bot.feature.terminal.domain.RemoteTerminalSessionManager
 
@@ -391,6 +395,8 @@ class AIEditorApp : Application(), Configuration.Provider {
             registerBouncyCastle()
         }
         createNotificationChannels()
+        // 云端轮次不依赖本进程，通知必须由独立轮询驱动；未配对或开关全关时协调器自身不发请求。
+        cloudNotificationCoordinator.start()
         // 启动凭据请求监听：容器内 credential helper 写来的 cred-req-* → 全局弹窗回填 → 回喂 git 续跑。
         credentialRequestBridge.start()
         // 启动即把最新的内置指南手册提取到私有配置目录

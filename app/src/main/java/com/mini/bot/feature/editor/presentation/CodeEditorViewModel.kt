@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mini.bot.core.util.FileLogger
+import com.mini.bot.feature.agent.domain.activity.AgentActivityGate
 import com.mini.bot.feature.agent.domain.container.BackendExecutionBinding
 import com.mini.bot.feature.agent.domain.container.BackendExecutionContext
 import com.mini.bot.feature.agent.domain.container.ExecutionBackendRegistry
@@ -39,6 +40,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -126,6 +128,8 @@ sealed interface EditorEvent {
     data class SaveFailed(val detail: String?) : EditorEvent
     data object FileUnavailable : EditorEvent
     data object EditsChanged : EditorEvent
+    /** AI 正在跑，编辑器处于只读态；用户的保存动作被拒绝。 */
+    data object Locked : EditorEvent
 }
 
 @HiltViewModel
@@ -138,7 +142,8 @@ class CodeEditorViewModel @Inject constructor(
     private val pluginCompletions: PluginCompletionRegistry,
     private val workspaces: WorkspaceRepository,
     private val backends: ExecutionBackendRegistry,
-    private val lsp: LspCoordinator
+    private val lsp: LspCoordinator,
+    private val activityGate: AgentActivityGate
 ) : ViewModel() {
 
     private enum class LoadStatus { LOADING, READY, TOO_LARGE, BINARY, ERROR }
@@ -224,6 +229,10 @@ class CodeEditorViewModel @Inject constructor(
 
     private val _saving = MutableStateFlow(false)
     val saving: StateFlow<Boolean> = _saving.asStateFlow()
+
+    /** AI 在跑时只读：写文件与人手改文件同时发生会互相覆盖。 */
+    val editingLocked: StateFlow<Boolean> = activityGate.busy
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), activityGate.busy.value)
 
     private val _dialog = MutableStateFlow<EditorDialogState?>(null)
     internal val dialog: StateFlow<EditorDialogState?> = _dialog.asStateFlow()
@@ -806,10 +815,19 @@ class CodeEditorViewModel @Inject constructor(
     internal fun saveActiveDocument() {
         val doc = activeDocument() ?: return
         if (doc.saving || !doc.dirty || pendingWorkspaceChange != null || pendingCloseTabs != null) return
+        if (activityGate.isBusy()) {
+            _events.tryEmit(EditorEvent.Locked)
+            return
+        }
         viewModelScope.launch { saveDocument(doc) }
     }
 
     private suspend fun saveDocument(doc: Document, closeAfterSave: Boolean = false, expected: String? = null) {
+        // AI 在跑时任何落盘都拒绝：正在跑的工具可能马上要写同一个文件，先落盘会让模型读到旧内容。
+        if (activityGate.isBusy()) {
+            _events.tryEmit(EditorEvent.Locked)
+            return
+        }
         val snapshot = doc.content?.toString() ?: return
         val revision = doc.revision
         val result = persistDocument(doc, snapshot, revision, expected)

@@ -169,7 +169,8 @@ class AgentRunManagerExternalTurnTest {
                     )
                 }
             },
-            context = context
+            context = context,
+            activityGate = com.mini.bot.feature.agent.domain.activity.AgentActivityGate()
         )
     }
 

@@ -418,6 +418,8 @@
     <string name="notification_channel_agent_live">AI live progress</string>
     <string name="notification_channel_agent_live_desc">Notifications showing the current progress while the AI works in the background</string>
     <string name="notification_agent_live_title_multi">%1$d tasks running</string>
+    <string name="notification_cloud_queued">Queued</string>
+    <string name="notification_cloud_waiting_runtime">Waiting for container</string>
     <string name="notification_channel_agent_approval">Approval notifications</string>
     <string name="notification_channel_agent_approval_desc">Notifications shown when the AI requests permission, asks a question, or waits for plan approval in the background</string>
     <string name="notification_channel_plugin_events">Plugin notifications</string>
@@ -975,6 +977,8 @@
     <string name="editor_save_all_and_switch">Save all and switch</string>
     <string name="editor_file_unavailable">The original file is unavailable. Your changes are still in this tab.</string>
     <string name="editor_edits_changed">The file changed again. Your newer edits were kept.</string>
+    <string name="editor_read_only_ai_running">Read-only while the AI is working; edit after this turn ends</string>
+    <string name="editor_read_only_banner">AI is working: files are read-only until this turn ends</string>
     <string name="editor_dont_save">Don\'t save</string>
     <string name="editor_md_preview">Preview Markdown</string>
     <string name="editor_md_show_source">Show source</string>

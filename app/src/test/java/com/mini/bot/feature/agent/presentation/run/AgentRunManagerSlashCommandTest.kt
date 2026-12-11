@@ -232,7 +232,8 @@ class AgentRunManagerSlashCommandTest {
             agentDefinitionRepository = agentDefinitionRepository,
             pluginObservations = mockk(relaxed = true),
             workspaceRepository = workspaceRepository,
-            context = context
+            context = context,
+            activityGate = com.mini.bot.feature.agent.domain.activity.AgentActivityGate()
         )
     }
 

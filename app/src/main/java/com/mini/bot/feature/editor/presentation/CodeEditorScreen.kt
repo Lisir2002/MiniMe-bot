@@ -28,6 +28,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -58,6 +59,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,6 +79,7 @@ import com.mini.bot.feature.plugin.domain.PluginUiEntry
 import com.mini.bot.feature.plugin.presentation.PluginEntryContext
 import com.mini.bot.feature.plugin.presentation.PluginTextEdit
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Lock
 import compose.icons.feathericons.Menu
 import compose.icons.feathericons.MoreVertical
 import compose.icons.feathericons.Save
@@ -124,6 +127,7 @@ fun CodeEditorScreen(
     val lspState by viewModel.lspState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val saving by viewModel.saving.collectAsStateWithLifecycle()
+    val editingLocked by viewModel.editingLocked.collectAsStateWithLifecycle()
     val document = state as? EditorUiState.Success
     val activePath = document?.identity?.path ?: activeTab?.path
     val isMarkdown = remember(activePath) {
@@ -446,7 +450,8 @@ fun CodeEditorScreen(
                             }
                         },
                         actions = {
-                            val editable = document != null
+                            // AI 在跑时整页只读：保存、格式化、Markdown 预览都按不可用处理。
+                            val editable = document != null && !editingLocked
                             val dirty = activeTab?.dirty == true
                             if (!compactToolbar) {
                                 IconButton(
@@ -704,6 +709,35 @@ fun CodeEditorScreen(
                 }
                 EditorUiState.Loading -> CenterBox(contentModifier) { CircularProgressIndicator() }
                 is EditorUiState.Success -> Box(modifier = contentModifier) {
+                    if (editingLocked) {
+                        // AI 正在写工作区：明确告诉用户为什么打字没反应，而不是让人以为键盘坏了。
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter)
+                                .zIndex(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    FeatherIcons.Lock,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.editor_read_only_banner),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(start = Spacing.xs)
+                                )
+                            }
+                        }
+                    }
                     // 文档身份（含内容代次）作 key：同一时间只挂载当前标签的一个 View。
                     key(current.identity) {
                         EditorSurface(
@@ -723,6 +757,7 @@ fun CodeEditorScreen(
                                 canUndo = undo
                                 canRedo = redo
                             },
+                            readOnly = editingLocked,
                             onRevealConsumed = { requestId ->
                                 viewModel.consumeReveal(current.identity.id, requestId)
                             },
@@ -839,7 +874,9 @@ private fun EditorSurface(
     onDocumentChanged: () -> Unit,
     onUndoRedoChanged: (canUndo: Boolean, canRedo: Boolean) -> Unit,
     onViewportSave: (offsetX: Int, offsetY: Int, firstVisibleLine: Int, selectionStart: Int, selectionEnd: Int) -> Unit,
-    onRevealConsumed: (requestId: Long) -> Unit
+    onRevealConsumed: (requestId: Long) -> Unit,
+    /** AI 正在跑：View 只读，用户输入被吞掉，避免与模型写文件互相覆盖。 */
+    readOnly: Boolean
 ) {
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val themeSurface = MaterialTheme.colorScheme.surface
@@ -884,7 +921,7 @@ private fun EditorSurface(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                isEditable = true
+                isEditable = !readOnly
                 typefaceText = Typeface.MONOSPACE
                 setTextSize(settings.fontSizeSp.toFloat())
                 setWordwrap(settings.wordWrap)
@@ -940,6 +977,10 @@ private fun EditorSurface(
                 }
                 editorRef.value = this
             }
+        },
+        update = { editor ->
+            // 只读随 AI 运行状态切换；放开时立即恢复输入，不需要重挂 View。
+            if (editor.isEditable == readOnly) editor.isEditable = !readOnly
         },
         onRelease = { editor ->
             // IME composition 可能留下未闭合的 batch；关闭它，保证 Content 的撤销栈下次可正常继续。

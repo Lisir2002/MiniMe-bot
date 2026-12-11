@@ -227,6 +227,7 @@ class AIAgentViewModel @Inject constructor(
     private val backupManager: BackupManager,
     private val mcpManager: McpManager,
     private val agentSoundSettings: AgentSoundSettingsRepository,
+    private val activityGate: com.mini.bot.feature.agent.domain.activity.AgentActivityGate,
     private val containerSettingsRepository: ContainerSettingsRepository,
     private val containerOsDetector: ContainerOsDetector,
     private val generalSettingsRepository: GeneralSettingsRepository,
@@ -297,6 +298,7 @@ class AIAgentViewModel @Inject constructor(
 
     override fun onCleared() {
         agentRunManager.setSelectedLocalSession(streamingAssistantOwner, null)
+        com.mini.bot.feature.cloud.notification.CloudNotificationBus.detach()
         super.onCleared()
     }
 
@@ -431,6 +433,14 @@ class AIAgentViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
+        // 云端后台通知要读到当前打开会话的实时工具名，才能说「正在写文件」而不是「正在思考」。
+        com.mini.bot.feature.cloud.notification.CloudNotificationBus.attach { cloudChat.state.value }
+        // 云端轮次在跑时编辑器同样只读：模型正在写工作区，人手同时改会打架。
+        viewModelScope.launch {
+            cloudChat.state.map { it.running }.distinctUntilChanged().collect { running ->
+                activityGate.setCloudSessionRunning(running)
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val restored = attachmentDraftPrefs.all.mapNotNull { (k, v) ->
                 val raw = (v as? String)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -1461,6 +1471,12 @@ class AIAgentViewModel @Inject constructor(
         onResult: (Boolean) -> Unit,
         block: () -> Boolean
     ) = viewModelScope.launch {
+        // AI 正在跑（本地或云端）：文件树上的新建/改名/删除/上传一律不执行，
+        // 否则会和模型正在写的文件撞车，用户也会以为自己的改动被模型覆盖了。
+        if (activityGate.isBusy()) {
+            onResult(false)
+            return@launch
+        }
         if (busyPaths.isNotEmpty()) _fileOpPaths.value = _fileOpPaths.value + busyPaths
         try {
             val scopeAtStart = expectedScope
@@ -1717,6 +1733,8 @@ class AIAgentViewModel @Inject constructor(
     /** 上传本机文件（系统文件选择器多选）到 [targetDir]；同名项已存在时先弹覆盖确认。 */
     fun uploadBrowseFiles(targetDir: String, uris: List<Uri>, onResult: (Boolean) -> Unit) = viewModelScope.launch {
         if (uris.isEmpty()) return@launch onResult(false)
+        // 上传同样是写操作：AI 在跑时先拒绝，等这一轮结束再传。
+        if (activityGate.isBusy()) return@launch onResult(false)
         val files = withContext(Dispatchers.IO) {
             uris.mapNotNull { uri ->
                 displayNameOf(uri)?.takeIf { isValidFileEntryName(it) }?.let { UploadFile(uri, it) }
@@ -1739,6 +1757,7 @@ class AIAgentViewModel @Inject constructor(
 
     /** 上传本机文件夹（系统目录选择器）到 [targetDir]；同名目录已存在时先弹覆盖确认。 */
     fun uploadBrowseFolder(targetDir: String, treeUri: Uri, onResult: (Boolean) -> Unit) = viewModelScope.launch {
+        if (activityGate.isBusy()) return@launch onResult(false)
         val folder = withContext(Dispatchers.IO) {
             UriPathResolver.toFilePath(context, treeUri)
                 ?.let { File(it) }

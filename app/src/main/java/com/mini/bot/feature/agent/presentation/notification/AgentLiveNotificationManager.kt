@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -49,7 +50,12 @@ class AgentLiveNotificationManager @Inject constructor(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val sessions = MutableStateFlow<List<RunningSession>>(emptyList())
+
+    /** 按来源分桶：本地与云端各自推自己的列表，渲染时合并，互不覆盖。 */
+    private val localSessions = MutableStateFlow<List<RunningSession>>(emptyList())
+    private val cloudSessions = MutableStateFlow<List<RunningSession>>(emptyList())
+
+    private fun merged(): List<RunningSession> = localSessions.value + cloudSessions.value
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -59,23 +65,28 @@ class AgentLiveNotificationManager @Inject constructor(
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                scope.launch { render(sessions.value) }
+                scope.launch { render(merged()) }
             }
         })
         // 节流由上游（AIAgentViewModel 的 500ms debounce）完成，这里直接渲染。
         scope.launch {
-            sessions.collect { render(it) }
+            combine(localSessions, cloudSessions) { local, cloud -> local + cloud }
+                .collect { render(it) }
         }
     }
 
-    /** 推入当前运行中的会话列表；空列表等价于撤销。 */
-    fun update(running: List<RunningSession>) {
-        sessions.value = running
+    /** 推入当前运行中的会话列表；空列表等价于撤销该来源的通知条目。 */
+    fun update(running: List<RunningSession>, source: NotificationSource = NotificationSource.LOCAL) {
+        when (source) {
+            NotificationSource.LOCAL -> localSessions.value = running
+            NotificationSource.CLOUD -> cloudSessions.value = running
+        }
     }
 
     /** 立即撤销（开关关闭、任务全部结束等）。 */
     fun dismiss() {
-        sessions.value = emptyList()
+        localSessions.value = emptyList()
+        cloudSessions.value = emptyList()
         scope.launch { render(emptyList()) }
     }
 

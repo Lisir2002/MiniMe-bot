@@ -530,13 +530,8 @@ fun AppNavigation(
     val openTreeEntry: (String) -> Unit = openTreeEntry@ { path ->
         val name = path.trimEnd('/').substringAfterLast('/')
         val ext = name.substringAfterLast('.', "").lowercase()
-        // 云端文件与本机文件走同一个阅读器；图片与安装包暂不支持云端预览。
-        if ((path.startsWith("cloud://") || path.startsWith("cloud-config://")) &&
-            (ext in PREVIEWABLE_IMAGE_EXTS || ext in INSTALLABLE_APK_EXTS)
-        ) {
-            Toast.makeText(context, "云端暂不支持图片与安装包预览", Toast.LENGTH_SHORT).show()
-            return@openTreeEntry
-        }
+        // 云端与本机走同一套打开方式：图片进内置查看器，视频/音频/PDF/Office 交给系统查看器，
+        // 文本进编辑器。云端文件同样经 FileAccessProvider 取字节（按需下载到缓存），无需另开一套预览。
         when {
             ext in PREVIEWABLE_IMAGE_EXTS -> drawerImageViewerState.show(
                 ImageViewerRequest(listOf(ImageSource.ContainerPath(path)), name)
@@ -549,6 +544,20 @@ fun AppNavigation(
                         containerPath = path,
                         localPath = "",
                         mimeType = ApkInstaller.APK_MIME_TYPE,
+                        sizeBytes = 0L,
+                        isImage = false
+                    ),
+                    agentViewModel.fileAccess
+                )
+            }
+            ext in EXTERNAL_VIEWER_EXTS -> scope.launch {
+                openSentAttachment(
+                    context,
+                    AgentAttachment(
+                        fileName = name,
+                        containerPath = path,
+                        localPath = "",
+                        mimeType = mimeTypeForExtension(ext),
                         sizeBytes = 0L,
                         isImage = false
                     ),
@@ -1555,6 +1564,44 @@ private val PREVIEWABLE_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "gif", "webp", 
 
 /** 文件树里点击即调系统安装器的安装包格式。 */
 private val INSTALLABLE_APK_EXTS = setOf("apk", "apks", "xapk")
+
+/** 交给系统查看器的媒体/文档类型：编辑器打不开，但用户要看内容。 */
+private val EXTERNAL_VIEWER_EXTS = setOf(
+    "mp4", "mkv", "mov", "webm", "avi", "3gp", "m4v",
+    "mp3", "m4a", "wav", "flac", "ogg", "aac", "amr",
+    "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+    "epub", "zip", "7z", "rar",
+)
+
+/** 按扩展名给出 MIME；认不出时退回通配类型，由系统挑能打开的应用。 */
+private fun mimeTypeForExtension(ext: String): String = when (ext) {
+    "mp4" -> "video/mp4"
+    "mkv" -> "video/x-matroska"
+    "mov" -> "video/quicktime"
+    "webm" -> "video/webm"
+    "avi" -> "video/x-msvideo"
+    "3gp" -> "video/3gpp"
+    "m4v" -> "video/x-m4v"
+    "mp3" -> "audio/mpeg"
+    "m4a" -> "audio/mp4"
+    "wav" -> "audio/wav"
+    "flac" -> "audio/flac"
+    "ogg" -> "audio/ogg"
+    "aac" -> "audio/aac"
+    "amr" -> "audio/amr"
+    "pdf" -> "application/pdf"
+    "doc" -> "application/msword"
+    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    "xls" -> "application/vnd.ms-excel"
+    "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    "ppt" -> "application/vnd.ms-powerpoint"
+    "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    "epub" -> "application/epub+zip"
+    "zip" -> "application/zip"
+    "7z" -> "application/x-7z-compressed"
+    "rar" -> "application/vnd.rar"
+    else -> "*/*"
+}
 
 /** 聊天区链接目标 → 归一化后的文件路径；判定为网址（非 `file` scheme）时返回 null。 */
 internal fun asChatFilePath(uri: String): String? {

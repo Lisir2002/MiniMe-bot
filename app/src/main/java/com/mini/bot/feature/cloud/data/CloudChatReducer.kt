@@ -53,6 +53,16 @@ data class CloudChatItem(
  */
 private const val PREPARING_PREFIX = "preparing-"
 
+/**
+ * 当前正在执行的工具名：优先取运行中的工具卡，其次取正在流式生成参数的那条。
+ * 后台实时通知用它显示「正在写文件 / 正在执行命令」，而不是笼统的「正在思考」。
+ */
+internal fun List<CloudChatItem>.runningToolName(): String? =
+    lastOrNull { it.kind == CloudChatItem.Kind.Tool && it.status == "RUNNING" }
+        ?.toolName?.takeIf { it.isNotBlank() }
+        ?: lastOrNull { it.id.startsWith(PREPARING_PREFIX) }
+            ?.toolName?.takeIf { it.isNotBlank() }
+
 class CloudChatReducer {
 
     fun apply(items: List<CloudChatItem>, event: CloudEvent): List<CloudChatItem> {
@@ -226,6 +236,7 @@ class CloudChatReducer {
             id = PREPARING_PREFIX + event.seq,
             kind = CloudChatItem.Kind.Notice,
             text = text,
+            toolName = tool,
             createdAtMillis = event.createdAtMillis() ?: 0,
         )
     }

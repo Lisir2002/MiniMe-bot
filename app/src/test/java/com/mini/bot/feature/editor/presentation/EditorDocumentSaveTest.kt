@@ -137,7 +137,8 @@ class EditorDocumentSaveTest {
             }
             val vm = CodeEditorViewModel(
                 ApplicationProvider.getApplicationContext<Application>(), access, settings,
-                mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), workspaces, backends, mockk()
+                mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), workspaces, backends, mockk(),
+                com.mini.bot.feature.agent.domain.activity.AgentActivityGate()
             )
             store.put("editor", vm)
             block(vm, files, access)

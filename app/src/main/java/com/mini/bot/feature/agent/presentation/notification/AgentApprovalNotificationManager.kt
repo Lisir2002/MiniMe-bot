@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -45,7 +46,13 @@ class AgentApprovalNotificationManager @Inject constructor(
         val sessionTitle: String,
         val label: String,
         val kind: ApprovalKind,
-        val requestId: String?
+        val requestId: String?,
+        /** 来源：云端审批的按钮直接回传控制面，不经过本地审批管理器。 */
+        val source: NotificationSource = NotificationSource.LOCAL,
+        /** 云端审批所属会话；本地审批为空。 */
+        val cloudSessionId: String? = null,
+        /** 云端审批所属轮次；工具授权回传时必须带上。 */
+        val cloudTurnId: String? = null,
     )
 
     private companion object {
@@ -54,7 +61,12 @@ class AgentApprovalNotificationManager @Inject constructor(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val approvals = MutableStateFlow<List<PendingApproval>>(emptyList())
+
+    /** 按来源分桶：本地与云端各自推自己的待批列表，渲染时合并。 */
+    private val localApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
+    private val cloudApprovals = MutableStateFlow<List<PendingApproval>>(emptyList())
+
+    private fun merged(): List<PendingApproval> = localApprovals.value + cloudApprovals.value
 
     init {
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -64,22 +76,27 @@ class AgentApprovalNotificationManager @Inject constructor(
             }
 
             override fun onStop(owner: LifecycleOwner) {
-                scope.launch { render(approvals.value) }
+                scope.launch { render(merged()) }
             }
         })
         scope.launch {
-            approvals.collect { render(it) }
+            combine(localApprovals, cloudApprovals) { local, cloud -> local + cloud }
+                .collect { render(it) }
         }
     }
 
-    /** 推入当前等待审批的会话列表；空列表等价于撤销。 */
-    fun update(pending: List<PendingApproval>) {
-        approvals.value = pending
+    /** 推入当前等待审批的会话列表；空列表等价于撤销该来源的通知条目。 */
+    fun update(pending: List<PendingApproval>, source: NotificationSource = NotificationSource.LOCAL) {
+        when (source) {
+            NotificationSource.LOCAL -> localApprovals.value = pending
+            NotificationSource.CLOUD -> cloudApprovals.value = pending
+        }
     }
 
     /** 立即撤销（开关关闭、全部解决等）。 */
     fun dismiss() {
-        approvals.value = emptyList()
+        localApprovals.value = emptyList()
+        cloudApprovals.value = emptyList()
         scope.launch { render(emptyList()) }
     }
 
@@ -116,12 +133,12 @@ class AgentApprovalNotificationManager @Inject constructor(
             val requestId = single.requestId ?: return@let
             when (single.kind) {
                 ApprovalKind.PERMISSION -> {
-                    builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.REJECT.name, requestId, 11))
-                    builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(ApprovalKind.PERMISSION, PermissionChoice.ONCE.name, requestId, 12))
+                    builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(single, PermissionChoice.REJECT.name, requestId, 11))
+                    builder.addAction(0, context.getString(R.string.notification_approval_action_allow), actionIntent(single, PermissionChoice.ONCE.name, requestId, 12))
                 }
                 ApprovalKind.PLAN -> {
-                    builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.APPROVE.name, requestId, 13))
-                    builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(ApprovalKind.PLAN, PlanApprovalChoice.REFINE.name, requestId, 14))
+                    builder.addAction(0, context.getString(R.string.notification_approval_action_approve_plan), actionIntent(single, PlanApprovalChoice.APPROVE.name, requestId, 13))
+                    builder.addAction(0, context.getString(R.string.notification_approval_action_reject), actionIntent(single, PlanApprovalChoice.REFINE.name, requestId, 14))
                 }
                 ApprovalKind.QUESTION -> Unit
             }
@@ -133,14 +150,18 @@ class AgentApprovalNotificationManager @Inject constructor(
      * PendingIntent 的等价判断忽略 extras，故 data 必须包含请求 id 和选择，
      * 避免新通知更新旧按钮，使旧通知意外批准后来的请求。
      */
-    private fun actionIntent(kind: ApprovalKind, choice: String, requestId: String, requestCode: Int): PendingIntent {
+    private fun actionIntent(approval: PendingApproval, choice: String, requestId: String, requestCode: Int): PendingIntent {
+        val kind = approval.kind
         val intent = Intent(context, AgentApprovalActionReceiver::class.java).apply {
             action = AgentApprovalActionReceiver.ACTION
             data = Uri.Builder().scheme("minibot").authority("approval")
-                .appendPath(kind.name).appendPath(requestId).appendPath(choice).build()
+                .appendPath(approval.source.name).appendPath(kind.name).appendPath(requestId).appendPath(choice).build()
             putExtra(AgentApprovalActionReceiver.EXTRA_REQUEST_ID, requestId)
             putExtra(AgentApprovalActionReceiver.EXTRA_KIND, kind.name)
             putExtra(AgentApprovalActionReceiver.EXTRA_CHOICE, choice)
+            putExtra(AgentApprovalActionReceiver.EXTRA_SOURCE, approval.source.name)
+            approval.cloudSessionId?.let { putExtra(AgentApprovalActionReceiver.EXTRA_CLOUD_SESSION_ID, it) }
+            approval.cloudTurnId?.let { putExtra(AgentApprovalActionReceiver.EXTRA_CLOUD_TURN_ID, it) }
         }
         return PendingIntent.getBroadcast(
             context,

@@ -65,6 +65,8 @@ data class CloudChatState(
     val pendingPlanApproval: CloudPendingPlan? = null,
     /** 服务端正在整理上下文：压缩是一次完整模型调用，挡在首字之前，界面必须说出来。 */
     val compacting: Boolean = false,
+    /** 当前正在执行的工具名（服务端原始名）；后台实时通知据此显示具体动作。 */
+    val activeTool: String? = null,
 )
 
 /**
@@ -196,6 +198,7 @@ class CloudChatController(
                         _state.value = _state.value.copy(
                             messages = items.toUiMessages(),
             compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
+                            activeTool = items.runningToolName(),
                             loading = false,
                             running = snapshotHasActiveTurn(snapshot),
                         )
@@ -209,7 +212,8 @@ class CloudChatController(
             loadSubagents(session)
                     loadPendingBrowserRequests(session)
                     _state.value = _state.value.copy(messages = items.toUiMessages(),
-            compacting = items.any { it.kind == CloudChatItem.Kind.Compaction }, loading = false)
+            compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
+            activeTool = items.runningToolName(), loading = false)
                 } else {
                     _state.value = _state.value.copy(
                         loading = false,
@@ -258,6 +262,7 @@ class CloudChatController(
                 _state.value = _state.value.copy(
                     messages = items.toUiMessages(),
             compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
+                    activeTool = items.runningToolName(),
                     loading = false,
                     running = _state.value.running,
                 )
@@ -349,6 +354,7 @@ class CloudChatController(
             session = session.copy(model = session.model?.takeIf { it.isNotBlank() } ?: cache.session.model),
             messages = items.toUiMessages(),
             compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
+            activeTool = items.runningToolName(),
             loading = false,
             connected = false,
             running = cache.running,
@@ -424,6 +430,7 @@ class CloudChatController(
         _state.value = _state.value.copy(
             messages = items.toUiMessages(),
             compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
+            activeTool = items.runningToolName(),
             running = running,
             subAgentCards = cards.toMap(),
             subagentSessions = sessions.toMap(),
@@ -976,6 +983,7 @@ class CloudChatController(
             },
             messages = items.toUiMessages(),
             compacting = items.any { it.kind == CloudChatItem.Kind.Compaction },
+            activeTool = items.runningToolName(),
             running = running,
             connected = true,
             pendingQuestion = pendingQuestion,
