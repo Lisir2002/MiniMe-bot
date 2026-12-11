@@ -52,7 +52,8 @@ class ModelGatewayTest {
                     model = "gpt-4o-mini",
                     messages = listOf(ModelGatewayMessage("user", "你好")),
                 ),
-            ) { deltas += it }
+                onDelta = { deltas += it },
+            )
             assertEquals("你好", result.text)
             assertEquals(listOf("你", "好"), deltas)
             assertEquals(3, result.usage.inputTokens)
@@ -91,7 +92,8 @@ class ModelGatewayTest {
                     messages = listOf(ModelGatewayMessage("user", "list files")),
                     tools = ToolCatalog.definitions(),
                 ),
-            ) { }
+                onDelta = { },
+            )
             assertEquals("shell.exec", result.toolCalls.single().name)
             assertEquals("{\"command\":\"ls\"}", result.toolCalls.single().arguments)
             assertTrue(body.get().contains("\"tools\""))
@@ -118,7 +120,8 @@ class ModelGatewayTest {
                 gateway(service).stream(
                     binding,
                     ModelCallRequest("gpt-4o-mini", listOf(ModelGatewayMessage("user", "hi"))),
-                ) { }
+                    onDelta = { },
+                )
             }
             assertEquals(1, attempts.get())
         } finally {
@@ -146,7 +149,8 @@ class ModelGatewayTest {
                     model = "mimo-v2.6-flash",
                     messages = listOf(ModelGatewayMessage("user", "你好")),
                 ),
-            ) { }
+                onDelta = { },
+            )
             assertEquals("好", result.text)
         } finally {
             server.stop(0)
@@ -160,7 +164,8 @@ class ModelGatewayTest {
             gateway(service).stream(
                 binding = service.resolve(BINDING_ID, PROFILE_ID),
                 request = ModelCallRequest("claude", listOf(ModelGatewayMessage("user", "hi"))),
-            ) { }
+                onDelta = { },
+            )
         }
     }
 

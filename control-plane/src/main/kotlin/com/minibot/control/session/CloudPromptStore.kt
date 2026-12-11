@@ -144,12 +144,15 @@ class CloudPromptStore(
         )
     }
 
-    private fun readResource(name: String): String? = runCatching {
-        CloudPromptStore::class.java.classLoader
-            .getResourceAsStream("prompts/local/$name")
-            ?.bufferedReader()
-            ?.use { it.readText() }
-    }.getOrNull()
+    /** 内置片段在 `prompts/local`（App 资产副本）；云端专属片段放在 `prompts/cloud`。 */
+    private fun readResource(name: String): String? {
+        val loader = CloudPromptStore::class.java.classLoader
+        return runCatching {
+            listOf("prompts/local/$name", "prompts/$name").firstNotNullOfOrNull { path ->
+                loader.getResourceAsStream(path)?.bufferedReader()?.use { it.readText() }
+            }
+        }.getOrNull()
+    }
 
     private fun numberedFiles(dir: Path?): Map<Int, Path> {
         if (dir == null || !dir.isDirectory()) return emptyMap()
