@@ -142,6 +142,7 @@ fun main(args: Array<String>) {
         workspaces = workspaceService,
     )
     val cloudSkills = com.minibot.control.tool.CloudSkillService(promptEnvironment)
+    val cloudPromptStore = com.minibot.control.session.CloudPromptStore(promptEnvironment)
     val cloudPromptService = com.minibot.control.session.CloudPromptService(
         catalog = com.minibot.control.session.CloudPromptCatalog(promptEnvironment),
         skills = cloudSkills,
@@ -277,6 +278,7 @@ fun main(args: Array<String>) {
             interactions = interactionService,
             workspaceContainers = workspaceContainers,
             skills = cloudSkills,
+            promptStore = cloudPromptStore,
         )
     }.start(wait = true)
 }

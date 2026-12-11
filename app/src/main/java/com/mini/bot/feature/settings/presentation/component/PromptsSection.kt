@@ -5,6 +5,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +55,7 @@ import com.mini.bot.core.ui.SelectionActionDangerButton
 import com.mini.bot.core.ui.SwipeToDeleteRow
 import com.mini.bot.feature.agent.domain.prompt.PromptFragment
 import com.mini.bot.feature.agent.domain.prompt.PromptFragmentSource
+import com.mini.bot.feature.settings.presentation.PromptSourceMode
 import com.mini.bot.feature.settings.presentation.PromptsUiState
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.ChevronRight
@@ -85,8 +88,13 @@ internal fun PromptsSection(
     onDeleteFragment: (Int) -> Unit,
     onReorder: (List<PromptFragment>) -> Unit,
     onToggleBuiltinDisabled: (Boolean) -> Unit,
-    onBatchDeleteFragments: (List<Int>) -> Unit
+    onBatchDeleteFragments: (List<Int>) -> Unit,
+    /** 本地/云端切换：两套提示词各自生效，这里只切查看与编辑的目标。 */
+    onSwitchMode: (PromptSourceMode) -> Unit = {},
+    onSelectCloudWorkspace: ((String, String) -> Unit)? = null,
+    onRetryCloud: () -> Unit = {}
 ) {
+    val cloudMode = state.mode == PromptSourceMode.CLOUD
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     // 内置来源的片段删不了，也就不参与多选：勾选框置灰、全选也不会选中它们。
     val selectableKeys = remember(state.fragments) {
@@ -103,6 +111,22 @@ internal fun PromptsSection(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
+            PromptModeSwitch(
+                mode = state.mode,
+                onSwitchMode = onSwitchMode,
+                modifier = Modifier
+                    .padding(horizontal = Spacing.lg)
+                    .padding(top = Spacing.sm, bottom = Spacing.xs)
+            )
+
+            if (cloudMode) {
+                PromptCloudHeader(
+                    state = state,
+                    onSelectWorkspace = onSelectCloudWorkspace,
+                    onRetry = onRetryCloud
+                )
+            }
+
             SettingsGroup(
                 modifier = Modifier
                     .padding(horizontal = Spacing.lg)
@@ -118,7 +142,14 @@ internal fun PromptsSection(
                 )
             }
 
-            if (state.fragments.isEmpty()) {
+            if (cloudMode && state.cloudLoading && state.fragments.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.prompts_cloud_loading),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 12.dp)
+                )
+            } else if (state.fragments.isEmpty()) {
                 Text(
                     text = stringResource(R.string.prompts_empty),
                     style = MaterialTheme.typography.bodyMedium,
@@ -132,6 +163,8 @@ internal fun PromptsSection(
                     onOpenFragment = onOpenFragment,
                     onDeleteFragment = onDeleteFragment,
                     onReorder = onReorder,
+                    // 云端不做拖拽重排：一次重排要重写每条覆盖文件，编号在编辑页里直接改更清楚。
+                    reorderEnabled = !cloudMode,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -181,6 +214,7 @@ private fun PromptList(
     onOpenFragment: (PromptFragment) -> Unit,
     onDeleteFragment: (Int) -> Unit,
     onReorder: (List<PromptFragment>) -> Unit,
+    reorderEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var localFragments by remember { mutableStateOf(fragments) }
@@ -241,7 +275,7 @@ private fun PromptList(
                         selectionMode = selection.isActive,
                         selected = selection.isSelected(fragment.number.toString()),
                         onToggleSelect = { selection.toggle(fragment.number.toString()) },
-                        dragModifier = if (selection.isActive) {
+                        dragModifier = if (selection.isActive || !reorderEnabled) {
                             Modifier
                         } else {
                             Modifier.longPressDraggableHandle(
@@ -375,4 +409,128 @@ private fun SourceBadge(source: PromptFragmentSource) {
             .background(color.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp)
     )
+}
+
+/**
+ * 数据源切换：本地与云端各一套提示词，切换只改变「看哪一份、改哪一份」。
+ * 用胶囊而非分段控件，与技能页的工作区切换保持同一套视觉。
+ */
+@Composable
+private fun PromptModeSwitch(
+    mode: PromptSourceMode,
+    onSwitchMode: (PromptSourceMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+    ) {
+        listOf(
+            PromptSourceMode.LOCAL to R.string.prompts_mode_local,
+            PromptSourceMode.CLOUD to R.string.prompts_mode_cloud
+        ).forEach { (value, label) ->
+            val selected = value == mode
+            Surface(
+                onClick = { onSwitchMode(value) },
+                shape = RoundedCornerShape(50),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                }
+            ) {
+                Text(
+                    text = stringResource(label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = Spacing.md, vertical = 6.dp)
+                )
+            }
+        }
+    }
+}
+
+/** 云端模式的状态行：在哪台容器、哪个工作区，出错时给出原因与重试入口。 */
+@Composable
+private fun PromptCloudHeader(
+    state: PromptsUiState,
+    onSelectWorkspace: ((String, String) -> Unit)?,
+    onRetry: () -> Unit
+) {
+    val error = state.cloudError
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.lg)
+            .padding(bottom = Spacing.xs)
+    ) {
+        if (error != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = stringResource(R.string.common_retry),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clickable(onClick = onRetry)
+                        .padding(horizontal = Spacing.sm, vertical = 4.dp)
+                )
+            }
+        } else {
+            val container = state.cloudContainerName.ifBlank { stringResource(R.string.prompts_mode_cloud) }
+            val workspace = state.cloudWorkspaceName.ifBlank { "—" }
+            Text(
+                text = stringResource(R.string.prompts_cloud_target, container, workspace),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // 项目层提示词按工作区隔离：多工作区时必须能切过去，否则看不到别的项目覆盖。
+        if (onSelectWorkspace != null && state.cloudWorkspaces.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(top = Spacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.xs)
+            ) {
+                state.cloudWorkspaces.forEach { workspace ->
+                    val selected = workspace.id == state.cloudWorkspaceId
+                    Surface(
+                        onClick = { onSelectWorkspace(workspace.id, workspace.name) },
+                        shape = RoundedCornerShape(50),
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        }
+                    ) {
+                        Text(
+                            text = workspace.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(horizontal = Spacing.md, vertical = Spacing.xs)
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

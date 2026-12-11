@@ -1665,6 +1665,13 @@
     <string name="mcp_details">Details</string>
 
     <!-- Custom Prompts -->
+    <string name="prompts_mode_local">Local</string>
+    <string name="prompts_mode_cloud">Cloud</string>
+    <string name="prompts_cloud_target">Container %1$s · Workspace %2$s</string>
+    <string name="prompts_cloud_loading">Loading cloud prompts…</string>
+    <string name="prompts_cloud_timeout">Cloud connection timed out, please try again</string>
+    <string name="prompts_cloud_unreachable">Cannot reach the cloud server. Check that the control plane is running and reachable</string>
+    <string name="prompts_cloud_network">Network unavailable, check your connection and retry</string>
     <string name="prompts_title">Prompts</string>
     <string name="prompts_sort_long_press">Long-press to reorder</string>
     <string name="prompts_empty">No fragments available</string>

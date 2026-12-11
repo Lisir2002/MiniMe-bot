@@ -1621,7 +1621,10 @@ fun SettingsScreen(
                         onDeleteFragment = promptsViewModel::deleteFragment,
                         onReorder = promptsViewModel::reorderFragments,
                         onToggleBuiltinDisabled = promptsViewModel::setBuiltinDisabled,
-                        onBatchDeleteFragments = promptsViewModel::deleteFragments
+                        onBatchDeleteFragments = promptsViewModel::deleteFragments,
+                        onSwitchMode = promptsViewModel::switchMode,
+                        onSelectCloudWorkspace = promptsViewModel::selectCloudWorkspace,
+                        onRetryCloud = promptsViewModel::loadCloud
                     )
                     if (showResetPrompts) {
                         AlertDialog(

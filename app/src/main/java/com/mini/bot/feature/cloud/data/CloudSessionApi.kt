@@ -56,6 +56,44 @@ data class CloudSkillEntry(
     val requiredTools: List<String> = emptyList(),
 )
 
+/** 云端设置页的一条提示词片段；scope 为 project / global / builtin。 */
+@Serializable
+data class CloudPromptEntry(
+    val number: Int,
+    val title: String = "",
+    val scope: String = "builtin",
+    val content: String = "",
+    val description: String = "",
+    val editable: Boolean = false,
+)
+
+@Serializable
+data class CloudPromptList(
+    val fragments: List<CloudPromptEntry> = emptyList(),
+    val builtinDisabled: Boolean = false,
+    val workspaceId: String? = null,
+)
+
+@Serializable
+private data class CloudPromptSaveBody(
+    val number: Int,
+    val title: String,
+    val content: String,
+    val scope: String,
+    val previousNumber: Int? = null,
+)
+
+@Serializable
+private data class CloudPromptDeleteBody(
+    val number: Int,
+    val scope: String = "auto",
+)
+
+@Serializable
+private data class CloudPromptBuiltinBody(
+    val disabled: Boolean,
+)
+
 @Serializable
 private data class CloudSkillSaveBody(
     val name: String,
@@ -503,6 +541,52 @@ class CloudSessionApi(context: Context) {
         }.orEmpty()
         val body = json.encodeToString(CloudSkillDisabledBody.serializer(), CloudSkillDisabledBody(name, scope, disabled))
         postJson("/api/v1/containers/$profileId/skills/disabled$query", body)
+    }
+
+    /** 云端提示词片段；项目层按工作区隔离，全局层共用。 */
+    suspend fun listPrompts(profileId: String, workspaceId: String?): CloudPromptList {
+        val query = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "?workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        return json.decodeFromString(
+            CloudPromptList.serializer(),
+            getJson("/api/v1/containers/$profileId/prompts$query"),
+        )
+    }
+
+    suspend fun savePrompt(
+        profileId: String,
+        workspaceId: String?,
+        number: Int,
+        title: String,
+        content: String,
+        scope: String,
+        previousNumber: Int? = null,
+    ): CloudPromptEntry {
+        val query = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "?workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        val body = json.encodeToString(
+            CloudPromptSaveBody.serializer(),
+            CloudPromptSaveBody(number, title, content, scope, previousNumber),
+        )
+        return json.decodeFromString(
+            CloudPromptEntry.serializer(),
+            postJson("/api/v1/containers/$profileId/prompts$query", body),
+        )
+    }
+
+    suspend fun deletePrompt(profileId: String, workspaceId: String?, number: Int, scope: String) {
+        val query = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "?workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        val body = json.encodeToString(CloudPromptDeleteBody.serializer(), CloudPromptDeleteBody(number, scope))
+        postJson("/api/v1/containers/$profileId/prompts/delete$query", body)
+    }
+
+    suspend fun setPromptsBuiltinDisabled(profileId: String, disabled: Boolean) {
+        val body = json.encodeToString(CloudPromptBuiltinBody.serializer(), CloudPromptBuiltinBody(disabled))
+        postJson("/api/v1/containers/$profileId/prompts/builtin", body)
     }
 
     suspend fun createWorkspace(profileId: String, name: String): CloudWorkspace {
