@@ -70,7 +70,7 @@ object ToolCatalog {
 
     private val writeFile = ToolSpec(
         name = CloudToolNames.WRITE_FILE,
-        description = "写入完整文件内容，文件不存在时自动创建（含父目录）。超过 32KB 的文件先用它写首块，再用 appendFile 追加剩余内容。局部修改请用 editFile。",
+        description = "写入文件内容，文件不存在时自动创建（含父目录）。单次上限 12KB，长文件先用它写首块（≤8KB），再用 appendFile 逐块追加。局部修改请用 editFile。",
         parameters = listOf(
             ToolParameter(
                 name = "path",
@@ -80,7 +80,7 @@ object ToolCatalog {
             ToolParameter(
                 name = "content",
                 type = ParameterType.STRING,
-                description = "文件完整内容，单次最多 32KB；更大的文件分块写入。",
+                description = "本次写入的内容，建议 ≤8KB（硬上限 12KB）。更长的文件请用 appendFile 分块追加。",
             ),
             ToolParameter(
                 name = "overwrite",

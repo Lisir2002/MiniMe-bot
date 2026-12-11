@@ -40,6 +40,8 @@ class ModelGateway(
         binding: ResolvedModelBinding,
         request: ModelCallRequest,
         onDelta: suspend (String) -> Unit,
+        /** 工具调用参数流式回调：工具名与累计参数文本，用于提前展示"正在准备"进度。 */
+        onToolDelta: (suspend (name: String, argumentsSoFar: String) -> Unit)? = null,
     ): ModelCallResult {
         // 除明确走非 OpenAI 协议的 provider 外，其余一律按 OpenAI 兼容接口调用；
         // 自定义端点的 provider 名由用户自由填写，不能因此拒绝。
@@ -63,6 +65,7 @@ class ModelGateway(
                         receivedAny = true
                         onDelta(delta)
                     },
+                    onToolDelta = onToolDelta,
                 )
             } catch (error: ModelException) {
                 val retryable = (error.status == 429 || error.status in 500..599) &&
@@ -142,6 +145,7 @@ class ModelGateway(
         secret: String,
         request: ModelCallRequest,
         onDelta: suspend (String) -> Unit,
+        onToolDelta: (suspend (name: String, argumentsSoFar: String) -> Unit)? = null,
     ): ModelCallResult = withContext(Dispatchers.IO) {
         val startedAt = System.currentTimeMillis()
         val body = buildJsonObject {
@@ -248,7 +252,12 @@ class ModelGateway(
                     buffer.id.append(item["id"]?.jsonPrimitive?.contentOrNull ?: "")
                     val function = item["function"]?.jsonObject
                     buffer.name.append(function?.get("name")?.jsonPrimitive?.contentOrNull ?: "")
-                    buffer.arguments.append(function?.get("arguments")?.jsonPrimitive?.contentOrNull ?: "")
+                    val argsChunk = function?.get("arguments")?.jsonPrimitive?.contentOrNull
+                    buffer.arguments.append(argsChunk ?: "")
+                    if (!argsChunk.isNullOrEmpty() && buffer.name.isNotBlank()) {
+                        // 工具参数可能很长（整份文件内容），交给上层按节奏节流上报，这里只转发。
+                        onToolDelta?.invoke(buffer.name.toString(), buffer.arguments.toString())
+                    }
                 }
                 val reason = choice?.get("finish_reason")?.jsonPrimitive?.contentOrNull
                 if (!reason.isNullOrBlank()) finishReason = reason

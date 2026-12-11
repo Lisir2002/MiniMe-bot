@@ -263,7 +263,8 @@ class CloudContextCompactor(
                             tools = emptyList(),
                             maxTokens = outputLimit,
                         ),
-                    ) { }
+                        onDelta = { },
+                    )
                 }
             } catch (error: TimeoutCancellationException) {
                 // withTimeout 抛的是 CancellationException 子类，必须在这里转成普通失败，

@@ -49,6 +49,8 @@ data class CloudChatItem(
  * 事件按 seq 递增到达，重复 seq 直接忽略；刷新时用快照 + 全量事件重建，因此这里保持纯函数，
  * 不依赖任何 UI 状态。
  */
+private const val PREPARING_PREFIX = "preparing-"
+
 class CloudChatReducer {
 
     fun apply(items: List<CloudChatItem>, event: CloudEvent): List<CloudChatItem> {
@@ -56,6 +58,7 @@ class CloudChatReducer {
         return when (event.type) {
             TurnEventTypes.MESSAGE_COMPLETED -> onMessageCompleted(items, event, payload)
             TurnEventTypes.MESSAGE_DELTA -> onDelta(items, event, payload)
+            TurnEventTypes.TOOL_PREPARING -> onToolPreparing(items, event, payload)
             TurnEventTypes.TOOL_STARTED -> onToolStarted(items, event, payload)
             TurnEventTypes.TOOL_OUTPUT -> onToolOutput(items, event, payload)
             TurnEventTypes.TOOL_COMPLETED, TurnEventTypes.TOOL_FAILED -> onToolFinished(items, event, payload)
@@ -189,16 +192,45 @@ class CloudChatReducer {
         }
     }
 
+    /**
+     * 工具参数流式生成阶段（典型是 writeFile 的整份文件内容）的进度提示。
+     * 只放一条轻量通知，真正开始执行时由 [onToolStarted] 清掉，避免留下僵尸卡片。
+     */
+    private fun onToolPreparing(items: List<CloudChatItem>, event: CloudEvent, payload: JsonObject): List<CloudChatItem> {
+        val tool = payload.string("tool").orEmpty()
+        val chars = payload["chars"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+        if (tool.isBlank() || chars < 512) return items
+        val path = payload.string("path")
+        val text = buildString {
+            append("正在准备 ")
+            append(tool)
+            if (!path.isNullOrBlank()) {
+                append("：")
+                append(path)
+            }
+            append("（已生成 ")
+            append(if (chars >= 1024) "${chars / 1024}k 字" else "$chars 字")
+            append("）")
+        }
+        return items.filterNot { it.id.startsWith(PREPARING_PREFIX) } + CloudChatItem(
+            id = PREPARING_PREFIX + event.seq,
+            kind = CloudChatItem.Kind.Notice,
+            text = text,
+            createdAtMillis = event.createdAtMillis() ?: 0,
+        )
+    }
+
     private fun onToolStarted(items: List<CloudChatItem>, event: CloudEvent, payload: JsonObject): List<CloudChatItem> {
         val callId = payload.string("callId").orEmpty().ifBlank { "tool-${event.seq}" }
         val command = payload.string("command").orEmpty()
         val risk = payload.string("risk").orEmpty()
         val tool = payload.string("tool").orEmpty()
-        val existing = items.firstOrNull { it.toolCallId == callId }
+        val cleaned = items.filterNot { it.id.startsWith(PREPARING_PREFIX) }
+        val existing = cleaned.firstOrNull { it.toolCallId == callId }
         return if (existing == null) {
-            items + toolItem(callId, command, tool, event.createdAtMillis() ?: 0).copy(risk = risk)
+            cleaned + toolItem(callId, command, tool, event.createdAtMillis() ?: 0).copy(risk = risk)
         } else {
-            items.map {
+            cleaned.map {
                 if (it.toolCallId == callId) it.copy(risk = risk.ifBlank { it.risk }, command = it.command.ifBlank { command }) else it
             }
         }
@@ -278,8 +310,10 @@ class CloudChatReducer {
         payload: JsonObject,
     ): List<CloudChatItem> {
         val approvalId = payload.string("approvalId").orEmpty()
-        if (items.any { it.approvalId == approvalId && it.approvalId.isNotBlank() }) return items
-        return items + CloudChatItem(
+        // 审批卡片出现即代表参数已经生成完，"正在准备"那条提示到此为止。
+        val cleaned = items.filterNot { it.id.startsWith(PREPARING_PREFIX) }
+        if (cleaned.any { it.approvalId == approvalId && it.approvalId.isNotBlank() }) return cleaned
+        return cleaned + CloudChatItem(
             id = "approval-${approvalId.ifBlank { event.seq.toString() }}",
             kind = CloudChatItem.Kind.Approval,
             text = payload.string("command").orEmpty(),

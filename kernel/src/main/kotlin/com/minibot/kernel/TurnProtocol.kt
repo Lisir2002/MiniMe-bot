@@ -37,6 +37,8 @@ object TurnEventTypes {
     const val MESSAGE_DELTA = "message.delta"
     const val MESSAGE_COMPLETED = "message.completed"
 
+    /** 工具参数仍在流式生成（如 writeFile 的整份内容），用于提前展示准备进度。 */
+    const val TOOL_PREPARING = "tool.preparing"
     const val TOOL_STARTED = "tool.started"
     const val TOOL_OUTPUT = "tool.output"
     const val TOOL_COMPLETED = "tool.completed"

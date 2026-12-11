@@ -60,6 +60,41 @@ class RealTurnExecutor(
     private val json = Json { ignoreUnknownKeys = true }
     private val logger = LoggerFactory.getLogger(RealTurnExecutor::class.java)
 
+    /**
+     * 流式工具参数的进度上报：同一工具每 1.5 秒或每新增 4KB 才写一条事件，
+     * 避免逐 delta 刷事件把 events 表写满。
+     */
+    private fun toolProgress(turn: TurnRecord, session: SessionRecord): suspend (String, String) -> Unit {
+        var lastAt = 0L
+        var lastTool = ""
+        var lastChars = 0
+        return { name, args ->
+            val now = System.currentTimeMillis()
+            val chars = args.length
+            val worth = name != lastTool || now - lastAt >= 1_500 || chars - lastChars >= 4_096
+            // 参数很短时不值得打扰界面，等真正开始执行即可。
+            if (worth && (chars >= 512 || name != lastTool && chars >= 128)) {
+                lastAt = now
+                lastTool = name
+                lastChars = chars
+                val path = TOOL_ARG_PATH.find(args)?.groupValues?.getOrNull(1)
+                runCatching {
+                    events.append(
+                        sessionId = session.id,
+                        turnId = turn.id,
+                        messageId = null,
+                        type = "tool.preparing",
+                        payloadJson = buildJsonObject {
+                            put("tool", name)
+                            put("chars", chars)
+                            if (!path.isNullOrBlank()) put("path", path)
+                        }.toString(),
+                    )
+                }
+            }
+        }
+    }
+
     override suspend fun execute(turn: TurnRecord, session: SessionRecord) {
         val bindingId = session.modelBindingId
             ?: throw ModelException("binding_unavailable", "This session has no model binding", 409)
@@ -183,9 +218,12 @@ class RealTurnExecutor(
             var firstResult: ModelCallResult? = null
             while (firstResult == null) {
                 try {
-                    firstResult = gateway.stream(binding = binding, request = request.copy(messages = conversation)) { delta ->
-                        buffer.append(delta)
-                    }
+                    firstResult = gateway.stream(
+                        binding = binding,
+                        request = request.copy(messages = conversation),
+                        onDelta = { delta -> buffer.append(delta) },
+                        onToolDelta = toolProgress(turn, session),
+                    )
                 } catch (error: Exception) {
                     val modelError = error as? ModelException
                     // 首字超时通常是上下文预填充过重：先真实压缩一次并重算上下文；
@@ -263,9 +301,12 @@ class RealTurnExecutor(
                         content = "上一条输出因长度上限被截断。请从中断处继续，只输出剩余内容，" +
                             "不要重复已输出部分，不要解释，并补上完整的结尾。",
                     )
-                val next = gateway.stream(binding = binding, request = request.copy(messages = continued)) { delta ->
-                    buffer.append(delta)
-                }
+                val next = gateway.stream(
+                    binding = binding,
+                    request = request.copy(messages = continued),
+                    onDelta = { delta -> buffer.append(delta) },
+                    onToolDelta = toolProgress(turn, session),
+                )
                 accumulated += next.text
                 result = next.copy(text = accumulated)
             }
@@ -303,7 +344,9 @@ class RealTurnExecutor(
                     val next = gateway.stream(
                         binding = binding,
                         request = request.copy(messages = retryMessages),
-                    ) { delta -> buffer.append(delta) }
+                        onDelta = { delta -> buffer.append(delta) },
+                        onToolDelta = toolProgress(turn, session),
+                    )
                     recoveryText += next.text
                     result = next.copy(text = recoveryText)
                     if (next.finishReason != "length") break
@@ -472,7 +515,8 @@ class RealTurnExecutor(
                     ),
                     tools = emptyList(),
                 ),
-            ) { }
+                onDelta = { },
+            )
             val title = TitlePolicy.sanitize(result.text) ?: return
             if (title == current.title) return
             store.updateSessionTitle(session.id, title)
@@ -974,6 +1018,12 @@ private class MessageStreamBuffer(
  * 输出被单次上限截断后注入的恢复指令。模型往往一次性写超大文件，
  * 明确要求分块并说明可用工具，才能在不重新发起一轮对话的前提下继续。
  */
+/**
+ * 工具参数在流式生成阶段可能长达几十 KB（典型是 writeFile 的整份文件内容），
+ * 这期间界面只能显示"正在思考"。这里把已生成进度节流上报，让 App 能显示"正在准备写入 xxx"。
+ */
+private val TOOL_ARG_PATH = Regex("\"path\"\\s*:\\s*\"([^\"]{1,240})\"")
+
 private const val TRUNCATION_RECOVERY_HINT =
     "上一条输出触发了单次输出上限，工具调用参数不完整已被丢弃，文件尚未写入。" +
         "请改用小步写入：先用 writeFile 写入首块（每次不超过 8KB），再用 appendFile 逐块追加剩余内容，" +

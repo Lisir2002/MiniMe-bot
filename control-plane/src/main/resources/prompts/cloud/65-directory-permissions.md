@@ -21,8 +21,9 @@
 
 ## 写入规范
 
-- 改已有文件优先 `editFile`；整文件新建用 `writeFile`，单次不超过 32KB。
-- 超过 32KB 的文件分块：先 `writeFile` 写首块，再 `appendFile` 逐块追加，最后 `readFile` 复核结尾。
+- 改已有文件优先 `editFile`；整文件新建用 `writeFile`，单次不超过 8KB（硬上限 12KB）。
+- 长文件分块写：先 `writeFile` 写首块，再 `appendFile` 逐块追加（每次 ≤8KB），最后 `readFile` 复核结尾。
+- 调用写文件类工具前，先用一句话说明要写哪个文件、大概多少内容，让用户不必盯着「正在思考」。
 - 文本统一 UTF-8、LF 换行，不写 CRLF 与 BOM；JSON 不留尾逗号，脚本首行带 shebang。
 - 写入前先读现有内容，避免覆盖用户改动；交付文件放在 `/workspace` 下的明确子目录。
 

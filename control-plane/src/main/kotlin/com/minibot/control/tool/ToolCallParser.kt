@@ -25,7 +25,7 @@ object ToolCallParser {
     private val json = Json { ignoreUnknownKeys = true }
     private const val WORKSPACE = "/workspace"
     private const val MAX_READ_LINES = 2000
-    private const val MAX_WRITE_BYTES = 32_000
+    private const val MAX_WRITE_BYTES = 12_000
     private const val MAX_LIST_LINES = 500
     private const val MAX_SEARCH_LINES = 500
     private const val DEFAULT_TIMEOUT_SECONDS = 120
@@ -185,7 +185,7 @@ object ToolCallParser {
             ?: throw ToolException("invalid_arguments", "content is required")
         val contentBytes = content.toByteArray(Charsets.UTF_8).size
         if (contentBytes > MAX_WRITE_BYTES) {
-            throw ToolException("content_too_large", "单次写入不能超过 32KB，请拆成多次或改用 Bash")
+            throw ToolException("content_too_large", "单次写入不能超过 12KB：先用同样的 path 写首块，再用 appendFile 逐块追加")
         }
         if (content.lineSequence().any { it.trim() == HEREDOC }) {
             throw ToolException("invalid_content", "内容里不能出现 $HEREDOC 这一行")
