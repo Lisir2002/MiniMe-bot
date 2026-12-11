@@ -171,6 +171,7 @@ internal fun ChatInputBar(
     onCreateCloudWorkspace: (String) -> Unit = {},
     onRenameCloudWorkspace: (CloudWorkspace, String) -> Unit = { _, _ -> },
     onDeleteCloudWorkspace: (CloudWorkspace) -> Unit = {},
+    onPublishCloudWorkspace: ((CloudWorkspace, Int?, (Boolean, String?, String?) -> Unit) -> Unit)? = null,
     cloudWorkspaceEnabled: Boolean = true,
     activeProvider: AIProviderConfig?,
     providers: List<AIProviderConfig>,
@@ -637,6 +638,7 @@ internal fun ChatInputBar(
                                 onRename = onRenameCloudWorkspace,
                                 onDelete = onDeleteCloudWorkspace,
                                 enabled = cloudWorkspaceEnabled,
+                                onPublish = onPublishCloudWorkspace,
                                 modifier = Modifier.size(36.dp),
                                 iconSize = 20.dp,
                             )

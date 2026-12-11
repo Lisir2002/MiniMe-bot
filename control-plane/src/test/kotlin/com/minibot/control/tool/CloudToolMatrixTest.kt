@@ -7,8 +7,8 @@ import kotlin.test.assertTrue
 class CloudToolMatrixTest {
     @Test
     fun `matrix covers every local tool and matches the exposed catalog`() {
-        assertEquals(23, CloudToolMatrix.all.size)
-        assertEquals(23, CloudToolMatrix.all.map { it.name }.distinct().size)
+        assertEquals(25, CloudToolMatrix.all.size)
+        assertEquals(25, CloudToolMatrix.all.map { it.name }.distinct().size)
         assertEquals(
             ToolCatalog.definitions().map { it.name }.toSet(),
             CloudToolMatrix.supported.map { it.name }.toSet(),

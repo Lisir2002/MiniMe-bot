@@ -25,6 +25,14 @@ data class WorkspaceRecord(
     val dirName: String,
     val isDefault: Boolean,
     val createdAt: String,
+    /** 是否允许从外网访问该工作区里启动的服务。 */
+    val publishEnabled: Boolean = false,
+    /** 用户在容器内监听的端口；发布开关打开时才有值。 */
+    val publishedContainerPort: Int? = null,
+    /** 反向代理在本机转发用的端口，由控制面从端口池分配。 */
+    val publishedHostPort: Int? = null,
+    /** 对外可访问地址，由 API 层按入口域名拼出，供客户端直接展示。 */
+    val publicUrl: String? = null,
 )
 
 @Serializable
@@ -90,6 +98,7 @@ class WorkspaceService(
         if (!dir.startsWith(root)) throw workspaceError("invalid_workspace", "Invalid workspace path", 400)
         // 目录已存在时表示把 `/workspace` 下已有目录注册为工作区，不覆盖内容。
         Files.createDirectories(dir)
+        VolumePermissions.grant(dir)
         val id = UUID.randomUUID().toString()
         dataSource.connection.use { connection ->
             connection.prepareStatement(
@@ -194,6 +203,73 @@ class WorkspaceService(
         val bucket = Math.floorMod(workspaceId.hashCode(), 800_000)
         val uid = 200_000 + bucket
         return WorkspaceSandboxIdentity(uid, uid)
+    }
+
+    /**
+     * 打开工作区的对外发布。
+     *
+     * 宿主端口一经分配就固定下来，重新发布时复用同一个地址，避免用户拿到的链接变来变去；
+     * 端口只在归档工作区时才会被回收。
+     */
+    fun publish(profileId: String, workspaceId: String, containerPort: Int): WorkspaceRecord {
+        initialize(profileId)
+        val workspace = resolve(profileId, workspaceId)
+        if (containerPort !in 1..65535) {
+            throw workspaceError("invalid_port", "容器端口必须在 1-65535 之间", 400)
+        }
+        val hostPort = workspace.publishedHostPort ?: allocatePublishPort()
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "UPDATE workspaces SET publish_enabled = true, published_container_port = ?, " +
+                    "published_host_port = ?, updated_at = now() WHERE id = ? AND profile_id = ?",
+            ).use { statement ->
+                statement.setInt(1, containerPort)
+                statement.setInt(2, hostPort)
+                statement.setObject(3, UUID.fromString(workspaceId))
+                statement.setObject(4, UUID.fromString(profileId))
+                if (statement.executeUpdate() == 0) {
+                    throw workspaceError("workspace_not_found", "Workspace not found", 404)
+                }
+            }
+        }
+        return find(profileId, workspaceId) ?: workspace
+    }
+
+    /** 关闭对外发布；宿主端口保留，重新打开时地址不变。 */
+    fun unpublish(profileId: String, workspaceId: String): WorkspaceRecord {
+        initialize(profileId)
+        val workspace = resolve(profileId, workspaceId)
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "UPDATE workspaces SET publish_enabled = false, published_container_port = NULL, " +
+                    "updated_at = now() WHERE id = ? AND profile_id = ?",
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(workspaceId))
+                statement.setObject(2, UUID.fromString(profileId))
+                if (statement.executeUpdate() == 0) {
+                    throw workspaceError("workspace_not_found", "Workspace not found", 404)
+                }
+            }
+        }
+        return find(profileId, workspaceId) ?: workspace
+    }
+
+    fun findWorkspace(profileId: String, workspaceId: String): WorkspaceRecord? = find(profileId, workspaceId)
+
+    /** 端口池里第一个空闲端口；池子固定，避免与系统服务和常用端口重叠。 */
+    private fun allocatePublishPort(): Int {
+        val used = dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "SELECT published_host_port FROM workspaces WHERE published_host_port IS NOT NULL",
+            ).use { statement ->
+                statement.executeQuery().use { result ->
+                    buildSet { while (result.next()) add(result.getInt(1)) }
+                }
+            }
+        }
+        val port = (PUBLISH_PORT_START..PUBLISH_PORT_END).firstOrNull { it !in used }
+            ?: throw workspaceError("publish_port_exhausted", "可用发布端口已用完", 409)
+        return port
     }
 
     fun rename(profileId: String, workspaceId: String, rawName: String): WorkspaceRecord {
@@ -329,7 +405,8 @@ class WorkspaceService(
         return dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                SELECT id, profile_id, name, root_path, dir_name, is_default, created_at
+                SELECT id, profile_id, name, root_path, dir_name, is_default, created_at,
+                       publish_enabled, published_container_port, published_host_port
                 FROM workspaces
                 WHERE profile_id = ?
                 ORDER BY is_default DESC, name
@@ -353,6 +430,9 @@ class WorkspaceService(
         dirName = getString("dir_name") ?: getString("name"),
         isDefault = getBoolean("is_default"),
         createdAt = getTimestamp("created_at").toInstant().toString(),
+        publishEnabled = getBoolean("publish_enabled"),
+        publishedContainerPort = getObject("published_container_port")?.let { (it as Number).toInt() },
+        publishedHostPort = getObject("published_host_port")?.let { (it as Number).toInt() },
     )
 
     private fun initialize(profileId: String) {
@@ -368,6 +448,7 @@ class WorkspaceService(
     private fun initializeLocked(profileId: String) {
         val root = volumeRoot(profileId)
         Files.createDirectories(root)
+        VolumePermissions.grant(root)
         var rows = queryWorkspaces(profileId)
 
         // 1. 旧 `default`（根路径就是整个 /workspace）先迁成独立工作区 `legacy`。
@@ -393,7 +474,9 @@ class WorkspaceService(
         // 2. 默认工作区 cloud-file 必须存在；目录和记录都补齐。
         var cloudFile = rows.firstOrNull { it.name == DEFAULT_NAME }
         if (cloudFile == null) {
-            Files.createDirectories(root.resolve(DEFAULT_NAME))
+            val defaultDir = root.resolve(DEFAULT_NAME)
+            Files.createDirectories(defaultDir)
+            VolumePermissions.grant(defaultDir)
             val id = UUID.randomUUID().toString()
             dataSource.connection.use { connection ->
                 connection.prepareStatement(
@@ -414,7 +497,9 @@ class WorkspaceService(
             cloudFile = queryWorkspaces(profileId).firstOrNull { it.name == DEFAULT_NAME }
                 ?: throw workspaceError("workspace_default_missing", "Failed to create default workspace", 500)
         }
-        Files.createDirectories(hostDir(profileId, cloudFile))
+        val cloudFileDir = hostDir(profileId, cloudFile)
+        Files.createDirectories(cloudFileDir)
+        VolumePermissions.grant(cloudFileDir)
         dataSource.connection.use { connection ->
             connection.prepareStatement("UPDATE workspaces SET is_default = false WHERE profile_id = ? AND is_default")
                 .use { statement ->
@@ -449,6 +534,7 @@ class WorkspaceService(
      */
     private fun moveRootEntries(root: Path, legacyDir: Path, protected: Set<String>) {
         Files.createDirectories(legacyDir)
+        VolumePermissions.grant(legacyDir)
         Files.newDirectoryStream(root).use { stream ->
             stream.forEach { child ->
                 val name = child.fileName.toString()
@@ -513,5 +599,9 @@ class WorkspaceService(
     private companion object {
         const val DEFAULT_NAME = "cloud-file"
         const val WORKSPACE_ROOT = "/workspace"
+
+        /** 对外发布端口池；避开常用服务端口，也方便在防火墙上整段放开。 */
+        const val PUBLISH_PORT_START = 21_000
+        const val PUBLISH_PORT_END = 21_999
     }
 }

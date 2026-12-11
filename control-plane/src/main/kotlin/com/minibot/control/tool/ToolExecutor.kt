@@ -296,7 +296,8 @@ class DockerToolExecutor(
                 com.minibot.control.container.WorkspaceContainerHandle(
                     id,
                     session.workspacePath ?: "/workspace",
-                    user = "minibot",
+                    // 与生产路径（工作区容器）保持同一身份，避免回退分支里权限模型突然变化。
+                    user = "0:1000",
                 )
             }
         } catch (error: Exception) {

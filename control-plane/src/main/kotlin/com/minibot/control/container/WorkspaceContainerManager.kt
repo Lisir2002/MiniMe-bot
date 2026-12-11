@@ -10,6 +10,8 @@ data class WorkspaceContainerHandle(
     val containerId: String,
     val workspacePath: String,
     val user: String = "0:1000",
+    /** 发布开启时 Docker 在宿主回环上分配的端口；反向代理按它转发。 */
+    val publishedHostPort: Int? = null,
 )
 
 /**
@@ -23,6 +25,7 @@ class WorkspaceContainerManager(
     private val workspaces: WorkspaceService,
     private val volumes: VolumeManager,
     private val profileSummary: (String) -> ContainerSummary,
+    private val ingress: IngressService? = null,
 ) {
     private val logger = LoggerFactory.getLogger(WorkspaceContainerManager::class.java)
     private val locks = ConcurrentHashMap<String, ReentrantLock>()
@@ -58,8 +61,12 @@ class WorkspaceContainerManager(
             if (existing != null) {
                 if (!existing.running) engine.startContainer(existing.id)
                 ensureProjectSkillDir(existing.id)
-                val handle = WorkspaceContainerHandle(existing.id, workspace.rootPath)
+                val publishedPort = workspace.publishedContainerPort
+                    ?.takeIf { workspace.publishEnabled }
+                    ?.let { engine.publishedHostPort(existing.id, it) }
+                val handle = WorkspaceContainerHandle(existing.id, workspace.rootPath, publishedHostPort = publishedPort)
                 handles[key] = handle
+                syncIngress(workspace, publishedPort)
                 return@withLock handle
             }
 
@@ -87,6 +94,9 @@ class WorkspaceContainerManager(
                     environment = emptyMap(),
                     resourcePolicy = profile.resourcePolicy,
                     user = "0:1000",
+                    // 只有发布打开时才把容器端口绑到宿主回环，其余情况容器不监听任何宿主端口。
+                    publishedContainerPort = workspace.publishedContainerPort
+                        ?.takeIf { workspace.publishEnabled },
                     // 容器内只有 `/workspace` 一个工作区根，不再给同一目录做 `/workspace/<名字>` 别名：
                     // 别名挂载会让文件树出现与工作区同名的嵌套目录，并让两套路径指向同一份数据。
                     workspaceTargetPath = "/workspace",
@@ -97,11 +107,44 @@ class WorkspaceContainerManager(
             )
             engine.startContainer(containerId)
             ensureProjectSkillDir(containerId)
-            val handle = WorkspaceContainerHandle(containerId, workspace.rootPath)
+            val publishedPort = workspace.publishedContainerPort
+                ?.takeIf { workspace.publishEnabled }
+                ?.let { engine.publishedHostPort(containerId, it) }
+            val handle = WorkspaceContainerHandle(containerId, workspace.rootPath, publishedHostPort = publishedPort)
             handles[key] = handle
+            syncIngress(workspace, publishedPort)
             logger.info("Workspace container ready: profile={} workspace={} container={}", profileId, workspaceId, containerId)
             return@withLock handle
         }
+    }
+
+    /**
+     * 关掉发布后必须重建容器，端口映射只存在于创建参数里。
+     *
+     * 重建会丢掉容器根文件系统里装过的东西（`/workspace` 卷不受影响），
+     * 这是"换一套端口暴露策略"必然要付的代价，调用方需要知道这一点。
+     */
+    fun recreate(profileId: String, workspaceId: String): WorkspaceContainerHandle {
+        val key = "$profileId:$workspaceId"
+        locks.computeIfAbsent(key) { ReentrantLock() }.withLock {
+            engine.listManagedContainers(LABEL_WORKSPACE, workspaceId)
+                .filter { it.labels[LABEL_PROFILE] == profileId }
+                .forEach { state ->
+                    runCatching { engine.stopContainer(state.id) }
+                    runCatching { engine.removeContainer(state.id, removeVolumes = false) }
+                }
+            handles.remove(key)
+        }
+        return ensureRunning(profileId, workspaceId)
+    }
+
+    private fun syncIngress(workspace: WorkspaceRecord, publishedPort: Int?) {
+        val ingressRef = ingress ?: return
+        if (publishedPort == null) {
+            ingressRef.remove(workspace.id)
+            return
+        }
+        ingressRef.sync(workspace, publishedPort)
     }
 
     /**
@@ -112,7 +155,7 @@ class WorkspaceContainerManager(
      * - `/workspace/.minibot/tmp`      命令行临时文件目录，可写、可清理；
      * - `/workspace/.minibot/prompts`  项目级提示词/规则覆盖，由设置页写入；
      * - `/root/.minibot/skills`        全局技能，读写挂载，安装后设置页立刻可见。
-     * 这些目录归容器用户 0:1000 所有并置组写位，控制面（宿主 minibot）与沙箱身份都写得进去。
+     * 目录属主由容器自己决定（容器内 root），宿主控制面通过卷上的 ACL 默认项写入。
      */
     private fun ensureProjectSkillDir(containerId: String) {
         runCatching {
@@ -137,6 +180,7 @@ class WorkspaceContainerManager(
                 if (remove) runCatching { engine.removeContainer(state.id, removeVolumes = false) }
             }
         handles.remove("$profileId:$workspaceId")
+        if (remove) ingress?.remove(workspaceId)
     }
 
     /** 停掉或删除某个 profile 下的全部工作区容器；profile 停容器和归档时必须一起清理。 */
@@ -145,7 +189,10 @@ class WorkspaceContainerManager(
             .filter { it.labels[LABEL_PROFILE] == profileId }
             .forEach { state ->
                 runCatching { engine.stopContainer(state.id) }
-                if (remove) runCatching { engine.removeContainer(state.id, removeVolumes = false) }
+                if (remove) {
+                    runCatching { engine.removeContainer(state.id, removeVolumes = false) }
+                    state.labels[LABEL_WORKSPACE]?.let { ingress?.remove(it) }
+                }
             }
         handles.keys.filter { it.startsWith("$profileId:") }.forEach { handles.remove(it) }
     }
@@ -160,24 +207,25 @@ class WorkspaceContainerManager(
         const val LABEL_RUN_AS = "minibot.run-as"
         const val LABEL_PROFILE_SKILLS = "minibot.profile-skills"
         const val LABEL_LAYOUT = "minibot.layout"
-        const val RUN_AS = "root-gid-minibot-v2"
+        const val RUN_AS = "root-userns-v1"
 
         /** 目录布局版本；挂载或初始化规则变化时递增，旧容器会在下次使用时按新规范重建。 */
-        const val LAYOUT_VERSION = "single-root-v1"
+        const val LAYOUT_VERSION = "single-root-v2"
 
         /**
-         * 一次性把容器目录规范落到磁盘，并统一属主与权限：
-         * 组写位 + setgid 保证容器内新文件继承 minibot 组，控制面以 minibot 运行时不会因属主 root 而写不进去。
+         * 一次性把容器目录规范落到磁盘：
+         * 容器内的文件统一归 root 所有（映射到宿主后是同一个命名空间 UID），
+         * 宿主控制面的访问靠卷目录上的 ACL 默认项继承，因此这里只补组写位与 setgid。
+         * 目录可能先由宿主创建、容器无权改属主，所以每条调整都允许失败。
          */
         val WORKSPACE_LAYOUT_SCRIPT = listOf(
             "set -e",
             "command -v umask >/dev/null 2>&1 && umask 002 || true",
             "mkdir -p /workspace/.minibot/skills /workspace/.minibot/outputs /workspace/.minibot/tmp /workspace/.minibot/prompts",
-            "chown -R 1000:1000 /workspace/.minibot",
-            "chmod 2775 /workspace/.minibot",
-            "chmod 2775 /workspace/.minibot/skills /workspace/.minibot/outputs /workspace/.minibot/tmp /workspace/.minibot/prompts",
+            "chown -R 0:0 /workspace/.minibot 2>/dev/null || true",
+            "chmod 2775 /workspace/.minibot 2>/dev/null || true",
+            "chmod 2775 /workspace/.minibot/skills /workspace/.minibot/outputs /workspace/.minibot/tmp /workspace/.minibot/prompts 2>/dev/null || true",
             "mkdir -p /root/.minibot/skills",
-            "chgrp 1000 /root/.minibot/skills 2>/dev/null || true",
             "chmod 2775 /root/.minibot/skills 2>/dev/null || true",
             "printf 'umask 002\\n' > /etc/profile.d/minibot-umask.sh",
             "chmod 644 /etc/profile.d/minibot-umask.sh",

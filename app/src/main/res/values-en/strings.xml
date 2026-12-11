@@ -2174,6 +2174,14 @@
     <string name="workspace_empty_hint">No workspaces, tap %1$s to create one</string>
     <string name="workspace_delete">Delete Workspace</string>
     <string name="cloud_workspace_deleted">Deleted cloud workspace "%1$s"</string>
+    <string name="cloud_publish_title">Public access</string>
+    <string name="cloud_publish_desc">A page or service started inside the container can be reached from the internet at the fixed address below. Enabling or changing this rebuilds the container: installed packages are lost, while files under /workspace are kept.</string>
+    <string name="cloud_publish_port_label">Port listened inside the container</string>
+    <string name="cloud_publish_start">Enable</string>
+    <string name="cloud_publish_update">Update port</string>
+    <string name="cloud_publish_stop">Disable</string>
+    <string name="cloud_publish_copied">Public address copied</string>
+    <string name="cloud_publish_waiting">Enabled, address pending</string>
     <string name="cloud_workspace_delete_failed">Failed to delete cloud workspace: %1$s</string>
     <string name="workspace_delete_busy">Workspace "%1$s" still has running sessions, queued tasks, or open terminals. Stop the tasks and close the terminals before deleting it.</string>
     <string name="workspace_delete_confirm">Delete "%1$s"? All files in this directory and this workspace\'s chats will be deleted and cannot be undone.</string>

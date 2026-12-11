@@ -85,6 +85,18 @@ data class ShareFileResponse(
     val expiresAt: String,
 )
 
+/** 发布工作区：容器内监听端口由用户声明，宿主端口由控制面从端口池分配。 */
+@Serializable
+data class PublishWorkspaceRequest(
+    val containerPort: Int,
+)
+
+@Serializable
+data class WorkspacePublishResponse(
+    val workspace: com.minibot.control.container.WorkspaceRecord,
+    val url: String? = null,
+)
+
 fun Application.apiModule(
     config: AppConfig,
     store: PairingStore,
@@ -107,6 +119,7 @@ fun Application.apiModule(
     workspaceContainers: com.minibot.control.container.WorkspaceContainerManager? = null,
     skills: com.minibot.control.tool.CloudSkillService? = null,
     promptStore: com.minibot.control.session.CloudPromptStore? = null,
+    ingressService: com.minibot.control.container.IngressService? = null,
 ) {
     val shareLinks = containerFiles?.let { ShareLinkService(it) }
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
@@ -403,7 +416,11 @@ fun Application.apiModule(
                     return@get
                 }
                 try {
-                    call.respond(workspaces.list(profileId))
+                    call.respond(
+                        workspaces.list(profileId).map { workspace ->
+                            workspace.copy(publicUrl = ingressService?.publicUrl(workspace))
+                        },
+                    )
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)
                 }
@@ -440,6 +457,74 @@ fun Application.apiModule(
                     call.respond(if (name == null) workspaces.resolve(profileId, workspaceId) else workspaces.rename(profileId, workspaceId, name))
                 } catch (error: ContainerException) {
                     call.respondContainerError(error)
+                }
+            }
+
+            post("/containers/{id}/workspaces/{workspaceId}/publish") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                val workspaceId = call.workspaceId() ?: return@post
+                val workspaces = workspaceService
+                val containers = workspaceContainers
+                if (workspaces == null || containers == null) {
+                    call.respond(
+                        HttpStatusCode.ServiceUnavailable,
+                        ErrorResponse("workspaces_unavailable", "Workspaces are not configured"),
+                    )
+                    return@post
+                }
+                val request = call.receive<PublishWorkspaceRequest>()
+                try {
+                    val published = workspaces.publish(profileId, workspaceId, request.containerPort)
+                    // 端口映射只存在于容器创建参数里，改完必须重建容器才会生效；
+                    // 重建失败就把开关退回原状，避免界面显示已发布却没有映射。
+                    runCatching {
+                        withContext(Dispatchers.IO) { containers.recreate(profileId, workspaceId) }
+                    }.onFailure { error ->
+                        runCatching { workspaces.unpublish(profileId, workspaceId) }
+                        throw error
+                    }
+                    val current = workspaces.findWorkspace(profileId, workspaceId) ?: published
+                    call.respond(
+                        WorkspacePublishResponse(
+                            workspace = current,
+                            url = ingressService?.publicUrl(current),
+                        ),
+                    )
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                } catch (error: Exception) {
+                    call.respond(
+                        HttpStatusCode.InternalServerError,
+                        ErrorResponse("publish_failed", error.message ?: "Publish failed"),
+                    )
+                }
+            }
+
+            delete("/containers/{id}/workspaces/{workspaceId}/publish") {
+                if (!call.requireDevice(pairingService)) return@delete
+                val profileId = call.profileId() ?: return@delete
+                val workspaceId = call.workspaceId() ?: return@delete
+                val workspaces = workspaceService
+                val containers = workspaceContainers
+                if (workspaces == null || containers == null) {
+                    call.respond(
+                        HttpStatusCode.ServiceUnavailable,
+                        ErrorResponse("workspaces_unavailable", "Workspaces are not configured"),
+                    )
+                    return@delete
+                }
+                try {
+                    val updated = workspaces.unpublish(profileId, workspaceId)
+                    withContext(Dispatchers.IO) { containers.recreate(profileId, workspaceId) }
+                    call.respond(WorkspacePublishResponse(workspace = updated, url = null))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                } catch (error: Exception) {
+                    call.respond(
+                        HttpStatusCode.InternalServerError,
+                        ErrorResponse("unpublish_failed", error.message ?: "Unpublish failed"),
+                    )
                 }
             }
 

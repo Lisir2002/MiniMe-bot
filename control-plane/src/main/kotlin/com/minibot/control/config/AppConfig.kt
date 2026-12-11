@@ -26,6 +26,8 @@ data class AppConfig(
     val maxModelSteps: Int = DEFAULT_MAX_MODEL_STEPS,
     /** 上下文压缩触发线：输入预算的百分比，和本地默认 85% 一致。 */
     val compactionThresholdPercent: Int = DEFAULT_COMPACTION_THRESHOLD_PERCENT,
+    /** 对外发布地址里展示的主机名；留空时退回 publicUrl 的主机部分。 */
+    val ingressHost: String? = null,
 ) {
     companion object {
         /**
@@ -68,6 +70,11 @@ data class AppConfig(
                     ?: DEFAULT_MAX_MODEL_STEPS).coerceIn(0, MAX_MODEL_STEPS_LIMIT),
                 compactionThresholdPercent = (env["MINIBOT_COMPACTION_THRESHOLD_PERCENT"]?.toIntOrNull()
                     ?: DEFAULT_COMPACTION_THRESHOLD_PERCENT).coerceIn(1, 100),
+                ingressHost = env["MINIBOT_INGRESS_HOST"]?.trim()?.takeIf { it.isNotBlank() }
+                    ?: env["MINIBOT_PUBLIC_URL"]?.trim()
+                        ?.removePrefix("https://")?.removePrefix("http://")
+                        ?.substringBefore("/")
+                        ?.takeIf { it.isNotBlank() },
             )
         }
     }

@@ -2185,6 +2185,14 @@
     <string name="workspace_empty_hint">暂无工作区，点击「%1$s」创建一个</string>
     <string name="workspace_delete">删除工作区</string>
     <string name="cloud_workspace_deleting">正在删除云端工作区「%1$s」…</string>
+    <string name="cloud_publish_title">对外发布</string>
+    <string name="cloud_publish_desc">在容器里启动的网页或服务，可以从外网通过下面的固定地址访问。开启或修改会重建容器，容器里装过的软件会丢失，/workspace 里的文件不受影响。</string>
+    <string name="cloud_publish_port_label">容器内监听的端口</string>
+    <string name="cloud_publish_start">开启发布</string>
+    <string name="cloud_publish_update">更新端口</string>
+    <string name="cloud_publish_stop">关闭发布</string>
+    <string name="cloud_publish_copied">外网地址已复制</string>
+    <string name="cloud_publish_waiting">已开启，地址待分配</string>
     <string name="cloud_workspace_deleted">已删除云端工作区「%1$s」</string>
     <string name="cloud_workspace_delete_failed">删除云端工作区失败：%1$s</string>
     <string name="workspace_delete_busy">工作区「%1$s」仍有运行中的会话、排队任务或打开的终端，请先停止后再删除。</string>

@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.minibot"
-version = "0.7.3"
+version = "0.8.1"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11
@@ -64,5 +64,9 @@ tasks.processResources {
     from("../app/src/main/assets/prompts") {
         into("prompts/local")
         include("**/*.md")
+    }
+    // 版本号只留在 build.gradle.kts：打进资源后由 BuildInfo 读取，避免类里再硬编码一份。
+    filesMatching("build-info.properties") {
+        expand("version" to project.version.toString())
     }
 }

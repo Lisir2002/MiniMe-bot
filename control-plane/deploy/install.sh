@@ -317,6 +317,103 @@ disable_caddy_domain() {
   rm -f /etc/caddy/Caddyfile
 }
 
+# 云端容器以 root 运行，只有用户命名空间能把它在宿主上压成非特权身份。
+# 这里只在首次安装时启用：切换 remap 会让现有容器在当前存储里失效，必须重建。
+setup_container_isolation() {
+  local daemon_json="/etc/docker/daemon.json"
+  if ! grep -q '^minibot:' /etc/subuid 2>/dev/null; then
+    echo 'minibot:100000:65536' >> /etc/subuid
+  fi
+  if ! grep -q '^minibot:' /etc/subgid 2>/dev/null; then
+    echo 'minibot:100000:65536' >> /etc/subgid
+  fi
+  if [[ -f "$daemon_json" ]] && grep -q '"userns-remap"' "$daemon_json"; then
+    echo "Docker user namespace remapping already enabled."
+    return 0
+  fi
+  echo "Enabling Docker user namespace remapping for cloud containers..."
+  if [[ -f "$daemon_json" ]]; then
+    if ! command -v python3 >/dev/null 2>&1; then
+      echo "python3 is required to merge $daemon_json, skipping user namespace remapping." >&2
+      return 0
+    fi
+    python3 - "$daemon_json" <<'MERGE' || { echo "Could not update $daemon_json" >&2; return 0; }
+import json, sys
+path = sys.argv[1]
+try:
+    with open(path) as handle:
+        data = json.load(handle)
+except Exception:
+    data = {}
+data["userns-remap"] = "minibot"
+with open(path, "w") as handle:
+    json.dump(data, handle, indent=2)
+MERGE
+  else
+    cat > "$daemon_json" <<'JSON'
+{
+  "userns-remap": "minibot",
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "50m", "max-file": "3" }
+}
+JSON
+  fi
+  systemctl restart docker
+  for _ in $(seq 1 30); do
+    if docker info >/dev/null 2>&1; then
+      break
+    fi
+    sleep 1
+  done
+  echo "Docker restarted with user namespace remapping."
+}
+
+# 工作区对外访问靠本机 nginx 做入口：容器只把端口绑到回环，由 nginx 按分配的端口转发。
+setup_workspace_ingress() {
+  # 域名模式下 80 端口归 Caddy 做证书与挑战，nginx 抢同一个端口会让 HTTPS 起不来，
+  # 所以这种部署不启用入口，工作区对外访问保持关闭。
+  if [[ "$ACCESS_MODE" == "domain" ]] && command -v caddy >/dev/null 2>&1; then
+    echo "Domain mode keeps Caddy on port 80; workspace publishing stays disabled." >&2
+    return 0
+  fi
+  if ! command -v nginx >/dev/null 2>&1; then
+    if command -v dnf >/dev/null 2>&1; then
+      dnf install -y nginx >/dev/null 2>&1 || true
+    elif command -v apt-get >/dev/null 2>&1; then
+      DEBIAN_FRONTEND=noninteractive apt-get install -y nginx >/dev/null 2>&1 || true
+    fi
+  fi
+  local nginx_bin systemctl_bin
+  nginx_bin="$(command -v nginx || true)"
+  if [[ -z "$nginx_bin" ]]; then
+    echo "nginx is unavailable; workspace publishing stays disabled." >&2
+    return 0
+  fi
+  systemctl_bin="$(command -v systemctl || true)"
+
+  install -d -m 0755 "$DATA_DIR/ingress"
+  chown minibot:minibot "$DATA_DIR/ingress"
+  install -d -m 0755 /var/log/nginx
+
+  local conf_dir="/etc/nginx/conf.d"
+  if [[ ! -d "$conf_dir" ]]; then
+    install -d -m 0755 "$conf_dir"
+  fi
+  printf 'include %s/ingress/*.conf;\n' "$DATA_DIR" > "$conf_dir/minibot-ingress.conf"
+  # 入口只监听分配出去的高位端口，默认站点会抢占 80 并与域名模式冲突。
+  rm -f "$conf_dir/default.conf" /etc/nginx/sites-enabled/default
+
+  cat > /etc/sudoers.d/minibot-ingress <<EOF
+minibot ALL=(root) NOPASSWD: $nginx_bin -t, $nginx_bin, $systemctl_bin reload nginx
+EOF
+  chmod 0440 /etc/sudoers.d/minibot-ingress
+  if [[ -n "$systemctl_bin" ]]; then
+    systemctl enable nginx >/dev/null 2>&1 || true
+    systemctl restart nginx >/dev/null 2>&1 || true
+  fi
+  echo "Workspace ingress ready (nginx)."
+}
+
 if getent group "$MINIBOT_GID" >/dev/null 2>&1 && [[ "$(getent group "$MINIBOT_GID" | cut -d: -f1)" != "minibot" ]]; then
   echo "GID $MINIBOT_GID is already used by another group; set MINIBOT_GID to a free GID that matches the base image." >&2
   exit 1
@@ -339,6 +436,8 @@ fi
 if getent group docker >/dev/null 2>&1; then
   usermod -aG docker minibot
 fi
+
+setup_container_isolation
 
 if [[ -n "$DIST_URL" ]]; then
   download_distribution
@@ -385,6 +484,7 @@ if [[ -z "$DB_URL" ]]; then
     docker run -d \
       --name "$POSTGRES_CONTAINER" \
       --restart unless-stopped \
+      --userns=host \
       -e POSTGRES_DB=minibot \
       -e POSTGRES_USER="$DB_USER" \
       -e POSTGRES_PASSWORD="$DB_PASSWORD" \
@@ -480,6 +580,8 @@ chown -R minibot:minibot "$DATA_DIR"
 chown -R root:minibot "$CONFIG_DIR"
 chmod 0640 "$CONFIG_DIR/control.env"
 chmod 0640 "$CONFIG_DIR/db.password" 2>/dev/null || true
+
+setup_workspace_ingress
 
 systemctl daemon-reload
 systemctl enable "$SERVICE_FILE" >/dev/null

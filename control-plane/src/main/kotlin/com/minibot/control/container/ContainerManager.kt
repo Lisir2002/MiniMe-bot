@@ -79,6 +79,7 @@ class ContainerManager(
                     labels = labels(profileId),
                     environment = environment(profileId),
                     resourcePolicy = profile.resourcePolicy,
+                    user = CONTAINER_USER,
                 ),
             )
             store.updateInstance(profileId, ContainerPhase.PROVISIONING, containerId = containerId)
@@ -118,8 +119,10 @@ class ContainerManager(
     }
 
     /**
-     * 工具命令以工作区 UID 运行，容器默认 uid=1000 的 home 里可能有历史项目与配置。
-     * 容器启动后把 home 收紧到 owner-only，避免任何工作区身份读到别的项目数据。
+     * 收紧镜像自带的 `/home/minibot`，避免工作区身份读到别的历史项目数据。
+     *
+     * 容器统一以 root 运行后，root 本身不受读写位限制，这一步只作为纵深防护保留：
+     * 它挡住的是容器内以其他身份运行的进程，以及后续若把运行身份改回非 root 的情况。
      */
     private fun secureContainerHome(containerId: String) {
         if (!securedHomes.add(containerId)) return
@@ -196,6 +199,7 @@ class ContainerManager(
                     labels = labels(profileId),
                     environment = environment(profileId),
                     resourcePolicy = profile.resourcePolicy,
+                    user = CONTAINER_USER,
                 ),
             )
             store.saveInstance(
@@ -376,6 +380,15 @@ class ContainerManager(
     }
 
     private companion object {
+        /**
+         * 云端容器统一以 root 身份运行，组固定 1000。
+         *
+         * 组号不是随手写的：容器内新建文件的属主是 `root:1000`，而宿主控制面进程属于 1000 组，
+         * 配合 exec 统一设置的 `umask 002`，设置页与文件接口才能改写 AI 生成的文件。
+         * 只把用户改成 root、组仍留 0 会让所有 AI 产物对控制面只读。
+         */
+        const val CONTAINER_USER = "0:1000"
+
         val ALLOWED_ECOSYSTEMS = setOf(
             "apt", "apk", "npm", "pnpm", "yarn", "pip", "uv",
             "cargo", "gem", "composer", "go",

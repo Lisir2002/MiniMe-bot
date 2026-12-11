@@ -25,8 +25,11 @@ class VolumeManager(private val dataDir: Path) {
             Files.createDirectories(directory)
             setDirectoryPermissions(directory)
             alignOwnerWithContainerUser(directory)
+            // 容器在独立用户命名空间里运行，属主不再相同，靠 ACL 把两边都放进来。
+            VolumePermissions.grant(directory)
         }
         // /workspace 是各工作区的共同父目录：只允许穿过，不允许列举，避免任何身份看到兄弟工作区清单。
+        // 目录属主已交给容器命名空间用户，控制面改不动它的模式，失败时保持现状。
         runCatching { Files.setPosixFilePermissions(workspace, PosixFilePermissions.fromString("rwx--x--x")) }
 
         return VolumeLayout(
@@ -57,8 +60,8 @@ class VolumeManager(private val dataDir: Path) {
         return volumesRoot.resolve(uuid.toString()).normalize()
     }
 
-    // 容器内以 minibot(1000:1000) 运行；控制面进程用户与之不同（例如以 root 启动）时，
-    // 需要把挂载目录交给容器用户，否则容器内对 /workspace 无读写权限。
+    // 卷目录的属主是对齐到容器命名空间的 UID，容器内的 root 因此是自己的目录；
+    // 控制面以普通用户运行时无权改属主，此时保持现状，由 ACL 保证控制面仍可读写。
     private fun alignOwnerWithContainerUser(path: Path) {
         try {
             Files.setAttribute(path, "unix:uid", CONTAINER_UID)
@@ -87,11 +90,15 @@ class VolumeManager(private val dataDir: Path) {
             )
         } catch (_: UnsupportedOperationException) {
             // Non-POSIX filesystem.
+        } catch (_: IOException) {
+            // 目录属主已交给容器命名空间用户，控制面无权改模式时保持现状。
         }
     }
 
     private companion object {
-        const val CONTAINER_UID = 1000
-        const val CONTAINER_GID = 1000
+        /** 容器内 UID 0 在宿主上的样子，容器以 root 运行，所以卷属主对齐到它。 */
+        const val CONTAINER_UID = VolumePermissions.CONTAINER_NAMESPACE_UID
+        /** 容器内 GID 1000 在宿主上的样子。 */
+        const val CONTAINER_GID = CONTAINER_UID + 1000
     }
 }

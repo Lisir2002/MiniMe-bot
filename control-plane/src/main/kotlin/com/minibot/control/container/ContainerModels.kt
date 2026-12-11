@@ -77,6 +77,54 @@ data class VolumeLayout(
     val toolLogs: String,
 )
 
+/**
+ * 容器的运行时约束。
+ *
+ * 资源额度（CPU、内存）由 [ResourcePolicy] 控制，这里管的是同一层里那些"出问题会拖垮宿主"的
+ * 维度：PID 数量、文件句柄、共享内存、能力集与日志体积。缺省值按"允许在容器内自由装包、
+ * 以 root 运行、可对外提供服务"的前提调过，凡是会阻断 apt/pip/npm 的收紧都没放进来。
+ */
+data class HardeningPolicy(
+    /** 单容器进程数上限；宿主总上限两万多，不设任何一个失控递归就能把整机 PID 打满。 */
+    val pidsLimit: Long = 2_048,
+    /** /dev/shm 大小；默认 64MB，浏览器类和无头渲染进程会因此崩溃。 */
+    val shmSizeBytes: Long = 512L * 1024 * 1024,
+    /** 先清空默认能力集，再按白名单加回；保留默认集等于留下 setuid 提权路径。 */
+    val dropAllCapabilities: Boolean = true,
+    val capabilities: List<String> = DEFAULT_CAPABILITIES,
+    val noFileSoft: Long = 8_192,
+    val noFileHard: Long = 16_384,
+    val nprocSoft: Long = 2_048,
+    val nprocHard: Long = 4_096,
+    val logMaxSize: String = "10m",
+    val logMaxFiles: Int = 3,
+    /**
+     * 未显式声明内存额度时的兜底值。
+     *
+     * 容器不设上限等于让一个工作区可以吃掉整台宿主的内存，宿主没有 swap，
+     * 实际表现是 PostgreSQL 与控制面被内核直接杀掉。
+     */
+    val fallbackMemoryMb: Long = 2_048,
+) {
+    companion object {
+        /**
+         * 装包与建服务需要的能力：改属主、越过读写位、接管属主、切身份、建特殊文件、
+         * 原始套接字、绑低端口、chroot 安装脚本。缺任何一项都会让部分包安装失败。
+         */
+        val DEFAULT_CAPABILITIES = listOf(
+            "CHOWN",
+            "DAC_OVERRIDE",
+            "FOWNER",
+            "SETUID",
+            "SETGID",
+            "MKNOD",
+            "NET_RAW",
+            "NET_BIND_SERVICE",
+            "SYS_CHROOT",
+        )
+    }
+}
+
 data class CreateContainerSpec(
     val profileId: String,
     val name: String,
@@ -87,8 +135,11 @@ data class CreateContainerSpec(
     val labels: Map<String, String>,
     val environment: Map<String, String>,
     val resourcePolicy: ResourcePolicy,
-    /** 容器内执行用户；工作区容器用 root，普通容器沿用镜像默认的非特权用户。 */
-    val user: String = "minibot",
+    val hardening: HardeningPolicy = HardeningPolicy(),
+    /** 容器内执行用户；云端统一 root，组固定 1000 以便宿主控制面改写 AI 产物。 */
+    val user: String = "0:1000",
+    /** 需要对外发布的容器内端口；为空表示不发布，容器不监听任何宿主端口。 */
+    val publishedContainerPort: Int? = null,
     /** 工作区在容器内的主挂载点，默认是共享的 /workspace。 */
     val workspaceTargetPath: String = "/workspace",
     /** 可选的工作区别名挂载点；用于同时保留 `/workspace` 工作区根和 `/workspace/<name>` 旧路径。 */
@@ -120,6 +171,14 @@ interface DockerEngine {
     fun pullImage(imageRef: String)
 
     fun createContainer(spec: CreateContainerSpec): String
+
+    /**
+     * 查询已发布端口在宿主侧实际绑定的端口号。
+     *
+     * 容器创建时宿主端口由 Docker 随机分配，创建之后才知道具体值；默认实现返回 null，
+     * 让只关心容器生命周期的实现不必实现端口查询。
+     */
+    fun publishedHostPort(containerId: String, containerPort: Int): Int? = null
 
     fun startContainer(containerId: String)
 

@@ -1688,6 +1688,7 @@ fun AIChatPanel(
                 onRenameCloudWorkspace = { workspace, name ->
                     viewModel.renameCloudWorkspace(workspace, name)
                 },
+                onPublishCloudWorkspace = viewModel::publishCloudWorkspace,
                 onDeleteCloudWorkspace = { workspace ->
                     Toast.makeText(
                         context,

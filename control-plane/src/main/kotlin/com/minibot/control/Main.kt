@@ -35,7 +35,14 @@ import io.ktor.server.netty.Netty
 import org.slf4j.LoggerFactory
 
 object BuildInfo {
-    const val VERSION = "0.5.0"
+    /** 版本取自打包时写入的 build-info.properties，只有 build.gradle.kts 一处定义。 */
+    val VERSION: String = runCatching {
+        BuildInfo::class.java.getResourceAsStream("/build-info.properties")?.use { stream ->
+            val properties = java.util.Properties()
+            properties.load(stream)
+            properties.getProperty("version")?.trim()?.takeIf { it.isNotEmpty() }
+        }
+    }.getOrNull() ?: "dev"
 }
 
 private val logger = LoggerFactory.getLogger("com.minibot.control.Main")
@@ -89,11 +96,17 @@ fun main(args: Array<String>) {
         volumes = volumeManager,
         serverId = serverId,
     )
+    // 对外发布入口：容器端口只绑回环，公网统一由反向代理按端口池转发。
+    val ingressService = com.minibot.control.container.IngressService(
+        workspaces = workspaceService,
+        publicHost = config.ingressHost,
+    )
     val workspaceContainers = com.minibot.control.container.WorkspaceContainerManager(
         engine = dockerEngine,
         workspaces = workspaceService,
         volumes = volumeManager,
         profileSummary = { profileId -> containerManager.get(profileId) },
+        ingress = ingressService,
     )
     containerManager.workspaceContainers = workspaceContainers
     val deploymentCatalog = DeploymentCatalog(
@@ -279,6 +292,7 @@ fun main(args: Array<String>) {
             workspaceContainers = workspaceContainers,
             skills = cloudSkills,
             promptStore = cloudPromptStore,
+            ingressService = ingressService,
         )
     }.start(wait = true)
 }

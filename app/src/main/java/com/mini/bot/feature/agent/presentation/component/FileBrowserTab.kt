@@ -108,6 +108,7 @@ internal fun FileBrowserTab(
     onCreateCloudWorkspace: (String) -> Unit = {},
     onRenameCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace, String) -> Unit = { _, _ -> },
     onDeleteCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace) -> Unit = {},
+    onPublishCloudWorkspace: ((com.mini.bot.feature.cloud.data.CloudWorkspace, Int?, (Boolean, String?, String?) -> Unit) -> Unit)? = null,
     state: FileBrowseState,
     listState: LazyListState,
     hScroll: ScrollState,
@@ -216,6 +217,7 @@ internal fun FileBrowserTab(
                     onCreate = onCreateCloudWorkspace,
                     onRename = onRenameCloudWorkspace,
                     onDelete = onDeleteCloudWorkspace,
+                    onPublish = onPublishCloudWorkspace,
                     modifier = Modifier.size(32.dp),
                     iconSize = 16.dp,
                 )

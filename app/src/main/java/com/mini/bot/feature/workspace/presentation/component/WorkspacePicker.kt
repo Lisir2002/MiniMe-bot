@@ -63,8 +63,10 @@ import com.mini.bot.feature.workspace.domain.model.WorkspaceType
 import com.mini.bot.feature.workspace.presentation.WorkspaceViewModel
 import com.mini.bot.feature.cloud.data.CloudWorkspace
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Copy
 import compose.icons.feathericons.Edit2
 import compose.icons.feathericons.Folder
+import compose.icons.feathericons.Globe
 import compose.icons.feathericons.HardDrive
 import compose.icons.feathericons.MoreHorizontal
 import compose.icons.feathericons.Plus
@@ -298,6 +300,8 @@ data class WorkspaceSheetItem(
     val unavailableHint: String? = null,
     val badge: String? = null,
     val renamable: Boolean = false,
+    /** 已开启对外发布时的外网地址，非空即代表该条目可分享。 */
+    val publishUrl: String? = null,
 )
 
 /**
@@ -313,8 +317,10 @@ fun CloudWorkspaceSelectionHost(
     onCreate: (String) -> Unit,
     onRename: (CloudWorkspace, String) -> Unit,
     onDelete: (CloudWorkspace) -> Unit,
+    onPublish: ((CloudWorkspace, Int?, (Boolean, String?, String?) -> Unit) -> Unit)? = null,
 ) {
     var renameTarget by remember { mutableStateOf<CloudWorkspace?>(null) }
+    var publishTarget by remember { mutableStateOf<CloudWorkspace?>(null) }
 
     if (visible) {
         CloudWorkspaceSheet(
@@ -328,6 +334,7 @@ fun CloudWorkspaceSelectionHost(
                     deletable = !workspace.isDefault && workspaces.size > 1,
                     badge = if (workspace.isDefault) stringResource(R.string.workspace_default_badge) else null,
                     renamable = !workspace.isDefault,
+                    publishUrl = workspace.publicUrl?.takeIf { workspace.publishEnabled },
                 )
             },
             isLocalMode = false,
@@ -343,8 +350,22 @@ fun CloudWorkspaceSelectionHost(
             onRename = { item ->
                 workspaces.firstOrNull { it.id == item.id }?.let { renameTarget = it }
             },
+            onPublish = onPublish?.let { publish ->
+                { item -> workspaces.firstOrNull { it.id == item.id }?.let { publishTarget = it } }
+            },
             onDismiss = onDismiss,
         )
+    }
+
+    val publishHandler = onPublish
+    publishTarget?.let { workspace ->
+        if (publishHandler != null) {
+            CloudPublishDialog(
+                workspace = workspace,
+                onPublish = publishHandler,
+                onDismiss = { publishTarget = null },
+            )
+        }
     }
 
     renameTarget?.let { workspace ->
@@ -390,6 +411,7 @@ fun CloudWorkspaceIconButton(
     modifier: Modifier = Modifier,
     iconSize: Dp = 24.dp,
     enabled: Boolean = true,
+    onPublish: ((CloudWorkspace, Int?, (Boolean, String?, String?) -> Unit) -> Unit)? = null,
 ) {
     var showSheet by remember { mutableStateOf(false) }
     IconButton(
@@ -421,6 +443,7 @@ fun CloudWorkspaceIconButton(
         },
         onRename = onRename,
         onDelete = onDelete,
+        onPublish = onPublish,
     )
 }
 
@@ -439,6 +462,7 @@ private fun CloudWorkspaceSheet(
     onCreate: (String) -> Unit,
     onDelete: (WorkspaceSheetItem) -> Unit,
     onRename: ((WorkspaceSheetItem) -> Unit)? = null,
+    onPublish: ((WorkspaceSheetItem) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState()
@@ -490,6 +514,7 @@ private fun CloudWorkspaceSheet(
                             onClick = { onSelect(item) },
                             onDelete = { pendingDelete = item },
                             onRename = onRename?.let { rename -> { rename(item) } },
+                            onPublish = onPublish?.let { publish -> { publish(item) } },
                         )
                     }
                 }
@@ -533,7 +558,8 @@ private fun CloudWorkspaceRow(
     item: WorkspaceSheetItem,
     onClick: () -> Unit,
     onDelete: () -> Unit,
-    onRename: (() -> Unit)? = null
+    onRename: (() -> Unit)? = null,
+    onPublish: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier.fillMaxWidth()
@@ -574,6 +600,26 @@ private fun CloudWorkspaceRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            if (item.publishUrl != null) {
+                Text(
+                    text = item.publishUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (onPublish != null) {
+            IconButton(onClick = onPublish, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    FeatherIcons.Globe,
+                    contentDescription = stringResource(R.string.cloud_publish_title),
+                    modifier = Modifier.size(16.dp),
+                    tint = if (item.publishUrl != null) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         if (onRename != null && item.renamable) {
             IconButton(onClick = onRename, modifier = Modifier.size(32.dp)) {
@@ -587,6 +633,134 @@ private fun CloudWorkspaceRow(
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CloudPublishDialog(
+    workspace: CloudWorkspace,
+    onPublish: (CloudWorkspace, Int?, (Boolean, String?, String?) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var portText by remember(workspace.id) {
+        mutableStateOf((workspace.publishedContainerPort ?: DEFAULT_PUBLISH_CONTAINER_PORT).toString())
+    }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var url by remember(workspace.id) { mutableStateOf(workspace.publicUrl?.takeIf { workspace.publishEnabled }) }
+    var published by remember(workspace.id) { mutableStateOf(workspace.publishEnabled) }
+
+    fun submit(targetPort: Int?) {
+        if (busy) return
+        busy = true
+        error = null
+        onPublish(workspace, targetPort) { ok, newUrl, message ->
+            busy = false
+            if (ok) {
+                published = targetPort != null
+                url = newUrl
+                if (targetPort == null) onDismiss()
+            } else {
+                error = message
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(stringResource(R.string.cloud_publish_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                Text(
+                    text = stringResource(R.string.cloud_publish_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = stringResource(R.string.cloud_publish_port_label),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                AppTextField(
+                    value = portText,
+                    onValueChange = { input -> portText = input.filter { it.isDigit() }.take(5) },
+                    singleLine = true,
+                    enabled = !busy,
+                    colors = dialogTextFieldColors(),
+                )
+                if (published && url != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = url.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = {
+                                val clipboard =
+                                    context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                clipboard?.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("url", url.orEmpty())
+                                )
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.cloud_publish_copied),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(FeatherIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                } else if (published) {
+                    Text(
+                        text = stringResource(R.string.cloud_publish_waiting),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                error?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            val port = portText.toIntOrNull()
+            TextButton(
+                enabled = !busy && port != null && port in 1..65535,
+                onClick = { submit(port) }
+            ) {
+                Text(
+                    if (published) stringResource(R.string.cloud_publish_update)
+                    else stringResource(R.string.cloud_publish_start)
+                )
+            }
+        },
+        dismissButton = {
+            Row {
+                if (published) {
+                    TextButton(enabled = !busy, onClick = { submit(null) }) {
+                        Text(stringResource(R.string.cloud_publish_stop), color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                TextButton(enabled = !busy, onClick = onDismiss) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        }
+    )
+}
+
+/** 默认端口按常见开发服务器习惯给 8080，用户可自行改。 */
+private const val DEFAULT_PUBLISH_CONTAINER_PORT = 8080
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

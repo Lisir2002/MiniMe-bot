@@ -56,6 +56,15 @@ sudo bash install.sh --dist-url ... --domain bot.example.com --acme-email you@ex
 - `MINIBOT_REGISTRY_HOST` / `_USERNAME` / `_TOKEN`：私有镜像仓库凭据，仅对同域镜像生效。
 - `MINIBOT_ACCESS_MODE` / `MINIBOT_PUBLIC_URL` / `MINIBOT_DOMAIN`：接入模式与外网地址。
 
+## 容器隔离与对外访问
+
+安装脚本会顺手把两块服务器配置做好，重跑脚本是幂等的：
+
+- **用户命名空间隔离**：写入 `/etc/subuid`、`/etc/subgid` 的 `minibot:100000:65536`，并在 `/etc/docker/daemon.json` 打开 `userns-remap`。容器内的 root 在宿主上变成非特权身份，容器被攻破也拿不到宿主权限。首次启用时会重启 Docker，已有容器需要重建。
+- **工作区入口**：安装 nginx，`/etc/nginx/conf.d/minibot-ingress.conf` 反向包含 `/var/lib/minibot/ingress/*.conf`，并给 `minibot` 用户放行 `nginx -t` 与 reload。控制面按工作区发布端口生成配置，端口池是 21000–21999。
+
+`--domain` 模式下 80 端口由 Caddy 占用，脚本会跳过 nginx，工作区对外访问保持关闭。
+
 ## 日常运维
 
 ```bash

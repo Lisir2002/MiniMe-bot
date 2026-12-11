@@ -3052,6 +3052,42 @@ class AIAgentViewModel @Inject constructor(
         }
     }
 
+    /**
+     * 开关工作区对外发布。
+     *
+     * 打开时服务端会重建该工作区容器以挂上端口映射：容器里装过的软件会丢，`/workspace` 文件不受影响。
+     */
+    fun publishCloudWorkspace(
+        workspace: CloudWorkspace,
+        containerPort: Int?,
+        onResult: (Boolean, String?, String?) -> Unit = { _, _, _ -> },
+    ) {
+        viewModelScope.launch {
+            val result = runCatching {
+                if (containerPort == null) {
+                    cloudApi().unpublishWorkspace(workspace.profileId, workspace.id)
+                } else {
+                    cloudApi().publishWorkspace(workspace.profileId, workspace.id, containerPort)
+                }
+            }
+            result.onSuccess { response ->
+                _cloudWorkspaces.value = _cloudWorkspaces.value.map {
+                    if (it.id == response.workspace.id) response.workspace else it
+                }
+                onResult(true, response.url, null)
+            }.onFailure {
+                FileLogger.w(TAG, "切换云端工作区发布失败", it)
+                val code = (it as? CloudSessionException)?.code.orEmpty()
+                val message = when (code) {
+                    "publish_port_exhausted" -> "可用端口已用完"
+                    "invalid_port" -> "端口需在 1-65535 之间"
+                    else -> it.message ?: it.javaClass.simpleName
+                }
+                onResult(false, null, message)
+            }
+        }
+    }
+
     fun deleteCloudWorkspace(workspace: CloudWorkspace, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
         viewModelScope.launch {
             val target = _cloudBrowseTarget.value

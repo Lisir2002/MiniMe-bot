@@ -117,6 +117,21 @@ data class CloudWorkspace(
     val rootPath: String = "",
     val isDefault: Boolean = false,
     val createdAt: String = "",
+    /** 是否允许从外网访问该工作区里启动的服务。 */
+    val publishEnabled: Boolean = false,
+    /** 用户在容器内监听的端口。 */
+    val publishedContainerPort: Int? = null,
+    /** 控制面分配的对外端口；只要不归档工作区就保持不变。 */
+    val publishedHostPort: Int? = null,
+    /** 已发布时的外网地址，由服务端拼好下发。 */
+    val publicUrl: String? = null,
+)
+
+/** 发布接口的返回：工作区最新状态 + 可直接打开的地址。 */
+@Serializable
+data class CloudWorkspacePublish(
+    val workspace: CloudWorkspace,
+    val url: String? = null,
 )
 
 @Serializable
@@ -316,6 +331,11 @@ private data class CloudCreateWorkspaceBody(
 @Serializable
 private data class CloudRenameWorkspaceBody(
     val name: String,
+)
+
+@Serializable
+private data class CloudPublishWorkspaceBody(
+    val containerPort: Int,
 )
 
 @Serializable
@@ -611,6 +631,31 @@ class CloudSessionApi(context: Context) {
             authorizedRequest("/api/v1/containers/$profileId/workspaces/$workspaceId$query", "application/json")
                 .delete()
                 .build(),
+        )
+    }
+
+    /**
+     * 打开工作区对外发布。
+     *
+     * 服务端会重建工作区容器以挂上端口映射，容器根文件系统里装过的东西会丢，`/workspace` 不受影响。
+     */
+    suspend fun publishWorkspace(profileId: String, workspaceId: String, containerPort: Int): CloudWorkspacePublish {
+        val body = json.encodeToString(CloudPublishWorkspaceBody.serializer(), CloudPublishWorkspaceBody(containerPort))
+        return json.decodeFromString(
+            CloudWorkspacePublish.serializer(),
+            postJson("/api/v1/containers/$profileId/workspaces/$workspaceId/publish", body),
+        )
+    }
+
+    suspend fun unpublishWorkspace(profileId: String, workspaceId: String): CloudWorkspacePublish {
+        return json.decodeFromString(
+            CloudWorkspacePublish.serializer(),
+            execute(
+                authorizedRequest(
+                    "/api/v1/containers/$profileId/workspaces/$workspaceId/publish",
+                    "application/json",
+                ).delete().build(),
+            ),
         )
     }
 

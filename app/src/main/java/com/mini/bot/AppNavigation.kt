@@ -723,6 +723,7 @@ fun AppNavigation(
             onRenameCloudWorkspace = { workspace, name ->
                 agentViewModel.renameCloudWorkspace(workspace, name)
             },
+            onPublishCloudWorkspace = agentViewModel::publishCloudWorkspace,
             onDeleteCloudWorkspace = { workspace ->
                 agentViewModel.deleteCloudWorkspace(workspace) { ok, error ->
                     val text = if (ok) {
