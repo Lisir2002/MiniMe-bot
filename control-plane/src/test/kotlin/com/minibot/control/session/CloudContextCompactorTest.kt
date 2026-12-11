@@ -83,7 +83,8 @@ class CloudContextCompactorTest {
             model = "gpt-4o-mini",
             displayName = "test",
             capabilitiesJson = "[]",
-            contextWindow = 32_768,
+            // 必须高于模型压缩的最小窗口阈值，否则压缩器会退回确定性裁剪，测不到摘要路径。
+            contextWindow = 200_000,
             inputPrice = 0.0,
             outputPrice = 0.0,
             createdAt = "2026-12-08T00:00:00Z",
