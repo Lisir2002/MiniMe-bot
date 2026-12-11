@@ -112,40 +112,35 @@ jobs:
         timeout-minutes: 45
         run: ./gradlew :app:testUniversalDebugUnitTest --stacktrace --max-workers=2
 
-      # --no-parallel + max-workers=2：避免四个 flavor 的 Kotlin 编译同时抢占内存和 daemon 锁。
-      - name: Build all flavor Release APKs
-        timeout-minutes: 60
-        run: ./gradlew :app:assembleRelease --stacktrace --no-parallel --max-workers=2
+      # 只出真机用的 arm64 包：universal 与 x86solo 体积翻倍、构建时间三倍，发布流程用不到。
+      - name: Build arm64 Release APK
+        timeout-minutes: 45
+        run: ./gradlew :app:assembleArmsoloRelease --stacktrace --max-workers=2
 
-      # 给三个 APK 重命名为「包名-架构-版本」格式，架构用真实 ABI 名便于用户识别：
-      #   minibot-arm64-v1.0.0-rc1.apk      (armsolo)
-      #   minibot-x86_64-v1.0.0-rc1.apk     (x86solo)
-      #   minibot-universal-v1.0.0-rc1.apk  (universal，含两套镜像)
-      - name: Rename APKs by flavor
+      # 重命名为「包名-架构-版本」格式，架构用真实 ABI 名便于用户识别：
+      #   minibot-arm64-v1.1.24.apk
+      - name: Rename APK
         run: |
           mkdir -p dist
-          ver="${GITHUB_REF_NAME:-manual}"   # tag 如 v1.0.0-rc1；手动触发时为 manual-N
-          declare -A abi=( [armsolo]=arm64 [x86solo]=x86_64 [universal]=universal )
-          for f in universal armsolo x86solo; do
-            src="app/build/outputs/apk/$f/release/app-$f-release.apk"
-            if [[ -f "$src" ]]; then
-              out="dist/minibot-${abi[$f]}-${ver}.apk"
-              cp "$src" "$out"
-              echo "packaged $out"
-            else
-              echo "::warning::missing $src"
-            fi
-          done
+          ver="${GITHUB_REF_NAME:-manual}"   # tag 如 v1.1.24；手动触发时为 manual-N
+          src="app/build/outputs/apk/armsolo/release/app-armsolo-release.apk"
+          if [[ -f "$src" ]]; then
+            out="dist/minibot-arm64-${ver}.apk"
+            cp "$src" "$out"
+            echo "packaged $out"
+          else
+            echo "::error::missing $src"
+            exit 1
+          fi
 
           # 保留 R8 混淆映射（mapping.txt）到 dist/，随 Release 一起发布，供崩溃堆栈反混淆。
-          # 三个 flavor 共享同一份字节码与混淆结果，取 universal 一份即可；
           # gzip 压缩后只有几 MB（原始约 90MB），retrace/Android Studio 解析前 gunzip 一下。
           # 命名沿用 minibot-<abi>-<ver> 约定，看到崩溃报告里的版本号即可取对应 mapping。
           # AGP 8.x 的 mapping 输出目录是 variant 驼峰名（flavor + BuildType），
-          # 即 outputs/mapping/universalRelease/，不是 outputs/mapping/universal/release/。
-          if [[ -f "app/build/outputs/mapping/universalRelease/mapping.txt" ]]; then
-            gzip -c "app/build/outputs/mapping/universalRelease/mapping.txt" > "dist/minibot-universal-${ver}-mapping.txt.gz"
-            echo "packaged minibot-universal-${ver}-mapping.txt.gz"
+          # 即 outputs/mapping/armsoloRelease/，不是 outputs/mapping/armsolo/release/。
+          if [[ -f "app/build/outputs/mapping/armsoloRelease/mapping.txt" ]]; then
+            gzip -c "app/build/outputs/mapping/armsoloRelease/mapping.txt" > "dist/minibot-arm64-${ver}-mapping.txt.gz"
+            echo "packaged minibot-arm64-${ver}-mapping.txt.gz"
           else
             echo "::warning::missing mapping.txt（R8 混淆映射）"
           fi
