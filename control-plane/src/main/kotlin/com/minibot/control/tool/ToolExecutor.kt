@@ -69,6 +69,9 @@ class DockerToolExecutor(
      * 只护住"真正执行"这一小段，不覆盖审批等待，否则并行度会被审批拖回串行。
      */
     private val writeLocks = ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+    /** 每会话「读到过的文件指纹」，写前比对，拦住跨时刻的过期覆盖。 */
+    private val fileVersions = CloudFileVersions()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
 
     override suspend fun execute(
@@ -400,6 +403,32 @@ class DockerToolExecutor(
         }
         val containerId = workspaceContainer.containerId
 
+        // 写前版本校验：模型读到的内容如果已经被别的会话或用户改过，先让它重读，而不是直接覆盖。
+        if (canonical == ToolPolicy.FS_WRITE) {
+            val target = request.filePath
+            val recorded = fileVersions.get(session.id, target)
+            if (target != null && recorded != null) {
+                val current = fingerprintOf(containerId, target, workspaceContainer.user)
+                if (current != null && current != recorded) {
+                    logger.warn(
+                        "拒绝过期写: session={} path={} recorded={} current={}",
+                        session.id, target, recorded, current,
+                    )
+                    val result = failedResult(request.callId, startedAt, "stale_file").copy(
+                        stderrPreview = "文件在你读取之后被改动过：$target。请重新 readFile 拿到最新内容后再写。",
+                    )
+                    events.append(
+                        sessionId = session.id,
+                        turnId = turn.id,
+                        messageId = null,
+                        type = "tool.failed",
+                        payloadJson = failurePayload(request, result),
+                    )
+                    return result
+                }
+            }
+        }
+
         val semaphore = permits.computeIfAbsent(session.profileId) {
             Semaphore(maxExecPerContainer)
         }
@@ -434,6 +463,13 @@ class DockerToolExecutor(
                 },
             )
             output.flushAll()
+            // 读成功记下指纹，写成功刷新指纹：前者建立比对基线，后者避免同会话连续写被自己判成冲突。
+            if (execResult.exitCode == 0 && request.filePath != null &&
+                (canonical == ToolPolicy.FS_READ || canonical == ToolPolicy.FS_WRITE)
+            ) {
+                fingerprintOf(containerId, request.filePath, workspaceContainer.user)
+                    ?.let { fileVersions.record(session.id, request.filePath, it) }
+            }
             val result = ToolResult(
                 callId = request.callId,
                 exitCode = execResult.exitCode,
@@ -1153,6 +1189,28 @@ class DockerToolExecutor(
         val head = text.take(limit)
         return "$head\n…[输出过长已截断，共 ${text.length} 字符，此处保留前 $limit 字符]"
     }
+
+    /**
+     * 取文件的 size+mtime 指纹；文件不存在或命令失败时返回 null（调用方按「无从判断」放过）。
+     *
+     * 只用 stat 而不读内容：大文件读全文太贵，而 size 与修改时间的组合足以发现改动。
+     */
+    private suspend fun fingerprintOf(containerId: String, path: String, user: String?): String? =
+        runCatching {
+            val quoted = "'" + path.replace("'", "'\\''") + "'"
+            val buffer = java.io.ByteArrayOutputStream()
+            val result = engine.exec(
+                containerId = containerId,
+                command = "stat -c '%s:%Y' -- $quoted 2>/dev/null",
+                cwd = "/",
+                timeoutMs = 5_000L,
+                user = user,
+                turnTag = null,
+                onChunk = { stream, chunk -> if (stream != "stderr") buffer.write(chunk) },
+            )
+            val text = String(buffer.toByteArray(), Charsets.UTF_8).trim()
+            text.takeIf { result.exitCode == 0 && it.isNotEmpty() }
+        }.getOrNull()
 
     private fun failedResult(callId: String, startedAt: Long, code: String): ToolResult {
         return ToolResult(

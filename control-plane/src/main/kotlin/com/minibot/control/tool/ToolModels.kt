@@ -37,6 +37,13 @@ data class ToolRequest(
     val elevate: Boolean = false,
     /** 非空时由控制面直接读写工作区文件，不依赖容器命令。 */
     val fileEdit: FileEditRequest? = null,
+    /**
+     * 本次调用明确针对的单个文件（容器内绝对路径），供写前版本校验使用。
+     * 只有 readFile / writeFile / appendFile / editFile 这类单文件工具会填。
+     */
+    val filePath: String? = null,
+    /** appendFile：内容是接着已有文件追加，而不是整段覆盖。 */
+    val append: Boolean = false,
     /** 非空时由控制面直接抓取网页，不依赖容器内的 curl。 */
     val webFetch: WebFetchRequest? = null,
     /** 非空时由控制面直接联网搜索，不依赖 App 或容器。 */

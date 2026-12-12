@@ -45,6 +45,8 @@ class ToolCallParserTest {
         )
         assertEquals("/workspace", request.cwd)
         assertTrue(request.command.startsWith("sed -n '10,20p' -- '/workspace/README.md'"))
+        // 写前版本校验要靠这个字段定位文件，读路径必须一起带上。
+        assertEquals("/workspace/README.md", request.filePath)
     }
 
     @Test
@@ -135,14 +137,27 @@ class ToolCallParserTest {
     }
 
     @Test
-    fun `write rejects heredoc collision and oversized content`() {
-        assertFailsWith<ToolException> {
-            ToolCallParser.parse(
-                call("fs.write", """{"path":"a.txt","content":"line\nMINIBOT_EOF\nline"}"""),
-                turn,
-                session,
-            )
-        }
+    fun `appendFile appends instead of overwriting`() {
+        val request = ToolCallParser.parse(
+            call("appendFile", """{"path":"log.md","content":"tail"}"""),
+            turn,
+            session,
+        )
+        assertTrue(request.command.contains("base64 -d >> '/workspace/log.md'"), request.command)
+        assertTrue(request.append)
+    }
+
+    @Test
+    fun `write rejects oversized content and carries payload as base64`() {
+        // 内容里的换行与脚本标记不再需要特判：命令走 base64 单行传递。
+        val tricky = ToolCallParser.parse(
+            call("fs.write", """{"path":"a.txt","content":"line\nMINIBOT_EOF\n$(rm -rf /)\nline"}"""),
+            turn,
+            session,
+        )
+        assertTrue(tricky.command.contains("base64 -d"), tricky.command)
+        assertTrue(!tricky.command.contains("MINIBOT_EOF"), tricky.command)
+        assertTrue(!tricky.command.contains("rm -rf"), tricky.command)
         assertFailsWith<ToolException> {
             ToolCallParser.parse(
                 call("fs.write", """{"path":"a.txt","content":"${"x".repeat(40_000)}"}"""),

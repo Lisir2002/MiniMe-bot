@@ -30,7 +30,6 @@ object ToolCallParser {
     private const val MAX_SEARCH_LINES = 500
     private const val DEFAULT_TIMEOUT_SECONDS = 120
     private const val MAX_TIMEOUT_SECONDS = 1800
-    private const val HEREDOC = "MINIBOT_EOF"
     private const val BROWSER_TIMEOUT_MS = 90_000L
     private val BROWSER_ACTIONS = setOf(
         "navigate", "evaluate", "click", "fill", "select", "hover", "press",
@@ -133,7 +132,7 @@ object ToolCallParser {
             start + MAX_READ_LINES - 1,
         )
         val command = "sed -n ${quote("${start},${end}p")} -- ${quote(path)}"
-        return request(call, canonical, turn, session, command, workspaceRoot(session), 60_000L)
+        return request(call, canonical, turn, session, command, workspaceRoot(session), 60_000L, filePath = path)
     }
 
     private fun parseList(
@@ -187,9 +186,6 @@ object ToolCallParser {
         if (contentBytes > MAX_WRITE_BYTES) {
             throw ToolException("content_too_large", "单次写入不能超过 12KB：先用同样的 path 写首块，再用 appendFile 逐块追加")
         }
-        if (content.lineSequence().any { it.trim() == HEREDOC }) {
-            throw ToolException("invalid_content", "内容里不能出现 $HEREDOC 这一行")
-        }
         val overwrite = arguments["overwrite"]?.jsonPrimitive?.booleanOrNull ?: true
         val root = workspaceRoot(session)
         val parent = path.substringBeforeLast('/', root).ifBlank { root }
@@ -198,25 +194,28 @@ object ToolCallParser {
         } else {
             "if [ -e ${quote(path)} ]; then echo ${quote("File already exists: $path")} >&2; exit 17; fi; "
         }
-        // 写完回显字节数。cat 本身不产生 stdout，直接返回空结果会让模型和用户误以为没有写入。
-        // appendFile 用追加重定向，语义是“接着已有内容写”，供大文件分块落盘。
-        val append = canonical == CloudToolNames.APPEND_FILE
+        // 内容走 base64 单行传递：命令里只剩字母数字和引号包裹的无害串，
+        // 不会被 heredoc 结束符、反引号、$ 展开或多层 shell 转义咬到。
+        // 写完回显字节数：cat 不产生 stdout，空结果会让模型和用户误以为没写进去。
+        // 规范 id 里 appendFile 与 writeFile 同为 fs.write，只能看模型原始给的名字区分。
+        val append = call.name.equals(CloudToolNames.APPEND_FILE, ignoreCase = true) || call.name == "fs.append"
         val redirect = if (append) ">>" else ">"
+        val payload = java.util.Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
         val command = buildString {
             append(existsGuard)
             append("mkdir -p -- ").append(quote(parent))
-            append(" && cat ").append(redirect).append(' ').append(quote(path))
-            append(" <<'").append(HEREDOC).append('\n')
-            append(content)
-            append('\n').append(HEREDOC).append('\n')
-            append("rc=\$?\n")
+            append(" && printf %s ").append(quote(payload))
+            append(" | base64 -d ").append(redirect).append(' ').append(quote(path))
+            append("\nrc=\$?\n")
             append("if [ \"\$rc\" -eq 0 ]; then printf ")
-            append(quote(if (append) "Appended %s (%s bytes)\n" else "Wrote %s (%s bytes)\n"))
+            // 格式串里的换行必须是字面量反斜杠 n，交给 printf 自己解释；
+            // 写成 Kotlin 换行转义会让单引号跨行，容器里的 sh 报语法错误。
+            append(quote(if (append) "Appended %s (%s bytes)\\n" else "Wrote %s (%s bytes)\\n"))
             append(' ')
             append(quote(path)).append(' ').append(contentBytes).append("; fi\n")
             append("exit \"\$rc\"")
         }
-        return request(call, canonical, turn, session, command, root, 60_000L)
+        return request(call, canonical, turn, session, command, root, 60_000L, filePath = path, append = append)
     }
 
     private fun parseEdit(
@@ -264,6 +263,7 @@ object ToolCallParser {
             command = "editFile $containerPath",
             cwd = root,
             timeoutMs = 60_000L,
+            filePath = containerPath,
             fileEdit = FileEditRequest(relative, edits),
         )
     }
@@ -817,6 +817,8 @@ object ToolCallParser {
         memory: CloudMemoryRequest? = null,
         subagent: SubagentRequest? = null,
         messageParent: String? = null,
+        filePath: String? = null,
+        append: Boolean = false,
     ): ToolRequest = ToolRequest(
         callId = call.id,
         turnId = turn.id,
@@ -828,6 +830,8 @@ object ToolCallParser {
         elevate = elevate,
         fileEdit = fileEdit,
         webFetch = webFetch,
+        filePath = filePath,
+        append = append,
         imageView = imageView,
         memory = memory,
         subagent = subagent,
