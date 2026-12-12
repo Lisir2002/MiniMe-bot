@@ -129,13 +129,6 @@ class RealTurnExecutor(
                     throw TurnSuspended(turn.id, result.approvalId ?: approvalId)
                 }
                 persistToolMessage(turn, session, call, result)
-                if (result.errorCode == "approval_expired") {
-                    throw ModelException(
-                        "approval_expired",
-                        "审批等待超时，这条命令没有执行。需要继续时请重新发送请求。",
-                        409,
-                    )
-                }
                 conversation.clear()
                 conversation.addAll(buildHistory(session, binding.definition.contextWindow, vision))
                 store.deleteCheckpoint(turn.id)
@@ -487,13 +480,20 @@ class RealTurnExecutor(
                         toolCallId = call.id,
                         name = call.name,
                     )
-                    // 审批超时说明用户没来得及点，不是模型该自己找路绕过；
-                    // 继续把 denied 结果喂给模型，它会反复重试最后回一句「回答已提交」。
+                    // 审批超时不再让整轮失败：这条命令没执行，把结论交给模型，
+                    // 由它跳过这一步、继续完成其余部分，并在收尾时说明哪一步没做。
+                    // 同一条命令不会重复弹审批（见 ToolExecutor 的跳过记忆）。
                     if (toolResult.errorCode == "approval_expired") {
-                        throw ModelException(
-                            "approval_expired",
-                            "审批等待超时，这条命令没有执行。需要继续时请重新发送请求。",
-                            409,
+                        events.append(
+                            sessionId = session.id,
+                            turnId = turn.id,
+                            messageId = null,
+                            type = "turn.step_skipped",
+                            payloadJson = buildJsonObject {
+                                put("callId", call.id)
+                                put("tool", call.name)
+                                put("reason", "approval_expired")
+                            }.toString(),
                         )
                     }
                 }
@@ -673,6 +673,18 @@ class RealTurnExecutor(
 
     private fun toolResultContent(result: ToolResult): String {
         return buildJsonObject {
+            when (result.errorCode) {
+                "approval_expired" -> put(
+                    "hint",
+                    "用户没有在规定时间内确认，这条命令没有执行。不要重复请求同一条命令，" +
+                        "继续完成剩下能做的部分，并在最终回复里明确列出这一步被跳过。",
+                )
+                "approval_skipped_after_timeout" -> put(
+                    "hint",
+                    "这条命令本轮已因超时跳过，不要再请求确认。" +
+                        "继续完成其余部分，并在最终回复里说明它没有执行。",
+                )
+            }
             put("callId", result.callId)
             put("exitCode", result.exitCode ?: -1)
             put("durationMs", result.durationMs)

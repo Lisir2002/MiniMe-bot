@@ -219,6 +219,7 @@ private object NoopSessionOperations : SessionOperations {
     override fun listSubagents(parentSessionId: String): List<SessionRecord> = emptyList()
     override fun stopSubagent(parentSessionId: String, childSessionId: String): SessionRecord = unsupported()
     override fun events(sessionId: String, afterSeq: Long, limit: Int): List<StoredEvent> = emptyList()
+    override fun retryExpiredApproval(sessionId: String, approvalId: String): TurnCreation = unsupported()
 
     private fun unsupported(): Nothing = throw UnsupportedOperationException("not used in this test")
 }

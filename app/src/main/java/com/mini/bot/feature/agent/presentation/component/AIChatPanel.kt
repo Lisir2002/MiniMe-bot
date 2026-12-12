@@ -23,6 +23,7 @@ import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,11 +35,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +75,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -322,6 +327,7 @@ fun AIChatPanel(
     val pendingPermission by viewModel.pendingToolPermission.collectAsStateWithLifecycle()
     // 云端审批与本地审批共用一张卡片：这里提前取一次，供「是否在等用户决定」的判断统一使用。
     val cloudPendingApproval by viewModel.cloudPendingApproval.collectAsStateWithLifecycle()
+    val cloudExpiredApproval by viewModel.cloudExpiredApproval.collectAsStateWithLifecycle()
     val awaitingPermission = pendingPermission != null || cloudPendingApproval != null
     val pendingPermissionSessionTitle by viewModel.pendingToolPermissionSessionTitle.collectAsStateWithLifecycle()
     val pendingQuestion by viewModel.pendingUserQuestion.collectAsStateWithLifecycle()
@@ -1862,6 +1868,50 @@ fun AIChatPanel(
                         forceCollapse = dashboardCollapseActive,
                         isScrolling = listState.isScrollInProgress
                     )
+                }
+            }
+
+            // 审批超时后不再整轮失败，而是跳过这一步；这里留一条可点的提示，用户回来后能一键补做。
+            val expiredForPanel = cloudExpiredApproval
+            AnimatedVisibility(
+                visible = expiredForPanel != null && permissionRequest == null,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.md)
+                    .padding(bottom = with(LocalDensity.current) { floatingLayerHeightPx.toDp() } + Spacing.xs),
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 4 },
+                exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { it / 4 }
+            ) {
+                expiredForPanel?.let { expired ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        tonalElevation = 2.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = Spacing.md, end = Spacing.xs, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.cloud_approval_expired_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(onClick = {
+                                viewModel.retryExpiredCloudApproval(expired.approvalId) { message ->
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
+                            }) {
+                                Text(stringResource(R.string.cloud_approval_retry_action))
+                            }
+                        }
+                    }
                 }
             }
 

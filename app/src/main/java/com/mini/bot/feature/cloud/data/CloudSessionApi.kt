@@ -1025,6 +1025,11 @@ class CloudSessionApi(context: Context) {
         postJson("/api/v1/turns/$turnId/approvals/$approvalId", body)
     }
 
+    /** 重试一条因审批超时被跳过的命令：服务端会新建补充轮次，重新走一遍确认。 */
+    suspend fun retryExpiredApproval(sessionId: String, approvalId: String) {
+        postJson("/api/v1/sessions/$sessionId/approvals/$approvalId/retry", "{}")
+    }
+
     suspend fun answerQuestion(sessionId: String, questionId: String, answers: List<CloudQuestionAnswer>) {
         postJson(
             "/api/v1/sessions/$sessionId/questions/$questionId/answer",

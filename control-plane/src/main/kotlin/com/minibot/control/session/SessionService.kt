@@ -6,11 +6,16 @@ import com.minibot.control.container.WorkspaceService
 import com.minibot.control.model.ModelException
 import com.minibot.control.model.ModelService
 import com.minibot.control.tool.ApprovalService
+import com.minibot.control.tool.ApprovalStatus
 import com.minibot.kernel.TitlePolicy
 import com.minibot.kernel.TurnEventTypes
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -37,6 +42,14 @@ interface SessionOperations {
 
     /** 设置专用压缩模型；null 表示跟随聊天模型。 */
     fun setCompactionModelBinding(sessionId: String, modelBindingId: String?): SessionRecord
+
+    /**
+     * 重试一条因为审批超时被跳过的命令。
+     *
+     * 做法是新建一个补充轮次，把原命令交给模型重新发起，用户不用重述需求；
+     * 不复活旧审批，避免出现"批了但没人执行"的悬空状态。
+     */
+    fun retryExpiredApproval(sessionId: String, approvalId: String): TurnCreation
 
     /** 重命名会话；返回更新后的记录，失败抛 [SessionException]。 */
     fun renameSession(sessionId: String, title: String): SessionRecord
@@ -68,6 +81,8 @@ class SessionService(
     private val workspaces: WorkspaceService? = null,
     private val interactions: CloudInteractionStore? = null,
 ) : SessionOperations {
+    private val json = Json { ignoreUnknownKeys = true }
+
     private val createLocks = ConcurrentHashMap<String, ReentrantLock>()
     override fun createSession(request: CreateSessionRequest): SessionRecord {
         val profileId = request.profileId.trim()
@@ -360,6 +375,35 @@ class SessionService(
         if (creation.events.isNotEmpty()) events.publish(creation.events)
         scheduler.enqueue(creation.turn)
         return creation
+    }
+
+    override fun retryExpiredApproval(sessionId: String, approvalId: String): TurnCreation {
+        val approval = approvals?.find(approvalId)
+            ?: throw SessionException(SessionError("approval_not_found", "Approval not found", 404))
+        if (approval.sessionId != sessionId) {
+            throw SessionException(SessionError("approval_session_mismatch", "Approval belongs to another session", 409))
+        }
+        if (approval.status != ApprovalStatus.EXPIRED) {
+            // 只有真正超时过的那条才需要重试：已批准的在执行，待批的还能直接点。
+            throw SessionException(SessionError("approval_not_expired", "Approval is not expired", 409))
+        }
+        val command = runCatching {
+            json.parseToJsonElement(approval.requestJson).jsonObject["command"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull().orEmpty()
+        val content = buildString {
+            append("上一条命令等待确认超时，没有执行。请重新执行这一步：")
+            append("\n\n```\n")
+            append(if (command.isBlank()) "(命令内容已丢失)" else command)
+            append("\n```\n\n重新发起后需要我确认才会真正运行。")
+        }
+        return createTurn(
+            sessionId,
+            CreateTurnRequest(
+                clientMessageId = "retry-" + UUID.randomUUID().toString(),
+                content = content,
+                attachments = emptyList(),
+            ),
+        )
     }
 
     override fun renameSession(sessionId: String, title: String): SessionRecord {

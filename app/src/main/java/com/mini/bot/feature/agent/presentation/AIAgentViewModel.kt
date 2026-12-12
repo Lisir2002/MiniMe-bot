@@ -2890,6 +2890,11 @@ class AIAgentViewModel @Inject constructor(
         .map { it.pendingApproval }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** 因超时被跳过的审批：用于底部提示条，点一下就能重试这一步。 */
+    val cloudExpiredApproval: StateFlow<CloudPendingApproval?> = cloudChat.state
+        .map { it.expiredApproval }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     /** 云端正在整理上下文：与本地压缩共用尾部状态行，避免十几秒里只显示「正在思考」。 */
     val cloudCompacting: StateFlow<Boolean> = cloudChat.state
         .map { it.compacting }
@@ -3584,6 +3589,24 @@ class AIAgentViewModel @Inject constructor(
 
     fun resolveCloudApproval(approve: Boolean) {
         cloudChat.decideApproval(approve)
+    }
+
+    /**
+     * 重试因超时被跳过的命令：服务端新建一个补充轮次，重新走确认。
+     *
+     * 成功后立刻撤掉提示条，避免用户以为没生效；新轮次的审批卡片会由事件流补上。
+     */
+    fun retryExpiredCloudApproval(approvalId: String, onError: (String) -> Unit = {}) {
+        val sessionId = cloudState.value.session?.id ?: return
+        val api = cloudApi()
+        viewModelScope.launch {
+            runCatching { api.retryExpiredApproval(sessionId, approvalId) }
+                .onSuccess {
+                    cloudChat.dismissExpiredApproval(approvalId)
+                    refreshCloudSessions(quiet = true)
+                }
+                .onFailure { onError(it.message ?: "重试失败") }
+        }
     }
 
     /**

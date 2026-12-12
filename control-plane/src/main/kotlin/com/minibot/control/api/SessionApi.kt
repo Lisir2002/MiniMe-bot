@@ -100,6 +100,29 @@ fun Route.sessionRoutes(
             }
         }
 
+        post("/{id}/approvals/{approvalId}/retry") {
+            if (!call.requireSessionDevice(pairingService)) return@post
+            val sessionId = call.sessionId() ?: return@post
+            val approvalId = call.parameters["approvalId"]?.takeIf { it.isNotBlank() }
+            if (approvalId == null) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("invalid_approval", "approvalId is required"))
+                return@post
+            }
+            try {
+                val creation = sessions.retryExpiredApproval(sessionId, approvalId)
+                call.respond(
+                    HttpStatusCode.Created,
+                    TurnCreatedResponse(
+                        turnId = creation.turn.id,
+                        seq = creation.turn.createdSeq ?: 0,
+                        status = creation.turn.status.name,
+                    ),
+                )
+            } catch (error: SessionException) {
+                call.respondSessionError(error)
+            }
+        }
+
         post("/{id}/questions/{questionId}/answer") {
             if (!call.requireSessionDevice(pairingService)) return@post
             val service = interactions

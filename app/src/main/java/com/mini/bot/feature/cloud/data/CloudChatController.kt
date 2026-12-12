@@ -52,6 +52,8 @@ data class CloudChatState(
     /** 当前云端会话选中的本地提供商；用于顶部模型按钮回显，服务端只保存绑定 ID。 */
     val selectedProviderId: String? = null,
     val pendingApproval: CloudPendingApproval? = null,
+    /** 最近一条因超时被跳过的审批；用户可据此一键重试，不用重述需求。 */
+    val expiredApproval: CloudPendingApproval? = null,
     val error: String? = null,
     /** 子代理卡片实时状态，和本地 SubAgentCardHost 使用同一模型。 */
     val subAgentCards: Map<String, SubAgentCardState> = emptyMap(),
@@ -85,6 +87,9 @@ class CloudChatController(
     private val reducer = CloudChatReducer()
     private val cacheStore = CloudChatCacheStore(context)
     private val json = Json { ignoreUnknownKeys = true }
+
+    /** 已重试过的过期审批 id：避免提示条一直挂着。 */
+    private var dismissedExpiredApprovalId: String? = null
     private val cacheWriteMutex = Mutex()
 
     /** 兜底对账：running 卡住时按快照纠偏，不能让界面永远停在「正在生成」。 */
@@ -446,7 +451,33 @@ class CloudChatController(
                     subagentTitle = it.subagentTitle,
                 )
             },
+            expiredApproval = expiredApprovalOf(items),
         )
+    }
+
+    /** 从折叠后的条目里取最近一条过期审批；同一条被重试过就不再提示。 */
+    private fun expiredApprovalOf(items: List<CloudChatItem>): CloudPendingApproval? {
+        val dismissed = dismissedExpiredApprovalId
+        val item = items.lastOrNull {
+            it.kind == CloudChatItem.Kind.Approval &&
+                it.status == "EXPIRED" &&
+                it.approvalId.isNotBlank() &&
+                it.approvalId != dismissed
+        } ?: return null
+        return CloudPendingApproval(
+            turnId = item.turnId,
+            approvalId = item.approvalId,
+            command = item.text.ifBlank { item.command },
+            risk = item.risk,
+            toolName = CloudToolProjection.name(item.toolName),
+            subagentTitle = item.subagentTitle,
+        )
+    }
+
+    /** 用户点了「重试这一步」：不再提示同一条审批。 */
+    fun dismissExpiredApproval(approvalId: String) {
+        dismissedExpiredApprovalId = approvalId
+        _state.value = _state.value.copy(expiredApproval = null)
     }
 
     /** 逐页拉事件；[afterSeq] 为 0 时是完整回放，大于 0 时只补缓存缺口。 */
@@ -998,6 +1029,7 @@ class CloudChatController(
                     subagentTitle = it.subagentTitle,
                 )
             },
+            expiredApproval = expiredApprovalOf(items),
         )
         // token 级增量不落盘：正文还在长，频繁重写整份缓存代价太高；
         // 消息完成、工具状态和审批变化才值得写，进程被杀后由快照补回中间态。

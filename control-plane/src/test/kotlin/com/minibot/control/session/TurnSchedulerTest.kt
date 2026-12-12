@@ -10,6 +10,15 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * 固定内存水位的容量规划器：调度测试不该随宿主当前内存波动，机器一忙就会误判成 0 并发。
+ */
+private fun plannerWithRoom(cap: Int) = TurnCapacityPlanner(
+    maxTurnsCap = cap,
+    memAvailableReader = { 16L * 1024 },
+    cpuReader = { 8 },
+)
+
 class TurnSchedulerTest {
     @Test
     fun `same session turns run in queue order`() = runBlocking {
@@ -20,7 +29,7 @@ class TurnSchedulerTest {
         val events = EventStore(store, EventHub())
         val containers = FakeContainerService()
         val executor = RecordingExecutor()
-        val scheduler = TurnScheduler(store, events, containers, executor, maxConcurrentTurns = 2)
+        val scheduler = TurnScheduler(store, events, containers, executor, maxConcurrentTurns = 2, capacityPlanner = plannerWithRoom(2))
         try {
             scheduler.start()
             waitForStatus(store, first.id, TurnStatus.COMPLETED)
@@ -51,7 +60,7 @@ class TurnSchedulerTest {
                 withTimeout(2_000) { bothStarted.await() }
             }
         }
-        val scheduler = TurnScheduler(store, events, containers, executor, maxConcurrentTurns = 2)
+        val scheduler = TurnScheduler(store, events, containers, executor, maxConcurrentTurns = 2, capacityPlanner = plannerWithRoom(2))
         try {
             scheduler.start()
             withTimeout(2_000) { bothStarted.await() }
@@ -84,7 +93,7 @@ class TurnSchedulerTest {
                 throw ModelException("binding_unavailable", "This session has no model binding", 409)
             }
         }
-        val scheduler = TurnScheduler(store, events, FakeContainerService(), executor, maxConcurrentTurns = 1)
+        val scheduler = TurnScheduler(store, events, FakeContainerService(), executor, maxConcurrentTurns = 1, capacityPlanner = plannerWithRoom(1))
         try {
             scheduler.start()
             waitForStatus(store, turn.id, TurnStatus.FAILED)
@@ -106,7 +115,7 @@ class TurnSchedulerTest {
                 throw TurnSuspended(turn.id, "approval-1")
             }
         }
-        val scheduler = TurnScheduler(store, events, FakeContainerService(), executor, maxConcurrentTurns = 1)
+        val scheduler = TurnScheduler(store, events, FakeContainerService(), executor, maxConcurrentTurns = 1, capacityPlanner = plannerWithRoom(1))
         try {
             scheduler.start()
             waitForStatus(store, turn.id, TurnStatus.WAITING_APPROVAL)

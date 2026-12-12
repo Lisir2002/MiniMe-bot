@@ -432,6 +432,8 @@
     <string name="notification_agent_live_title_multi">%1$d 个任务进行中</string>
     <string name="notification_cloud_queued">排队等待执行</string>
     <string name="cloud_queue_position">排队第 %1$d 位</string>
+    <string name="cloud_approval_expired_hint">上一条命令未及时确认，已跳过</string>
+    <string name="cloud_approval_retry_action">重试这一步</string>
     <string name="cloud_queue_position_running">排队第 %1$d 位 · 有 %2$d 个任务在跑</string>
     <string name="notification_cloud_waiting_runtime">等待容器就绪</string>
     <string name="notification_channel_agent_approval">授权审批通知</string>

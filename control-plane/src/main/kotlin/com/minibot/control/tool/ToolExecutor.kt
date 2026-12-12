@@ -39,6 +39,7 @@ class DockerToolExecutor(
     private val approvals: ApprovalService,
     private val containerFiles: ContainerFileService? = null,
     private val dataDir: Path,
+    /** 默认档：写文件、跑普通命令这类需要人看一眼的操作。 */
     private val approvalTimeoutMs: Long = 1_800_000L,
     private val maxExecPerContainer: Int = 4,
     private val webFetchService: WebFetchService = WebFetchService(),
@@ -55,6 +56,9 @@ class DockerToolExecutor(
     private val workspaceContainers: com.minibot.control.container.WorkspaceContainerManager? = null,
     private val skills: CloudSkillService? = null,
 ) : ToolExecutor {
+    /** 因审批超时被跳过的命令：key 含轮次，值记录时间，过期后自然失效。 */
+    private val skippedApprovals = ConcurrentHashMap<String, Long>()
+
     private val permits = ConcurrentHashMap<String, Semaphore>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
 
@@ -72,6 +76,42 @@ class DockerToolExecutor(
     ): ToolResult = executeInternal(turn, session, request, approvalId)
 
     private val logger = LoggerFactory.getLogger(DockerToolExecutor::class.java)
+
+    /**
+     * 审批等待时长按风险分级。
+     *
+     * 只读命令看懂就行，给 10 分钟；删除、部署这类高风险操作经常需要人确认清楚，给 45 分钟；
+     * 其余写操作保持 30 分钟。分级只影响"多久算过期"，不影响是否要确认。
+     */
+    private fun approvalTimeoutFor(risk: ToolRisk, baseTimeoutMs: Long): Long {
+        // 配置本身就很短（联调、压测）说明部署者有意让审批尽快作废，分级不再拉长或压缩它。
+        if (baseTimeoutMs < MIN_CLASSIFIED_APPROVAL_TIMEOUT_MS) return baseTimeoutMs
+        return when (risk) {
+            ToolRisk.SAFE -> minOf(baseTimeoutMs, 600_000L)
+            ToolRisk.DANGER -> maxOf(baseTimeoutMs, 2_700_000L)
+            ToolRisk.CONFIRM -> baseTimeoutMs
+        }
+    }
+
+    private fun approvalKey(turnId: String, tool: String, commandPreview: String): String =
+        "$turnId|$tool|" + commandPreview.take(200)
+
+    private fun isAlreadySkipped(key: String): Boolean {
+        val at = skippedApprovals[key] ?: return false
+        if (System.currentTimeMillis() - at > SKIPPED_APPROVAL_TTL_MS) {
+            skippedApprovals.remove(key)
+            return false
+        }
+        return true
+    }
+
+    private fun markSkipped(key: String) {
+        if (skippedApprovals.size > 2_000) {
+            val deadline = System.currentTimeMillis() - SKIPPED_APPROVAL_TTL_MS
+            skippedApprovals.entries.removeIf { it.value < deadline }
+        }
+        skippedApprovals[key] = System.currentTimeMillis()
+    }
 
     private suspend fun executeInternal(
         turn: TurnRecord,
@@ -158,6 +198,22 @@ class DockerToolExecutor(
             }
             approval.status
         } else if (risk != ToolRisk.SAFE || request.elevate) {
+            val approvalKey = approvalKey(turn.id, request.tool, commandPreview)
+            if (isAlreadySkipped(approvalKey)) {
+                // 同一轮次里同一条命令已经因为超时被跳过：不再重复打扰用户，
+                // 直接把结论回给模型，让它去说明没做，而不是反复弹同一张卡片。
+                return ToolResult(
+                    callId = request.callId,
+                    exitCode = null,
+                    durationMs = System.currentTimeMillis() - startedAt,
+                    stdoutPreview = "",
+                    stderrPreview = "",
+                    truncated = false,
+                    outputRef = null,
+                    denied = true,
+                    errorCode = "approval_skipped_after_timeout",
+                )
+            }
             createdApproval = approvals.request(
                 turnId = turn.id,
                 sessionId = session.id,
@@ -168,7 +224,7 @@ class DockerToolExecutor(
                     risk = risk,
                     timeoutMs = timeoutMs,
                 ),
-                timeoutMs = approvalTimeoutMs,
+                timeoutMs = approvalTimeoutFor(risk, approvalTimeoutMs),
                 waitForDecision = false,
             )
             // 子代理会话里发起的审批：父会话也写一条，父界面才能当场弹出授权卡片。
@@ -208,6 +264,10 @@ class DockerToolExecutor(
                         put("reason", "approval_${approvalStatus.name.lowercase()}")
                     }.toString(),
                 )
+            }
+            if (approvalStatus == ApprovalStatus.EXPIRED) {
+                // 记下来：这一轮里同一条命令不再重复请求确认。
+                markSkipped(approvalKey(turn.id, request.tool, commandPreview))
             }
             return ToolResult(
                 callId = request.callId,
@@ -1185,6 +1245,12 @@ class ShellRiskClassifier {
     }
 }
 
+/** 跳过的命令记忆保留时长：同一轮次不会跨这么久，留足余量只为避免内存堆积。 */
+private const val SKIPPED_APPROVAL_TTL_MS = 8 * 60 * 60 * 1000L
+
+/** 低于这个值的审批超时视为部署者刻意设定，风险分级不再改写。 */
+private const val MIN_CLASSIFIED_APPROVAL_TIMEOUT_MS = 60_000L
+
 private class ToolOutput(
     private val events: EventStore,
     private val sessionId: String,
@@ -1192,6 +1258,9 @@ private class ToolOutput(
     private val callId: String,
     logDir: Path,
 ) {
+    /** 因审批超时被跳过的命令：key 含轮次，值记录时间，过期后自然失效。 */
+    private val skippedApprovals = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     private val previewLimit = 64 * 1024
     private val stdoutFile = logDir.resolve("${safeName(callId)}.stdout.log")
     private val stderrFile = logDir.resolve("${safeName(callId)}.stderr.log")
