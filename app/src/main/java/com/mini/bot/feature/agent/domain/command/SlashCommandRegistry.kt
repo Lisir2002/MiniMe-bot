@@ -15,6 +15,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,6 +54,9 @@ class SlashCommandRegistry @Inject constructor(
     @Volatile
     private var skills: List<Skill> = emptyList()
 
+    /** 串行化刷新：并发刷新时先完成、后写入的旧快照会覆盖新快照，菜单会短暂退化成只有内置命令。 */
+    private val refreshMutex = Mutex()
+
     private val _commands = MutableStateFlow<List<SlashCommand>>(emptyList())
 
     /** `/` 菜单展示的命令列表。 */
@@ -74,7 +79,8 @@ class SlashCommandRegistry @Inject constructor(
     }
 
     /** 重新扫描技能并重建菜单。涉及文件 IO，调用方应在 IO 上下文调用。 */
-    suspend fun refresh(force: Boolean = false) = runInterruptible(Dispatchers.IO) {
+    suspend fun refresh(force: Boolean = false) = refreshMutex.withLock {
+        runInterruptible(Dispatchers.IO) {
         if (force) skillRepository.refreshDirectoryCache()
         try {
             skills = skillRepository.listSkills()
@@ -88,6 +94,7 @@ class SlashCommandRegistry @Inject constructor(
             }
         }
         _commands.value = buildCommands()
+        }
     }
 
     private fun buildCommands(): List<SlashCommand> = buildList {

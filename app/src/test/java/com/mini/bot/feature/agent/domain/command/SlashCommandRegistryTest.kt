@@ -9,6 +9,7 @@ import com.mini.bot.feature.agent.domain.skill.SkillRepository
 import com.mini.bot.feature.workspace.domain.model.Workspace
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
@@ -60,7 +61,12 @@ class SlashCommandRegistryTest {
 
     private fun prepare(registry: SlashCommandRegistry, skills: List<Skill>) {
         skillsForTest = skills
-        runBlocking { registry.refresh() }
+        runBlocking {
+            registry.refresh()
+            // 构造时的后台刷新可能比这里更晚写入菜单，等它落定后再收敛一次，避免断言读到旧快照。
+            delay(50)
+            registry.refresh()
+        }
     }
 
     // ---- 菜单合并 ----
