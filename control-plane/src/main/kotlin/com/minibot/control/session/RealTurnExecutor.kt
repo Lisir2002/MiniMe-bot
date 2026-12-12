@@ -57,6 +57,8 @@ class RealTurnExecutor(
     private val memories: com.minibot.control.tool.CloudMemoryService? = null,
     private val compactor: CloudContextCompactor? = null,
     private val prompts: CloudPromptService = CloudPromptService(),
+    /** 子代理定义目录：决定子代理能用哪些工具、以什么身份运行。 */
+    private val agentDefinitions: com.minibot.control.subagent.CloudAgentDefinitionService? = null,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
     private val logger = LoggerFactory.getLogger(RealTurnExecutor::class.java)
@@ -101,7 +103,10 @@ class RealTurnExecutor(
             ?: throw ModelException("binding_unavailable", "This session has no model binding", 409)
         val binding = models.resolve(bindingId, session.profileId)
         val vision = ModelCapabilities.supportsVision(binding.definition)
-        val toolDefinitions = if (tools != null) ToolCatalog.definitions(session) else emptyList()
+        // 子代理定义的白名单在这里落到模型可见的工具定义上；执行层还会再挡一次越权调用。
+        val agentDefinition = agentDefinitions?.definitionOf(session)
+        val allowedTools = agentDefinition?.filterTools(ToolCatalog.specNames())?.toSet()
+        val toolDefinitions = if (tools != null) ToolCatalog.definitions(session, allowedTools) else emptyList()
         val conversation = buildHistory(session, binding.definition.contextWindow, vision).toMutableList()
 
         if (isCompressCommand(session)) {
@@ -655,6 +660,24 @@ class RealTurnExecutor(
             }.toString(),
             messageId = toolMessageId,
         )
+        // 记下这次改了哪个文件：子代理完成通知要靠它告诉父会话「动了哪些文件」。
+        if (!toolResult.denied && (toolResult.exitCode == null || toolResult.exitCode == 0)) {
+            val canonical = com.minibot.control.tool.CloudToolNames.canonical(call.name)
+            if (canonical == ToolPolicy.FS_WRITE || canonical == ToolPolicy.FS_EDIT) {
+                val path = runCatching {
+                    json.parseToJsonElement(call.arguments).jsonObject["path"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                if (!path.isNullOrBlank()) {
+                    events.append(
+                        sessionId = session.id,
+                        turnId = turn.id,
+                        messageId = toolMessageId,
+                        type = "tool.file_changed",
+                        payloadJson = buildJsonObject { put("path", path) }.toString(),
+                    )
+                }
+            }
+        }
         events.append(
             sessionId = session.id,
             turnId = turn.id,

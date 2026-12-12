@@ -55,11 +55,20 @@ class DockerToolExecutor(
     private val workspaces: WorkspaceService? = null,
     private val workspaceContainers: com.minibot.control.container.WorkspaceContainerManager? = null,
     private val skills: CloudSkillService? = null,
+    /** 子代理定义目录：用于按定义裁剪工具面，并在执行层挡住越权调用。 */
+    private val agentDefinitions: com.minibot.control.subagent.CloudAgentDefinitionService? = null,
 ) : ToolExecutor {
     /** 因审批超时被跳过的命令：key 含轮次，值记录时间，过期后自然失效。 */
     private val skippedApprovals = ConcurrentHashMap<String, Long>()
 
     private val permits = ConcurrentHashMap<String, Semaphore>()
+
+    /**
+     * 每容器一把写锁：同一容器里多个会话（父子、兄弟子代理）可以并行读、并行跑模型，
+     * 但改文件和执行命令必须排队，避免两轮同时改同一份文件把对方的改动盖掉。
+     * 只护住"真正执行"这一小段，不覆盖审批等待，否则并行度会被审批拖回串行。
+     */
+    private val writeLocks = ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     private val logRoot = dataDir.resolve("volumes").toAbsolutePath().normalize()
 
     override suspend fun execute(
@@ -137,6 +146,23 @@ class DockerToolExecutor(
                 payloadJson = failurePayload(request, denied),
             )
             return denied
+        }
+        // 子代理定义的白名单是硬约束：模型可能凭历史记忆调用未暴露的工具，这里再挡一次。
+        val definition = agentDefinitions?.definitionOf(session)
+        if (definition != null) {
+            val allowed = definition.filterTools(ToolCatalog.specNames()).toSet()
+            val permitted = request.tool in allowed || canonical in allowed
+            if (!permitted) {
+                val denied = failedResult(request.callId, startedAt, "tool_not_allowed")
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "tool.failed",
+                    payloadJson = failurePayload(request, denied),
+                )
+                return denied
+            }
         }
         val risk = if (
             (canonical == ToolPolicy.MEMORY && request.memory?.action in setOf("read", "list")) ||
@@ -378,6 +404,13 @@ class DockerToolExecutor(
             Semaphore(maxExecPerContainer)
         }
         semaphore.acquire()
+        // 写类工具与命令再抢一次容器级写锁；读操作不抢，保持并行。
+        val writeLock = if (ToolPolicy.classOf(canonical) == ToolClass.READ) {
+            null
+        } else {
+            writeLocks.computeIfAbsent(session.profileId) { kotlinx.coroutines.sync.Mutex() }
+        }
+        writeLock?.lock()
         var output: ToolOutput? = null
         try {
             val logDir = logDir(session.profileId, turn.id)
@@ -433,6 +466,7 @@ class DockerToolExecutor(
             return result
         } finally {
             output?.close()
+            writeLock?.unlock()
             semaphore.release()
         }
     }

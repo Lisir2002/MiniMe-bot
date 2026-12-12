@@ -11,6 +11,12 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
@@ -22,8 +28,22 @@ import java.util.UUID
 class CloudTaskService(
     private val store: SessionStore,
     private val events: EventStore,
+    /** 子代理定义目录：派发时按名字取定义，决定人格、工具面与模型。 */
+    private val agents: com.minibot.control.subagent.CloudAgentDefinitionService? = null,
+    /** 模型目录：定义里写死的模型名需要映射到本 profile 的模型绑定。 */
+    private val models: com.minibot.control.model.ModelService? = null,
 ) {
+    private val logger = org.slf4j.LoggerFactory.getLogger(CloudTaskService::class.java)
     private var sessions: SessionService? = null
+
+    private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+    private val scope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO,
+    )
+
+    /** 父会话 -> 待送达的子代理通知；合并后一次唤醒，避免每个子代理各起一轮模型。 */
+    private val pendingNotices = java.util.concurrent.ConcurrentHashMap<String, MutableList<String>>()
+    private val flushing = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     /** SessionService 依赖 TurnScheduler，而 TurnScheduler 又依赖工具执行器，故这里后置注入。 */
     fun attach(sessionService: SessionService) {
@@ -63,7 +83,8 @@ class CloudTaskService(
         runCatching { store.updateSubagentState(session.id, state) }
         if (state == "running") return
         val parent = session.parentSessionId?.let { runCatching { store.findSession(it) }.getOrNull() } ?: return
-        val excerpt = lastAssistant(session.id).take(2_000)
+        val excerpt = lastAssistant(session.id).take(EXCERPT_MAX_CHARS)
+        val changedFiles = changedFiles(session.id)
         events.append(
             sessionId = parent.id,
             turnId = null,
@@ -75,6 +96,7 @@ class CloudTaskService(
                 put("agent", session.subagentType ?: "")
                 put("state", state)
                 put("excerpt", excerpt)
+                putJsonArray("changedFiles") { changedFiles.forEach { add(it) } }
             }.toString(),
         )
         val text = buildString {
@@ -82,19 +104,117 @@ class CloudTaskService(
             append("子代理「").append(session.title).append("」")
             append(if (state == "completed") "已完成" else if (state == "failed") "执行失败" else "已停止")
             append("（id=").append(session.id).append("）。")
-            if (excerpt.isNotBlank()) append("\n\n结果摘要：\n").append(excerpt)
+            if (changedFiles.isNotEmpty()) {
+                append("\n\n改动文件：\n")
+                changedFiles.forEach { append("- ").append(it).append("\n") }
+            }
+            if (excerpt.isNotBlank()) append("\n结果摘要：\n").append(excerpt)
             append("\n\n可用 task(action=\"read\", id=\"").append(session.id).append("\") 读取完整最后输出。")
         }
-        runCatching {
-            sessions?.createTurn(
-                parent.id,
-                CreateTurnRequest(
-                    clientMessageId = "subagent-result-${session.id}-${turn.id}",
-                    content = text,
-                    skipTitleUpdate = true,
-                ),
-            )
+        enqueueNotice(parent.id, text)
+    }
+
+    /**
+     * 子代理完成通知先入队，等父会话闲置时合并成一条消息起一轮。
+     *
+     * 以前每条通知直接 createTurn：三个子代理同时完成就是三条轮次排队、跑三次模型；
+     * 父会话正在干活时还会把用户正在看的回合压在后面。合并后只跑一次，且不会插队。
+     */
+    private fun enqueueNotice(parentSessionId: String, text: String) {
+        val queue = pendingNotices.computeIfAbsent(parentSessionId) { mutableListOf() }
+        synchronized(queue) { queue.add(text) }
+        if (flushing.putIfAbsent(parentSessionId, true) != null) return
+        scope.launch {
+            try {
+                flushNotices(parentSessionId)
+            } finally {
+                flushing.remove(parentSessionId)
+            }
         }
+    }
+
+    private suspend fun flushNotices(parentSessionId: String) {
+        repeat(MAX_FLUSH_ROUNDS) {
+            val queue = pendingNotices[parentSessionId] ?: return
+            val batch = synchronized(queue) {
+                if (queue.isEmpty()) emptyList() else queue.toList().also { queue.clear() }
+            }
+            if (batch.isEmpty()) return
+            if (isBusy(parentSessionId)) {
+                // 父会话还在跑（或排队等审批）：先放回去，过几秒再看，别插队也别开新轮次。
+                synchronized(queue) { queue.addAll(0, batch) }
+                delay(FLUSH_RETRY_MS)
+                return@repeat
+            }
+            val prefix = if (batch.size == 1) {
+                NOTIFICATION_PREFIX
+            } else {
+                // 一次送达多条时明确说明是合并通知，模型才知道要一起看。
+                NOTIFICATION_PREFIX + "（本轮合并 " + batch.size + " 条子代理通知）"
+            }
+            runCatching {
+                sessions?.createTurn(
+                    parentSessionId,
+                    CreateTurnRequest(
+                        clientMessageId = "subagent-result-" + UUID.randomUUID(),
+                        content = prefix + "\n\n" + batch.joinToString("\n\n---\n\n"),
+                        skipTitleUpdate = true,
+                    ),
+                )
+            }.onFailure { logger.warn("唤醒父会话失败: {}", parentSessionId, it) }
+            return
+        }
+        logger.info("子代理通知等待父会话空闲超时，暂存待下次触发: {}", parentSessionId)
+    }
+
+    /** 父会话还有排队、运行或等待审批的轮次时视为忙。 */
+    private fun isBusy(sessionId: String): Boolean = runCatching {
+        store.listTurns(sessionId).any {
+            it.status == TurnStatus.QUEUED ||
+                it.status == TurnStatus.RUNNING ||
+                it.status == TurnStatus.WAITING_APPROVAL ||
+                it.status == TurnStatus.WAITING_RUNTIME
+        }
+    }.getOrDefault(false)
+
+    /**
+     * 子代理这次改过哪些文件：读它的事件流里 `tool.file_changed`（由回合执行器在写成功后追加）。
+     * 只取最近一段，长会话不必全量扫。
+     */
+    private fun changedFiles(sessionId: String): List<String> = runCatching {
+        val items = store.listEvents(sessionId, 0, EVENT_SCAN_LIMIT)
+        items.asReversed().asSequence()
+            .filter { it.type == "tool.file_changed" }
+            .mapNotNull { event ->
+                runCatching {
+                    json.parseToJsonElement(event.payloadJson).jsonObject["path"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+            }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(MAX_CHANGED_FILES)
+            .toList()
+            .reversed()
+    }.getOrDefault(emptyList())
+
+    /**
+     * 定义里写死的模型名映射到本 profile 的模型绑定：只有名字能对上（忽略大小写）才算命中。
+     * 跨端 provider 标识不同，所以不按 provider 匹配——对不上就继承父会话，避免派发时直接失败。
+     */
+    private fun bindingFor(
+        parent: SessionRecord,
+        definition: com.minibot.control.subagent.CloudAgentDefinition?,
+    ): String? {
+        val wanted = definition?.model?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val service = models ?: return null
+        return runCatching {
+            val byId = service.listDefinitions().associateBy { it.id }
+            service.listBindings(parent.profileId).firstOrNull { binding ->
+                byId[binding.modelDefinitionId]?.model.equals(wanted, ignoreCase = true)
+            }?.id
+        }.onFailure {
+            logger.warn("解析子代理定义模型失败: agent={}, model={}", definition.name, wanted, it)
+        }.getOrNull()
     }
 
     private fun create(parent: SessionRecord, request: SubagentRequest): String {
@@ -112,16 +232,30 @@ class CloudTaskService(
             throw ToolException("invalid_arguments", "prompt 或 tasks 不能为空")
         }
         if (inputs.size > MAX_BATCH) throw ToolException("invalid_arguments", "单次最多创建 $MAX_BATCH 个子代理")
+        // 名字写错就当场报错，别让调用方以为派出了一个定制代理、实际拿到的却是通用副本。
+        val definitions = inputs.map { input ->
+            val raw = input.agent?.trim()?.takeIf { it.isNotBlank() } ?: return@map null
+            agents?.find(parent.profileId, parent.workspaceId, raw)
+                ?: throw ToolException(
+                    "unknown_agent",
+                    "找不到子代理定义「$raw」；可用：" +
+                        (agents?.list(parent.profileId, parent.workspaceId)?.joinToString("、") { it.name }
+                            ?: "（未加载子代理目录）"),
+                    404,
+                )
+        }
         val created = mutableListOf<SessionRecord>()
         try {
-            inputs.forEach { input ->
+            inputs.forEachIndexed { index, input ->
                 val title = input.description.trim().ifBlank { input.prompt.lineSequence().firstOrNull()?.trim().orEmpty() }
                     .replace(Regex("\\s+"), " ").take(30).ifBlank { "子代理任务" }
+                val definition = definitions[index]
+                val binding = bindingFor(parent, definition) ?: parent.modelBindingId
                 val child = service.createSubagentSession(
                     parentSessionId = parent.id,
                     title = title,
-                    modelBindingId = parent.modelBindingId,
-                    subagentType = input.agent?.trim()?.takeIf { it.isNotBlank() },
+                    modelBindingId = binding,
+                    subagentType = definition?.name ?: input.agent?.trim()?.takeIf { it.isNotBlank() },
                 )
                 created += child
                 service.createTurn(
@@ -137,8 +271,12 @@ class CloudTaskService(
             created.forEach { runCatching { service.deleteSession(it.id) } }
             throw if (error is ToolException) error else ToolException("subagent_create_failed", error.message ?: "创建子代理失败", 500)
         }
-        val tierWarning = inputs.firstOrNull { it.tier != null }?.tier?.let {
-            "云端暂未配置子代理档位，已继承父会话模型。"
+        val pinned = definitions.filterNotNull().firstOrNull { !it.model.isNullOrBlank() }
+        val tierWarning = when {
+            pinned != null && inputs.any { it.tier != null } ->
+                "子代理定义「${pinned.name}」已锁定模型 ${pinned.model}，本次按定义执行，tier 参数未生效。"
+            inputs.any { it.tier != null } -> "云端暂未配置子代理档位，已继承父会话模型。"
+            else -> null
         }
         created.forEach { child ->
             // 派发成功就广播卡片事件，App 不必等子代理跑完才出现卡片。
@@ -332,5 +470,18 @@ class CloudTaskService(
     private companion object {
         const val MAX_BATCH = 5
         const val NOTIFICATION_PREFIX = "[系统通知 - 非用户输入]"
+
+        /** 结果摘要上限：够说清结论，又不至于让每条通知挤占父会话上下文。 */
+        const val EXCERPT_MAX_CHARS = 800
+
+        /** 改动文件最多列几个：再多对父代理无意义。 */
+        const val MAX_CHANGED_FILES = 8
+
+        /** 扫事件流取改动文件时只看最近这些条。 */
+        const val EVENT_SCAN_LIMIT = 400
+
+        /** 父会话忙时多久再看一次，以及最多等多少轮（约 2 分钟）。 */
+        const val FLUSH_RETRY_MS = 3_000L
+        const val MAX_FLUSH_ROUNDS = 40
     }
 }

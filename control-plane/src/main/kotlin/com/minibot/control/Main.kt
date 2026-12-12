@@ -131,6 +131,12 @@ fun main(args: Array<String>) {
         registryUsername = config.registryUsername,
         registryToken = config.registryToken,
     )
+    // 子代理定义目录：profile 的 ~/.minibot/agents 与工作区 .minibot/agents，与本地同一套文件约定。
+    val promptEnvironment = com.minibot.control.session.ContainerPromptEnvironment(
+        volumes = volumeManager,
+        workspaces = workspaceService,
+    )
+    val cloudAgents = com.minibot.control.subagent.CloudAgentDefinitionService(promptEnvironment)
     val modelStore = JdbcModelStore(database.dataSource)
     val modelService = ModelService(
         store = modelStore,
@@ -142,7 +148,12 @@ fun main(args: Array<String>) {
     val sessionStore = JdbcSessionStore(database.dataSource)
     val eventHub = EventHub()
     val eventStore = EventStore(sessionStore, eventHub)
-    val taskService = com.minibot.control.tool.CloudTaskService(sessionStore, eventStore)
+    val taskService = com.minibot.control.tool.CloudTaskService(
+        store = sessionStore,
+        events = eventStore,
+        agents = cloudAgents,
+        models = modelService,
+    )
     val browserBaseUrl = System.getenv("MINIBOT_BROWSER_URL")?.trim().orEmpty()
     val serverBrowser = if (browserBaseUrl.isBlank()) {
         null
@@ -168,16 +179,13 @@ fun main(args: Array<String>) {
         workspaceService,
         workspaceContainers,
     )
-    val promptEnvironment = com.minibot.control.session.ContainerPromptEnvironment(
-        volumes = volumeManager,
-        workspaces = workspaceService,
-    )
     val cloudSkills = com.minibot.control.tool.CloudSkillService(promptEnvironment)
     val cloudPromptStore = com.minibot.control.session.CloudPromptStore(promptEnvironment)
     val cloudPromptService = com.minibot.control.session.CloudPromptService(
         catalog = com.minibot.control.session.CloudPromptCatalog(promptEnvironment),
         skills = cloudSkills,
         memories = memoryService,
+        agents = cloudAgents,
     )
     val interactionService = com.minibot.control.tool.CloudInteractionService(
         store = interactionStore,
@@ -207,6 +215,7 @@ fun main(args: Array<String>) {
         workspaces = workspaceService,
         workspaceContainers = workspaceContainers,
         skills = cloudSkills,
+        agentDefinitions = cloudAgents,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,
@@ -232,6 +241,7 @@ fun main(args: Array<String>) {
             memories = memoryService,
             compactor = contextCompactor,
             prompts = cloudPromptService,
+            agentDefinitions = cloudAgents,
         ),
         // 并发上限不写死：按当前可用内存与排队中最贵的容器档位现算，见 TurnCapacityPlanner。
         containerMemoryMb = { profileId ->

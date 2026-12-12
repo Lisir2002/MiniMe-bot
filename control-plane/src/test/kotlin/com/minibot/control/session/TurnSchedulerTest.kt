@@ -44,6 +44,37 @@ class TurnSchedulerTest {
     }
 
     @Test
+    fun `parent and subagent in the same workspace run in parallel`() = runBlocking {
+        // 父子同容器：以前按工作区加锁，子代理必须等父回合跑完，等于串行接力。
+        // 现在互斥降到会话级，同一瞬间应该能有两个轮次在跑。
+        val store = FakeSessionStore()
+        val parent = store.createSession("profile-1", "workspace-1", "Parent")
+        val child = store.createSubagentSession("profile-1", "workspace-1", "Child", null, parent.id, "reviewer")
+        val parentTurn = store.createTurn(parent.id, "client-1", "do it", "{}").turn
+        val childTurn = store.createTurn(child.id, "client-2", "help", "{}").turn
+        val events = EventStore(store, EventHub())
+        val containers = FakeContainerService()
+        val bothStarted = CompletableDeferred<Unit>()
+        val started = AtomicInteger(0)
+        val executor = object : TurnExecutor {
+            override suspend fun execute(turn: TurnRecord, session: SessionRecord) {
+                if (started.incrementAndGet() == 2) bothStarted.complete(Unit)
+                withTimeout(3_000) { bothStarted.await() }
+            }
+        }
+        val scheduler = TurnScheduler(store, events, containers, executor, maxConcurrentTurns = 2, capacityPlanner = plannerWithRoom(2))
+        try {
+            scheduler.start()
+            withTimeout(3_000) { bothStarted.await() }
+            waitForStatus(store, parentTurn.id, TurnStatus.COMPLETED)
+            waitForStatus(store, childTurn.id, TurnStatus.COMPLETED)
+            assertEquals(2, started.get())
+        } finally {
+            scheduler.close()
+        }
+    }
+
+    @Test
     fun `different sessions can run concurrently`() = runBlocking {
         val store = FakeSessionStore()
         val firstSession = store.createSession("profile-1", "workspace-1", "One")

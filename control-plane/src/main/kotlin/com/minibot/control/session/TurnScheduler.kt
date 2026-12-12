@@ -57,8 +57,14 @@ class TurnScheduler(
     }
     private val workers = ConcurrentHashMap<String, Channel<String>>()
     private val gate = DynamicTurnGate(maxConcurrentTurns.coerceIn(1, 8))
-    /** 同一工作区同时只跑一轮：并发写同一份工作区没有意义，还会互相踩文件。 */
-    private val profileLocks = ConcurrentHashMap<String, Mutex>()
+    /**
+     * 同一会话同时只跑一轮：一句话没答完又插一句，模型会互相看到半成品上下文。
+     *
+     * 原先这把锁按工作区（profile）加，父子会话与兄弟子代理同容器，结果子代理必须等父回合
+     * 跑完才能开工，"并行派发"实际是串行接力。现在把互斥降到会话级，同容器的写操作改由
+     * 执行器里的容器级写锁热区保护，读与模型调用可以真正并行。
+     */
+    private val sessionLocks = ConcurrentHashMap<String, Mutex>()
 
     /** 启动时从「上次没跑完」恢复的轮次；这些轮次进场前要先确认容器里的命令是否已经结束。 */
     private val resumedTurns = ConcurrentHashMap.newKeySet<String>()
@@ -161,8 +167,8 @@ class TurnScheduler(
             fail(turn, "session_not_found", "Session not found", null)
             return
         }
-        val lock = profileLocks.computeIfAbsent(session.profileId) { Mutex() }
-        // 先占工作区再占并发名额：等工作区空出来的时间不该算进并发，否则一排队就把名额占死了。
+        val lock = sessionLocks.computeIfAbsent(session.id) { Mutex() }
+        // 先占会话再占并发名额：等同一会话上一轮结束的时间不该算进并发，否则一排队就把名额占死了。
         lock.withLock {
             val guard = resumeGuard
             if (guard != null && resumedTurns.contains(turn.id)) {
