@@ -56,15 +56,21 @@ class VolumeManager(private val dataDir: Path) {
     /** 列出磁盘上真实存在的 profile 卷目录；用于和库里的记录对账，找出没人认领的目录。 */
     fun listProfileIds(): Set<String> {
         if (!Files.isDirectory(volumesRoot)) return emptySet()
-        return runCatching {
-            Files.list(volumesRoot).use { stream ->
-                stream.filter { Files.isDirectory(it) }
-                    .map { it.fileName.toString() }
-                    .filter { it != ORPHAN_DIR && runCatching { UUID.fromString(it) }.isSuccess }
-                    .toList()
-                    .toSet()
+        val found = mutableSetOf<String>()
+        // 用目录流逐个判断，不依赖 Stream 的类型推断：这里的元素类型在部分 JDK/Kotlin 组合下
+        // 会被推成 File 而不是 Path，编译期就会报错。
+        runCatching {
+            Files.newDirectoryStream(volumesRoot).use { entries ->
+                for (entry in entries) {
+                    if (!Files.isDirectory(entry)) continue
+                    val name = entry.fileName.toString()
+                    if (name == ORPHAN_DIR) continue
+                    if (runCatching { UUID.fromString(name) }.isFailure) continue
+                    found += name
+                }
             }
-        }.getOrDefault(emptySet())
+        }
+        return found
     }
 
     /**
@@ -87,17 +93,17 @@ class VolumeManager(private val dataDir: Path) {
         if (!Files.isDirectory(root)) return 0
         var removed = 0
         runCatching {
-            Files.list(root).use { stream ->
-                stream.filter { Files.isDirectory(it) }
-                    .filter { Files.getLastModifiedTime(it).toMillis() < olderThanMillis }
-                    .forEach { directory ->
-                        runCatching {
-                            Files.walk(directory).use { paths ->
-                                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
-                            }
-                            removed += 1
+            Files.newDirectoryStream(root).use { entries ->
+                for (directory in entries) {
+                    if (!Files.isDirectory(directory)) continue
+                    if (Files.getLastModifiedTime(directory).toMillis() >= olderThanMillis) continue
+                    val ok = runCatching {
+                        Files.walk(directory).use { paths ->
+                            paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
                         }
-                    }
+                    }.isSuccess
+                    if (ok) removed += 1
+                }
             }
         }
         return removed
