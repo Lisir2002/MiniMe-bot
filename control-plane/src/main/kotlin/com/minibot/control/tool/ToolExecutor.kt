@@ -403,106 +403,89 @@ class DockerToolExecutor(
         }
         val containerId = workspaceContainer.containerId
 
-        // 写前版本校验：模型读到的内容如果已经被别的会话或用户改过，先让它重读，而不是直接覆盖。
-        if (canonical == ToolPolicy.FS_WRITE) {
-            val target = request.filePath
-            val recorded = fileVersions.get(session.id, target)
-            if (target != null && recorded != null) {
-                val current = fingerprintOf(containerId, target, workspaceContainer.user)
-                if (current != null && current != recorded) {
-                    logger.warn(
-                        "拒绝过期写: session={} path={} recorded={} current={}",
-                        session.id, target, recorded, current,
-                    )
-                    val result = failedResult(request.callId, startedAt, "stale_file").copy(
-                        stderrPreview = "文件在你读取之后被改动过：$target。请重新 readFile 拿到最新内容后再写。",
-                    )
-                    events.append(
-                        sessionId = session.id,
-                        turnId = turn.id,
-                        messageId = null,
-                        type = "tool.failed",
-                        payloadJson = failurePayload(request, result),
-                    )
-                    return result
-                }
-            }
-        }
-
         val semaphore = permits.computeIfAbsent(session.profileId) {
             Semaphore(maxExecPerContainer)
         }
         semaphore.acquire()
-        // 写类工具与命令再抢一次容器级写锁；读操作不抢，保持并行。
-        val writeLock = if (ToolPolicy.classOf(canonical) == ToolClass.READ) {
-            null
-        } else {
-            writeLocks.computeIfAbsent(session.profileId) { kotlinx.coroutines.sync.Mutex() }
-        }
-        writeLock?.lock()
-        var output: ToolOutput? = null
         try {
-            val logDir = logDir(session.profileId, turn.id)
-            output = ToolOutput(
-                events = events,
-                sessionId = session.id,
-                turnId = turn.id,
-                callId = request.callId,
-                logDir = logDir,
-            )
-            // 工作区容器只挂当前工作区卷；容器内 root 也看不到兄弟工作区。
-            val execResult = engine.exec(
-                containerId = containerId,
-                command = request.command,
-                cwd = request.cwd ?: session.workspacePath ?: "/workspace",
-                timeoutMs = timeoutMs,
-                user = workspaceContainer.user,
-                turnTag = turn.id,
-                onChunk = { stream, chunk ->
-                    output.accept(stream, chunk)
-                },
-            )
-            output.flushAll()
-            // 读成功记下指纹，写成功刷新指纹：前者建立比对基线，后者避免同会话连续写被自己判成冲突。
-            if (execResult.exitCode == 0 && request.filePath != null &&
-                (canonical == ToolPolicy.FS_READ || canonical == ToolPolicy.FS_WRITE)
-            ) {
-                fingerprintOf(containerId, request.filePath, workspaceContainer.user)
-                    ?.let { fileVersions.record(session.id, request.filePath, it) }
+            // 写类工具与命令再抢一次容器级写锁；读操作不抢，保持并行。
+            val writeLock = if (ToolPolicy.classOf(canonical) == ToolClass.READ) {
+                null
+            } else {
+                writeLocks.computeIfAbsent(session.profileId) { kotlinx.coroutines.sync.Mutex() }
             }
-            val result = ToolResult(
-                callId = request.callId,
-                exitCode = execResult.exitCode,
-                durationMs = execResult.durationMs,
-                stdoutPreview = output.stdoutPreview,
-                stderrPreview = output.stderrPreview,
-                truncated = output.truncated,
-                outputRef = output.outputRef,
-                timedOut = execResult.timedOut,
-                errorCode = if (execResult.timedOut) "tool_timeout" else if (execResult.exitCode == 0) null else "tool_exit_nonzero",
-            )
-            events.append(
-                sessionId = session.id,
-                turnId = turn.id,
-                messageId = null,
-                type = if (result.errorCode == null) "tool.completed" else "tool.failed",
-                payloadJson = resultPayload(request, result),
-            )
-            return result
-        } catch (error: Exception) {
-            output?.flushAll()
-            val result = failedResult(request.callId, startedAt, "tool_execution_failed")
-            events.append(
-                sessionId = session.id,
-                turnId = turn.id,
-                messageId = null,
-                type = "tool.failed",
-                payloadJson = failurePayload(request, result),
-            )
-            return result
+            writeLock?.lock()
+            var output: ToolOutput? = null
+            try {
+                // 版本校验放在写锁内：校验与写入之间不能再插入同容器其他写，否则两个写会双双通过比对。
+                if (canonical == ToolPolicy.FS_WRITE) {
+                    staleWriteGuard(turn, session, request, containerId, workspaceContainer.user, startedAt)
+                        ?.let { return it }
+                }
+                val logDir = logDir(session.profileId, turn.id)
+                output = ToolOutput(
+                    events = events,
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    callId = request.callId,
+                    logDir = logDir,
+                )
+                // 工作区容器只挂当前工作区卷；容器内 root 也看不到兄弟工作区。
+                val execResult = engine.exec(
+                    containerId = containerId,
+                    command = request.command,
+                    cwd = request.cwd ?: session.workspacePath ?: "/workspace",
+                    timeoutMs = timeoutMs,
+                    user = workspaceContainer.user,
+                    turnTag = turn.id,
+                    onChunk = { stream, chunk ->
+                        output.accept(stream, chunk)
+                    },
+                )
+                output.flushAll()
+                // 读成功记下指纹，写成功刷新指纹：前者建立比对基线，后者避免同会话连续写被自己判成冲突。
+                if (execResult.exitCode == 0 && request.filePath != null &&
+                    (canonical == ToolPolicy.FS_READ || canonical == ToolPolicy.FS_WRITE)
+                ) {
+                    refreshFingerprint(session, request.filePath, containerId, workspaceContainer.user)
+                }
+                val result = ToolResult(
+                    callId = request.callId,
+                    exitCode = execResult.exitCode,
+                    durationMs = execResult.durationMs,
+                    stdoutPreview = output.stdoutPreview,
+                    stderrPreview = output.stderrPreview,
+                    truncated = output.truncated,
+                    outputRef = output.outputRef,
+                    timedOut = execResult.timedOut,
+                    errorCode = if (execResult.timedOut) "tool_timeout" else if (execResult.exitCode == 0) null else "tool_exit_nonzero",
+                )
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = if (result.errorCode == null) "tool.completed" else "tool.failed",
+                    payloadJson = resultPayload(request, result),
+                )
+                return result
+            } catch (error: Exception) {
+                output?.flushAll()
+                val result = failedResult(request.callId, startedAt, "tool_execution_failed")
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "tool.failed",
+                    payloadJson = failurePayload(request, result),
+                )
+                return result
+            } finally {
+                output?.close()
+                writeLock?.unlock()
+            }
         } finally {
-            output?.close()
-            writeLock?.unlock()
+            // 名额必须无条件归还：轮次被取消时等锁会抛 CancellationException，
+            // 漏掉这一层，该容器的并发名额会被永久吃掉。
             semaphore.release()
         }
     }
@@ -1052,7 +1035,7 @@ class DockerToolExecutor(
         }
     }
 
-    private fun executeFileEdit(
+    private suspend fun executeFileEdit(
         turn: TurnRecord,
         session: SessionRecord,
         request: ToolRequest,
@@ -1082,54 +1065,82 @@ class DockerToolExecutor(
             )
             return result
         }
-        return try {
-            val files = containerFiles ?: throw ToolException("file_service_unavailable", "File service is unavailable")
-            val outcome = files.edit(
-                profileId = session.profileId,
-                workspaceId = workspaceId,
-                path = edit.path,
-                edits = edit.edits.map { TextEdit(it.oldString, it.newString, it.replaceAll) }
-                    .map { it.oldString to (it.newString to it.replaceAll) },
-            )
-            val text = "edited ${outcome.path} (${outcome.replacements} replacements, " +
-                "${outcome.totalLines} lines, +${outcome.addedLines}/-${outcome.removedLines})"
-            val result = ToolResult(
-                callId = request.callId,
-                exitCode = 0,
-                durationMs = System.currentTimeMillis() - startedAt,
-                stdoutPreview = text,
-                stderrPreview = "",
-                truncated = false,
-                outputRef = null,
-            )
-            events.append(
-                sessionId = session.id,
-                turnId = turn.id,
-                messageId = null,
-                type = "tool.completed",
-                payloadJson = resultPayload(request, result),
-            )
-            result
-        } catch (error: ContainerException) {
-            val result = failedResult(request.callId, startedAt, error.error.code)
-            events.append(
-                sessionId = session.id,
-                turnId = turn.id,
-                messageId = null,
-                type = "tool.failed",
-                payloadJson = failurePayload(request, result),
-            )
-            result
-        } catch (error: Exception) {
-            val result = failedResult(request.callId, startedAt, "tool_execution_failed")
-            events.append(
-                sessionId = session.id,
-                turnId = turn.id,
-                messageId = null,
-                type = "tool.failed",
-                payloadJson = failurePayload(request, result),
-            )
-            result
+        // 编辑也走容器级写锁与版本校验：并行放开后 edit 与 write 必须排在同一条队列上，
+        // 否则「读到的内容」与「实际改的内容」之间会插进另一个写。
+        val semaphore = permits.computeIfAbsent(session.profileId) {
+            Semaphore(maxExecPerContainer)
+        }
+        semaphore.acquire()
+        try {
+            val writeLock = writeLocks.computeIfAbsent(session.profileId) { kotlinx.coroutines.sync.Mutex() }
+            writeLock.lock()
+            try {
+                // 取容器只为算指纹；取不到就跳过校验，让编辑本身的错误如实报出。
+                val handle = runCatching {
+                    workspaceContainers?.ensureRunning(session.profileId, workspaceId)
+                }.getOrNull()
+                if (handle != null) {
+                    staleWriteGuard(turn, session, request, handle.containerId, handle.user, startedAt)
+                        ?.let { return it }
+                }
+                val files = containerFiles ?: throw ToolException("file_service_unavailable", "File service is unavailable")
+                val outcome = files.edit(
+                    profileId = session.profileId,
+                    workspaceId = workspaceId,
+                    path = edit.path,
+                    edits = edit.edits.map { TextEdit(it.oldString, it.newString, it.replaceAll) }
+                        .map { it.oldString to (it.newString to it.replaceAll) },
+                )
+                // 编辑成功后刷新指纹，与 writeFile 一致：否则同会话连续编辑会被自己上一次的基线判成冲突。
+                if (handle != null) {
+                    refreshFingerprint(session, request.filePath, handle.containerId, handle.user)
+                }
+                // 回报容器内绝对路径：编辑结果里的相对路径容易被模型当成根目录下的同名文件。
+                val shownPath = request.filePath ?: outcome.path
+                val text = "edited $shownPath (${outcome.replacements} replacements, " +
+                    "${outcome.totalLines} lines, +${outcome.addedLines}/-${outcome.removedLines})"
+                val result = ToolResult(
+                    callId = request.callId,
+                    exitCode = 0,
+                    durationMs = System.currentTimeMillis() - startedAt,
+                    stdoutPreview = text,
+                    stderrPreview = "",
+                    truncated = false,
+                    outputRef = null,
+                )
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "tool.completed",
+                    payloadJson = resultPayload(request, result),
+                )
+                return result
+            } catch (error: ContainerException) {
+                val result = failedResult(request.callId, startedAt, error.error.code)
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "tool.failed",
+                    payloadJson = failurePayload(request, result),
+                )
+                return result
+            } catch (error: Exception) {
+                val result = failedResult(request.callId, startedAt, "tool_execution_failed")
+                events.append(
+                    sessionId = session.id,
+                    turnId = turn.id,
+                    messageId = null,
+                    type = "tool.failed",
+                    payloadJson = failurePayload(request, result),
+                )
+                return result
+            } finally {
+                writeLock.unlock()
+            }
+        } finally {
+            semaphore.release()
         }
     }
 
@@ -1211,6 +1222,53 @@ class DockerToolExecutor(
             val text = String(buffer.toByteArray(), Charsets.UTF_8).trim()
             text.takeIf { result.exitCode == 0 && it.isNotEmpty() }
         }.getOrNull()
+
+    /**
+     * 写前版本校验：模型读到的内容如果已经被别的会话或用户改过，先让它重读，而不是直接覆盖。
+     *
+     * 只对「本会话读过、且读后文件确实变了」的情况拦截；没读过就不设门槛，
+     * 新建文件、宿主侧从未记录过的路径都照常放行。
+     * 返回非 null 表示应当中止，把这个失败结果直接交回模型。
+     */
+    private suspend fun staleWriteGuard(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        containerId: String,
+        user: String?,
+        startedAt: Long,
+    ): ToolResult? {
+        val target = request.filePath ?: return null
+        val recorded = fileVersions.get(session.id, target) ?: return null
+        val current = fingerprintOf(containerId, target, user) ?: return null
+        if (current == recorded) return null
+        logger.warn(
+            "拒绝过期写: session={} path={} recorded={} current={}",
+            session.id, target, recorded, current,
+        )
+        val result = failedResult(request.callId, startedAt, "stale_file").copy(
+            stderrPreview = "文件在你读取之后被改动过：$target。请重新 readFile 拿到最新内容后再写。",
+        )
+        events.append(
+            sessionId = session.id,
+            turnId = turn.id,
+            messageId = null,
+            type = "tool.failed",
+            payloadJson = failurePayload(request, result),
+        )
+        return result
+    }
+
+    /** 写入成功后刷新指纹，让同会话的下一次写以最新内容为基线。 */
+    private suspend fun refreshFingerprint(
+        session: SessionRecord,
+        path: String?,
+        containerId: String,
+        user: String?,
+    ) {
+        if (path == null) return
+        fingerprintOf(containerId, path, user)?.let { fileVersions.record(session.id, path, it) }
+    }
 
     private fun failedResult(callId: String, startedAt: Long, code: String): ToolResult {
         return ToolResult(

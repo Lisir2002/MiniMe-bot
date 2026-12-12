@@ -232,6 +232,8 @@ class ToolCallParserTest {
         assertEquals(1, request.fileEdit?.edits?.size)
         assertEquals(true, request.fileEdit?.edits?.first()?.replaceAll)
         assertEquals("editFile /workspace/app/Main.kt", request.command)
+        // 编辑与写入共用同一套版本校验，必须带上容器内绝对路径才能比对指纹。
+        assertEquals("/workspace/app/Main.kt", request.filePath)
     }
 
     @Test
