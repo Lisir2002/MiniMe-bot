@@ -208,6 +208,8 @@ interface DockerEngine {
         cwd: String?,
         timeoutMs: Long,
         user: String? = null,
+        /** 轮次标记：会在容器里留下 pidfile，供重启后判断命令是否仍在执行。 */
+        turnTag: String? = null,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult
 

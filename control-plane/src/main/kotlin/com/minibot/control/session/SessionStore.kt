@@ -68,6 +68,9 @@ interface SessionStore {
 
     fun listQueuedTurns(): List<TurnRecord>
 
+    /** 全服务器正在执行的轮次数（RUNNING / WAITING_RUNTIME），用于排队提示。 */
+    fun countActiveTurns(): Int
+
     fun listTurns(sessionId: String): List<TurnRecord>
 
     fun updateTurnStatus(

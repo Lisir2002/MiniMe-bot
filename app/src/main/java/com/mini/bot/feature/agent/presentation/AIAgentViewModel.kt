@@ -2813,6 +2813,26 @@ class AIAgentViewModel @Inject constructor(
     private val _cloudSessions = MutableStateFlow<List<CloudSessionSummary>>(emptyList())
     val cloudSessions: StateFlow<List<CloudSessionSummary>> = _cloudSessions.asStateFlow()
 
+    /**
+     * 当前云会话的排队位次。
+     *
+     * 服务端快照里的会话不带队列信息，位次来自列表接口（侧边栏和聊天页共用同一份轮询结果）。
+     */
+    val cloudQueueInfo: StateFlow<com.mini.bot.feature.cloud.data.CloudQueueInfo?> = combine(
+        cloudState,
+        _cloudSessions,
+    ) { cloud, sessions ->
+        val id = cloud.session?.id ?: return@combine null
+        val summary = sessions.firstOrNull { it.id == id } ?: return@combine null
+        summary.queuePosition?.let { position ->
+            com.mini.bot.feature.cloud.data.CloudQueueInfo(
+                position = position,
+                total = summary.queueTotal,
+                activeTurns = summary.activeTurns,
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
     private val _cloudContainers = MutableStateFlow<List<CloudContainer>>(emptyList())
     val cloudContainers: StateFlow<List<CloudContainer>> = _cloudContainers.asStateFlow()
 

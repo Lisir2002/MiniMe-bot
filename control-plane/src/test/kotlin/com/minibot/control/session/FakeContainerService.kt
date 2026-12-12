@@ -38,6 +38,8 @@ class FakeContainerService : ContainerService {
 
     override fun pauseIdle(profileId: String, idleSince: String): Boolean = false
 
+    override fun isTurnExecAlive(profileId: String, turnId: String): Boolean = false
+
     override fun setPinned(profileId: String, pinned: Boolean): ContainerSummary = summary(profileId)
 
     override fun reconcile() = Unit

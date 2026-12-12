@@ -460,6 +460,18 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         }
     }
 
+    override fun countActiveTurns(): Int {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                "SELECT count(*) FROM turns WHERE status IN ('RUNNING', 'WAITING_RUNTIME')",
+            ).use { statement ->
+                statement.executeQuery().use { result ->
+                    return if (result.next()) result.getInt(1) else 0
+                }
+            }
+        }
+    }
+
     override fun listQueuedTurns(): List<TurnRecord> {
         dataSource.connection.use { connection ->
             connection.prepareStatement(

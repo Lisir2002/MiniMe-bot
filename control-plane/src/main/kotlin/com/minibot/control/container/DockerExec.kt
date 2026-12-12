@@ -14,11 +14,21 @@ internal fun DockerClient.execInContainer(
     cwd: String?,
     timeoutMs: Long,
     user: String? = null,
+    turnTag: String? = null,
     onChunk: (stream: String, chunk: ByteArray) -> Unit,
 ): DockerExecResult {
     val startedAt = System.currentTimeMillis()
-    val pidFile = "/tmp/minibot-exec-${UUID.randomUUID()}.pid"
-    val inner = "umask 0002; echo \$\$ > ${shellQuote(pidFile)}; exec sh -lc ${shellQuote(command)}"
+    // 带轮次标记的 pidfile 留到命令结束之后：控制面重启时靠它判断"这条命令是不是还在跑"，
+    // 避免 requeue 之后把 git push、rm 这类命令再执行一遍。
+    val pidFile = if (turnTag != null) {
+        "/tmp/minibot-exec/${shellQuote(turnTag)}.pid"
+    } else {
+        "/tmp/minibot-exec-${UUID.randomUUID()}.pid"
+    }
+    // 记录 pid 与该进程的启动时刻：容器内 pid 会复用，只比对 pid 会把后来者误认成原命令。
+    val inner = "umask 0002; mkdir -p /tmp/minibot-exec 2>/dev/null; " +
+        "echo \$\$ \$(stat -c %Y /proc/\$\$ 2>/dev/null || echo 0) > ${shellQuote(pidFile)}; " +
+        "exec sh -lc ${shellQuote(command)}"
 
     // Run the command as the exec shell itself so its pid is also the process
     // group leader. `setsid` may fork and exit immediately, which closes the

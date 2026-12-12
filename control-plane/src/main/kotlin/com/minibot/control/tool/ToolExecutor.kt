@@ -335,6 +335,7 @@ class DockerToolExecutor(
                 cwd = request.cwd ?: session.workspacePath ?: "/workspace",
                 timeoutMs = timeoutMs,
                 user = workspaceContainer.user,
+                turnTag = turn.id,
                 onChunk = { stream, chunk ->
                     output.accept(stream, chunk)
                 },

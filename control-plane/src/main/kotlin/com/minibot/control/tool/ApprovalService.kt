@@ -29,6 +29,8 @@ class ApprovalService(
     private val parentOf: ((String) -> String?)? = null,
 ) : AutoCloseable {
     private val waiters = java.util.concurrent.ConcurrentHashMap<String, CompletableDeferred<ApprovalStatus>>()
+    /** 不阻塞执行的审批（工具直接返回 pending）：结算后回调一次，由同步循环统一驱动。 */
+    private val monitors = java.util.concurrent.ConcurrentHashMap<String, (ApprovalRecord) -> Unit>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
     private val json = Json { ignoreUnknownKeys = true }
@@ -80,23 +82,10 @@ class ApprovalService(
         store.find(approval.id)?.takeIf { it.status != ApprovalStatus.PENDING }?.let {
             deferred.complete(it.status)
         }
-        // 多实例部署时审批可能由另一台实例写入，这里同步轮询数据库，避免只靠本进程内存唤醒。
-        val poll = scope.launch {
-            while (isActive && !deferred.isCompleted) {
-                delay(APPROVAL_POLL_MS)
-                runCatching { store.find(approval.id) }.getOrNull()?.let { latest ->
-                    if (latest.status != ApprovalStatus.PENDING) {
-                        logger.info("Approval {} resolved by DB status={}", approval.id, latest.status)
-                        deferred.complete(latest.status)
-                        onResolved?.invoke(latest)
-                    }
-                }
-            }
-        }
+        // 跨实例的结算由同步循环统一发现：单次 listPending 覆盖所有待批，避免每个审批各开一条轮询。
         val decided = withTimeoutOrNull(timeoutMs) {
             deferred.await()
         }
-        poll.cancel()
         waiters.remove(approval.id)
         val finalRecord = if (decided == null) {
             store.markExpired(approval.id) ?: store.find(approval.id) ?: approval
@@ -109,18 +98,31 @@ class ApprovalService(
         return finalRecord
     }
 
-    /** 不阻塞执行的审批（工具返回 pending，等外部决定）也要监听数据库，避免多实例/重启后无人唤醒。 */
+    /** 不阻塞执行的审批（工具返回 pending，等外部决定）也要能被发现，交给同步循环统一唤醒。 */
     private fun monitorDecision(approval: ApprovalRecord) {
-        scope.launch {
-            while (isActive) {
-                delay(APPROVAL_POLL_MS)
-                val latest = runCatching { store.find(approval.id) }.getOrNull() ?: continue
-                if (latest.status != ApprovalStatus.PENDING) {
-                    logger.info("Approval {} resolved outside waiter status={}", approval.id, latest.status)
-                    onResolved?.invoke(latest)
-                    return@launch
-                }
-            }
+        monitors[approval.id] = { latest ->
+            logger.info("Approval {} resolved outside waiter status={}", approval.id, latest.status)
+            onResolved?.invoke(latest)
+        }
+    }
+
+    /**
+     * 一次查询把"还在等决定的审批"全部取回，再和本地关注清单比对，找出已经结算的。
+     *
+     * 以前是每个审批一条协程、每 500ms 单查一次；N 个审批就是 2N QPS，而绝大多数时候答案是"没变"。
+     * 现在无论挂起多少审批，数据库压力恒为每秒一次。
+     */
+    private fun syncSettled() {
+        val watched = waiters.keys + monitors.keys
+        if (watched.isEmpty()) return
+        val pending = runCatching { store.listPending().map { it.id }.toSet() }.getOrNull() ?: return
+        val settled = watched.filterNot { it in pending }
+        if (settled.isEmpty()) return
+        settled.forEach { id ->
+            val latest = runCatching { store.find(id) }.getOrNull() ?: return@forEach
+            if (latest.status == ApprovalStatus.PENDING) return@forEach
+            waiters.remove(id)?.complete(latest.status)
+            monitors.remove(id)?.invoke(latest)
         }
     }
 
@@ -135,6 +137,12 @@ class ApprovalService(
             while (isActive) {
                 delay(EXPIRE_INTERVAL_MS)
                 runCatching { expireDue() }
+            }
+        }
+        scope.launch {
+            while (isActive) {
+                delay(APPROVAL_SYNC_MS)
+                runCatching { syncSettled() }
             }
         }
     }
@@ -153,6 +161,7 @@ class ApprovalService(
     }
 
     override fun close() {
+        monitors.clear()
         scope.cancel()
     }
 
@@ -180,6 +189,8 @@ class ApprovalService(
                 payloadJson = payload,
             )
         }
+        // 本实例已经结算并通知过，摘掉注册，避免同步循环再回调一次。
+        monitors.remove(approval.id)
         onResolved?.invoke(approval)
     }
 
@@ -221,4 +232,5 @@ class ApprovalService(
 }
 
 private const val EXPIRE_INTERVAL_MS = 15_000L
-private const val APPROVAL_POLL_MS = 500L
+/** 同步本地关注的审批状态；秒级足够，用户在手机上点完到界面刷新本来就不止 1 秒。 */
+private const val APPROVAL_SYNC_MS = 1_000L

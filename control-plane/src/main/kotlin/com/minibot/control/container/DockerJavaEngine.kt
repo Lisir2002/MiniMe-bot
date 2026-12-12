@@ -227,13 +227,14 @@ class DockerJavaEngine(
         cwd: String?,
         timeoutMs: Long,
         user: String?,
+        turnTag: String?,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult {
         return try {
             // 统一 umask：容器内以 root 写入的文件默认 644，宿主控制面（minibot 组）改不动，
             // 设置页编辑模型装好的技能就会报没权限。组写位让两边都能读写同一份文件。
             val wrapped = "umask 002 2>/dev/null; $command"
-            client.execInContainer(containerId, wrapped, cwd, timeoutMs, user, onChunk)
+            client.execInContainer(containerId, wrapped, cwd, timeoutMs, user, turnTag, onChunk)
         } catch (error: Exception) {
             throw DockerEngineException("Failed to execute command in $containerId", error)
         }

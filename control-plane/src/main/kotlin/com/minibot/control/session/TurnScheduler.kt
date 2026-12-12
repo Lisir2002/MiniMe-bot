@@ -17,8 +17,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.slf4j.LoggerFactory
@@ -39,7 +39,13 @@ class TurnScheduler(
     private val events: EventStore,
     private val containers: ContainerService,
     private val executor: TurnExecutor,
+    /** 上限兜底：真正放行几个由 [capacityPlanner] 按当前内存水位算。 */
     maxConcurrentTurns: Int = 4,
+    private val capacityPlanner: TurnCapacityPlanner = TurnCapacityPlanner(maxTurnsCap = maxConcurrentTurns),
+    /** 查询某个工作区容器配置的内存上限；拿不到时按默认档位估算。 */
+    private val containerMemoryMb: ((String) -> Long?)? = null,
+    /** 恢复轮次前的守卫：返回 true 表示上一条命令还在容器里跑，本轮先不动。 */
+    private val resumeGuard: (suspend (TurnRecord, SessionRecord) -> Boolean)? = null,
 ) : AutoCloseable, TurnEnqueuer, TurnCanceller {
     private val logger = LoggerFactory.getLogger(TurnScheduler::class.java)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -50,7 +56,20 @@ class TurnScheduler(
         append(runCatching { ProcessHandle.current().pid() }.getOrDefault(0L))
     }
     private val workers = ConcurrentHashMap<String, Channel<String>>()
-    private val semaphore = Semaphore(maxConcurrentTurns)
+    private val gate = DynamicTurnGate(maxConcurrentTurns.coerceIn(1, 8))
+    /** 同一工作区同时只跑一轮：并发写同一份工作区没有意义，还会互相踩文件。 */
+    private val profileLocks = ConcurrentHashMap<String, Mutex>()
+
+    /** 启动时从「上次没跑完」恢复的轮次；这些轮次进场前要先确认容器里的命令是否已经结束。 */
+    private val resumedTurns = ConcurrentHashMap.newKeySet<String>()
+    /** 恢复轮次的探测次数，用于给自动重试设上限。 */
+    private val resumeProbeCounts = ConcurrentHashMap<String, Int>()
+
+    @Volatile
+    private var lastCapacity: TurnCapacity? = null
+
+    /** 最近一次的容量判定，供管理接口展示"为什么现在只放行 1 轮"。 */
+    val capacity: TurnCapacity? get() = lastCapacity
     private val started = AtomicBoolean(false)
     private val runningJobs = ConcurrentHashMap<String, Job>()
     var approvalStatus: ((String) -> ApprovalStatus?)? = null
@@ -64,7 +83,7 @@ class TurnScheduler(
         // 本机旧进程留下的租约已经不成立：进程都没了，租约再有效也没人续。
         runCatching { store.clearLocalTurnLeases(leaseOwner) }
             .onFailure { logger.warn("Failed to clear local turn leases", it) }
-        val requeued = runCatching { store.requeueRecoverableTurns() }
+        val requeued = runCatching { store.requeueRecoverableTurns().also { turns -> turns.forEach { resumedTurns += it.id } } }
             .getOrElse {
                 logger.warn("Failed to requeue resumed turns", it)
                 emptyList()
@@ -98,6 +117,12 @@ class TurnScheduler(
             )
         }
         store.listQueuedTurns().forEach(::enqueue)
+        scope.launch {
+            while (isActive) {
+                runCatching { recalcCapacity() }
+                delay(CAPACITY_REFRESH_MILLIS)
+            }
+        }
     }
 
     override fun enqueue(turn: TurnRecord) {
@@ -122,9 +147,7 @@ class TurnScheduler(
             val channel = Channel<String>(capacity = Channel.UNLIMITED)
             scope.launch {
                 for (turnId in channel) {
-                    semaphore.withPermit {
-                        process(turnId)
-                    }
+                    process(turnId)
                 }
             }
             channel
@@ -134,27 +157,100 @@ class TurnScheduler(
     private suspend fun process(turnId: String) {
         val turn = store.findTurn(turnId) ?: return
         if (turn.status != TurnStatus.QUEUED && turn.status != TurnStatus.WAITING_RUNTIME) return
-        // 抢到租约才执行：另一个进程正在跑同一回合时直接跳过，避免双份模型调用与双份文件写入。
-        if (!store.acquireTurnLease(turn.id, leaseOwner, LEASE_TTL_SECONDS)) {
-            logger.info("Turn {} is leased by another worker, skipping", turn.id)
+        val session = store.findSession(turn.sessionId) ?: run {
+            fail(turn, "session_not_found", "Session not found", null)
             return
         }
-        val heartbeat = scope.launch {
-            while (isActive) {
-                delay(LEASE_RENEW_MILLIS)
-                val renewed = runCatching { store.renewTurnLease(turn.id, leaseOwner, LEASE_TTL_SECONDS) }
-                    .getOrDefault(false)
-                if (!renewed) {
-                    logger.warn("Turn {} lease lost, another worker may have taken over", turn.id)
-                    break
+        val lock = profileLocks.computeIfAbsent(session.profileId) { Mutex() }
+        // 先占工作区再占并发名额：等工作区空出来的时间不该算进并发，否则一排队就把名额占死了。
+        lock.withLock {
+            val guard = resumeGuard
+            if (guard != null && resumedTurns.contains(turn.id)) {
+                val busy = runCatching { guard(turn, session) }.getOrDefault(false)
+                if (busy) {
+                    logger.info("Turn {} left for running command in container", turn.id)
+                    retryResumeLater(turn)
+                    return@withLock
                 }
+                resumedTurns.remove(turn.id)
+                resumeProbeCounts.remove(turn.id)
+            }
+            // 抢到租约才执行：另一个进程正在跑同一回合时直接跳过，避免双份模型调用与双份文件写入。
+            if (!store.acquireTurnLease(turn.id, leaseOwner, LEASE_TTL_SECONDS)) {
+                logger.info("Turn {} is leased by another worker, skipping", turn.id)
+                return@withLock
+            }
+            gate.acquire()
+            try {
+                val heartbeat = scope.launch {
+                    while (isActive) {
+                        delay(LEASE_RENEW_MILLIS)
+                        val renewed = runCatching { store.renewTurnLease(turn.id, leaseOwner, LEASE_TTL_SECONDS) }
+                            .getOrDefault(false)
+                        if (!renewed) {
+                            logger.warn("Turn {} lease lost, another worker may have taken over", turn.id)
+                            break
+                        }
+                    }
+                }
+                try {
+                    executeTurn(turn)
+                } finally {
+                    heartbeat.cancel()
+                }
+            } finally {
+                gate.release()
+                store.releaseTurnLease(turn.id, leaseOwner)
             }
         }
-        try {
-            executeTurn(turn)
-        } finally {
-            heartbeat.cancel()
-            store.releaseTurnLease(turn.id, leaseOwner)
+    }
+
+    /**
+     * 容器里那条命令还没结束：过一会儿再看，不要抢着重跑。
+     *
+     * 探测次数用完后不再自动重试，改成明确的中断，避免用户看到永远转圈的「排队中」。
+     */
+    private fun retryResumeLater(turn: TurnRecord) {
+        val attempts = resumeProbeCounts.merge(turn.id, 1, Int::plus) ?: 1
+        if (attempts > MAX_RESUME_PROBES) {
+            resumedTurns.remove(turn.id)
+            resumeProbeCounts.remove(turn.id)
+            fail(
+                turn = turn,
+                code = "command_still_running",
+                message = "上一条命令在容器里长时间没有结束，已中断本轮；可以继续对话让它检查执行结果。",
+            )
+            return
+        }
+        scope.launch {
+            delay(RESUME_PROBE_MILLIS)
+            workerFor(turn.sessionId).trySend(turn.id)
+        }
+    }
+
+    /**
+     * 重算并发上限。
+     *
+     * 档位取"排队中最贵的工作区"，因为真正要同时进场的就是这些；没有排队时按默认档位估。
+     */
+    private suspend fun recalcCapacity() {
+        val queued = runCatching { store.listQueuedTurns() }.getOrDefault(emptyList())
+        val sessionIds = queued.map { it.sessionId }.distinct()
+        val memoryMb = sessionIds
+            .mapNotNull { id -> runCatching { store.findSession(id)?.profileId }.getOrNull() }
+            .distinct()
+            .mapNotNull { profile -> containerMemoryMb?.invoke(profile) }
+            .maxOrNull()
+            ?: DEFAULT_CONTAINER_MEMORY_MB
+        val plan = capacityPlanner.plan(memoryMb)
+        lastCapacity = plan
+        gate.updateLimit(plan.limit)
+        if (plan.limit == 0 && gate.running > 0) {
+            logger.warn(
+                "Turn capacity dropped to 0 (available {} MB, container {} MB): running turns will finish, new ones wait",
+                plan.availableMemMb,
+                plan.containerMemMb,
+            )
         }
     }
 
@@ -262,5 +358,13 @@ class TurnScheduler(
         /** 租约有效期：心跳每 15 秒续一次，90 秒足够覆盖一次 GC 停顿或网络抖动。 */
         const val LEASE_TTL_SECONDS = 90L
         const val LEASE_RENEW_MILLIS = 15_000L
+        /** 容量重算间隔：内存水位变化不需要秒级响应，太频繁反而增加数据库查询。 */
+        const val CAPACITY_REFRESH_MILLIS = 30_000L
+        /** 拿不到工作区档位时按 2G 估，宁可算紧不算松。 */
+        const val DEFAULT_CONTAINER_MEMORY_MB = 2_048L
+        /** 恢复轮次探测间隔：命令往往分钟级，30 秒一次足够，也不会太吵。 */
+        const val RESUME_PROBE_MILLIS = 30_000L
+        /** 探测上限：10 分钟后仍有进程占着，就中断本轮交给对话处理。 */
+        const val MAX_RESUME_PROBES = 20
     }
 }

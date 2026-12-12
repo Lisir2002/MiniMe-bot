@@ -298,6 +298,23 @@ fun AIChatPanel(
     val activeToolLabelRes = remember(activeTool?.toolName, activeTool?.toolArgs) {
         activeTool?.let { toolRunningLabelRes(it.toolName, it.toolArgs) }
     }
+    // 云端会话排队时优先展示位次：只转圈不说明，用户无法判断是卡住还是在等名额。
+    val cloudQueueInfo by viewModel.cloudQueueInfo.collectAsStateWithLifecycle()
+    val cloudQueueLabel = cloudQueueInfo?.let { info ->
+        if (info.activeTurns > 0) {
+            stringResource(R.string.cloud_queue_position_running, info.position, info.activeTurns)
+        } else {
+            stringResource(R.string.cloud_queue_position, info.position)
+        }
+    }
+    // 云会话在跑或排队时，位次只有列表接口会更新；这里按低频率拉一次，够用又不打接口。
+    LaunchedEffect(cloudChatRunning, cloudQueueInfo != null) {
+        if (!cloudChatRunning) return@LaunchedEffect
+        while (true) {
+            viewModel.refreshCloudSessions(quiet = true)
+            kotlinx.coroutines.delay(3_000)
+        }
+    }
     val thinkingLabel = pluginThinkingLabel
         ?: activeToolLabelRes?.let { stringResource(it) }
         ?: preparingTool?.let { stringResource(toolRunningLabelRes(it)) }
@@ -1521,8 +1538,11 @@ fun AIChatPanel(
                         val showQueued = requestQueueState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
                         val showRetrying = retryState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
                         val showKeySwitched = keySwitchState != null && isBusy && !isCompacting && !showStreaming && !showReasoning
+                        val showCloudQueue = !cloudQueueLabel.isNullOrBlank() && isBusy &&
+                            !isCompacting && !showStreaming && !showReasoning && !awaitingPermission
                         val tailKind = when {
                             isCompacting -> TailKind.COMPACTING
+                            showCloudQueue -> TailKind.QUEUED
                             showQueued -> TailKind.QUEUED
                             showKeySwitched -> TailKind.KEY_SWITCHED
                             showRetrying -> TailKind.RETRYING
@@ -1541,7 +1561,8 @@ fun AIChatPanel(
                                 when (tailKind) {
                                     TailKind.THINKING -> ThinkingBubble(label = thinkingLabel)
                                     TailKind.QUEUED -> ThinkingBubble(
-                                        label = stringResource(R.string.chat_status_request_queued, requestQueueState?.requestsAhead ?: 1)
+                                        label = cloudQueueLabel
+                                            ?: stringResource(R.string.chat_status_request_queued, requestQueueState?.requestsAhead ?: 1)
                                     )
                                     TailKind.COMPACTING -> CompactionProgressBubble()
                                     TailKind.RETRYING -> {

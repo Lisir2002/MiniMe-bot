@@ -233,6 +233,14 @@ fun main(args: Array<String>) {
             compactor = contextCompactor,
             prompts = cloudPromptService,
         ),
+        // 并发上限不写死：按当前可用内存与排队中最贵的容器档位现算，见 TurnCapacityPlanner。
+        containerMemoryMb = { profileId ->
+            runCatching { containerManager.get(profileId).profile.resourcePolicy.memoryMb }.getOrNull()
+        },
+        // 重启后先问容器：上一条命令还在跑就别重跑，否则 git push、rm 会被执行第二遍。
+        resumeGuard = { turn, session ->
+            runCatching { containerManager.isTurnExecAlive(session.profileId, turn.id) }.getOrDefault(false)
+        },
     )
     val sessionService = SessionService(
         store = sessionStore,

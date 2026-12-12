@@ -1068,11 +1068,21 @@ private fun SessionListContent(
                         if (index > 0) SettingsDivider()
                         // 云端会话也要像本地一样显示「在跑 / 待审批」，否则列表看起来全是静止的。
                         val cloudRunning = cloud.activeTurnStatus?.let(TurnStates::isActive) == true
+                        // 排队时把位次和"前面有几个在跑"说清楚：只转圈不解释，用户只能干等。
+                        val cloudContext = androidx.compose.ui.platform.LocalContext.current
+                        val cloudQueueHint = cloud.queuePosition?.let { position ->
+                            if (cloud.activeTurns > 0) {
+                                cloudContext.getString(R.string.cloud_queue_position_running, position, cloud.activeTurns)
+                            } else {
+                                cloudContext.getString(R.string.cloud_queue_position, position)
+                            }
+                        }
                         ChatSessionRow(
                             session = cloud.toChatSession(remember(cloud.updatedAt) { parseCloudTimestamp(cloud.updatedAt) }),
                             selected = currentCloudSessionId == cloud.id,
                             isExecuting = cloudRunning,
                             awaitingPermission = cloud.pendingApproval,
+                            queueHint = cloudQueueHint,
                             onClick = { onSelectCloudSession(cloud) },
                             onLongClick = { onLongClickCloudSession(cloud) }
                         )

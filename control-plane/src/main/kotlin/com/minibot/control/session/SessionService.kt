@@ -234,10 +234,20 @@ class SessionService(
     override fun listSessions(): List<SessionRecord> {
         val active = runCatching { store.activeTurnStatuses() }.getOrDefault(emptyMap())
         val pending = runCatching { store.sessionsWithPendingApproval() }.getOrDefault(emptySet())
+        val queued = runCatching { store.listQueuedTurns() }.getOrDefault(emptyList())
+        val activeTurns = runCatching { store.countActiveTurns() }.getOrDefault(0)
+        // 队列是全局的：位次按整台服务器排，用户看到的数字才对得上"前面还有几个任务"。
+        val firstQueuedIndex = HashMap<String, Int>()
+        queued.forEachIndexed { index, turn ->
+            firstQueuedIndex.putIfAbsent(turn.sessionId, index + 1)
+        }
         return store.listSessions().map { session ->
             session.copy(
                 activeTurnStatus = active[session.id],
                 pendingApproval = session.id in pending,
+                queuePosition = firstQueuedIndex[session.id],
+                queueTotal = queued.size,
+                activeTurns = activeTurns,
             )
         }
     }

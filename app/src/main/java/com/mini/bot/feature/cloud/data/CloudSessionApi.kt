@@ -138,6 +138,13 @@ data class CloudWorkspacePublish(
     val url: String? = null,
 )
 
+/** 当前云会话的排队状态：位次、队尾长度、全服务器在跑数量。 */
+data class CloudQueueInfo(
+    val position: Int,
+    val total: Int,
+    val activeTurns: Int,
+)
+
 @Serializable
 data class CloudSessionSummary(
     val id: String,
@@ -154,6 +161,12 @@ data class CloudSessionSummary(
     val activeTurnStatus: String? = null,
     /** 是否有等待用户决定的审批。 */
     val pendingApproval: Boolean = false,
+    /** 最靠前的排队轮次在整台服务器队列中的位次（从 1 开始）；没有排队时为 null。 */
+    val queuePosition: Int? = null,
+    /** 全队列等待中的轮次总数。 */
+    val queueTotal: Int = 0,
+    /** 全服务器正在执行的轮次数，用来说明「前面有几个在跑」。 */
+    val activeTurns: Int = 0,
     /** 是否置顶；置顶会话排在列表最前。 */
     val pinned: Boolean = false,
     /** 子代理会话的父会话；顶层会话为 null。 */

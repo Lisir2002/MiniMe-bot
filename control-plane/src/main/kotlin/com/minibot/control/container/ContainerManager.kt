@@ -32,6 +32,14 @@ interface ContainerService {
 
     /** 空闲暂停：把长时间没有活动的运行中容器停下，下次使用时自动拉起。 */
     fun pauseIdle(profileId: String, idleSince: String): Boolean
+
+    /**
+     * 判断某个轮次在容器里是否还有命令在执行。
+     *
+     * 控制面重启不会连带杀掉容器内的进程，重启后直接续跑同一轮次会让非幂等命令
+     * （git push、rm、部署脚本）被执行第二遍，所以续跑前先问一句。
+     */
+    fun isTurnExecAlive(profileId: String, turnId: String): Boolean
 }
 
 class ContainerManager(
@@ -382,6 +390,38 @@ class ContainerManager(
         val profile = store.findProfile(profileId) ?: throw notFound()
         store.setPinned(profileId, pinned)
         return summary(profile, store.findInstance(profileId))
+    }
+
+    override fun isTurnExecAlive(profileId: String, turnId: String): Boolean {
+        val containerId = runCatching { store.findInstance(profileId)?.containerId }.getOrNull()
+            ?.takeIf { it.isNotBlank() } ?: return false
+        val tag = turnId.filter { it.isLetterOrDigit() || it == '-' }
+        if (tag.isBlank()) return false
+        val script = """
+            f=/tmp/minibot-exec/$tag.pid
+            if [ -f ${'$'}f ]; then
+              read pid ts < ${'$'}f
+              if [ -n "${'$'}pid" ] && kill -0 "${'$'}pid" 2>/dev/null; then
+                now=${'$'}(stat -c %Y /proc/${'$'}pid 2>/dev/null || echo 0)
+                if [ "${'$'}now" = "${'$'}ts" ]; then echo alive; exit 0; fi
+              fi
+              echo gone
+            else
+              echo none
+            fi
+        """.trimIndent()
+        val out = StringBuilder()
+        return runCatching {
+            engine.exec(
+                containerId = containerId,
+                command = script,
+                cwd = null,
+                timeoutMs = 8_000,
+                user = null,
+                onChunk = { _, chunk -> out.append(String(chunk)) },
+            )
+            out.toString().contains("alive")
+        }.getOrDefault(false)
     }
 
     override fun reconcile() {

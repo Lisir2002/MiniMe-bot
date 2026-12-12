@@ -196,6 +196,10 @@ class FakeSessionStore : SessionStore {
         return TurnCreation(turn, messages[messageId], listOf(turnEvent, messageEvent))
     }
 
+    override fun countActiveTurns(): Int = turns.values.count {
+        it.status == TurnStatus.RUNNING || it.status == TurnStatus.WAITING_RUNTIME
+    }
+
     override fun listQueuedTurns(): List<TurnRecord> {
         return turns.values.filter { it.status == TurnStatus.QUEUED }.sortedBy { it.queueOrder }
     }

@@ -160,6 +160,7 @@ private class FakeDockerEngine : DockerEngine {
         cwd: String?,
         timeoutMs: Long,
         user: String?,
+        turnTag: String?,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult {
         execCalls++
@@ -191,6 +192,8 @@ private class FakeContainerService : ContainerService {
     override fun restore(profileId: String): ContainerSummary = unsupported()
     override fun purge(profileId: String, confirmName: String): ContainerSummary = unsupported()
     override fun pauseIdle(profileId: String, idleSince: String): Boolean = false
+
+    override fun isTurnExecAlive(profileId: String, turnId: String): Boolean = false
 
     override fun ensureRunning(profileId: String): ContainerSummary {
         val profile = ContainerProfile(

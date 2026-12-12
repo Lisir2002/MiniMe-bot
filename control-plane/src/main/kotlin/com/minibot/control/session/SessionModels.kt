@@ -31,6 +31,12 @@ data class SessionRecord(
     val activeTurnStatus: String? = null,
     /** 该会话是否有等待用户决定的审批，列表里画一个提示点。 */
     val pendingApproval: Boolean = false,
+    /** 本会话最近一条排队轮次在全队列中的位次（从 1 开始）；没有排队时为 null。 */
+    val queuePosition: Int? = null,
+    /** 全队列等待中的轮次总数，用来显示「第 1 / 共 3 位」。 */
+    val queueTotal: Int = 0,
+    /** 全服务器正在执行的轮次数，排队时用于说明「前面还有谁在跑」。 */
+    val activeTurns: Int = 0,
     /** 是否置顶；置顶会话排在列表最前。 */
     val pinned: Boolean = false,
     /** 子代理会话的父会话；顶层会话为 null。 */
@@ -228,6 +234,12 @@ data class SessionSummary(
     val activeTurnStatus: String? = null,
     /** 是否有等待用户决定的审批。 */
     val pendingApproval: Boolean = false,
+    /** 最靠前的排队轮次位次（从 1 开始）；没有排队时为 null。 */
+    val queuePosition: Int? = null,
+    /** 全队列等待中的轮次总数。 */
+    val queueTotal: Int = 0,
+    /** 全服务器正在执行的轮次数。 */
+    val activeTurns: Int = 0,
     /** 是否置顶；置顶会话排在列表最前。 */
     val pinned: Boolean = false,
     /** 子代理会话的父会话；顶层会话为 null。 */
@@ -256,6 +268,9 @@ fun SessionRecord.toSummary(): SessionSummary = SessionSummary(
     updatedAt = updatedAt,
     activeTurnStatus = activeTurnStatus,
     pendingApproval = pendingApproval,
+    queuePosition = queuePosition,
+    queueTotal = queueTotal,
+    activeTurns = activeTurns,
     pinned = pinned,
     parentSessionId = parentSessionId,
     rootSessionId = rootSessionId,

@@ -213,6 +213,7 @@ private class FakeDockerEngine : DockerEngine {
         cwd: String?,
         timeoutMs: Long,
         user: String?,
+        turnTag: String?,
         onChunk: (stream: String, chunk: ByteArray) -> Unit,
     ): DockerExecResult = DockerExecResult(0, 0, false)
 

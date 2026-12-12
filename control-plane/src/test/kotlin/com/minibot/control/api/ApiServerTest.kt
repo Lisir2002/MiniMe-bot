@@ -237,5 +237,7 @@ private object NoopContainerService : ContainerService {
     override fun reconcile() = Unit
     override fun pauseIdle(profileId: String, idleSince: String): Boolean = false
 
+    override fun isTurnExecAlive(profileId: String, turnId: String): Boolean = false
+
     private fun unsupported(): Nothing = throw UnsupportedOperationException("not used in this test")
 }

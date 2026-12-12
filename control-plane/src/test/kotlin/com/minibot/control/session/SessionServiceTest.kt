@@ -49,6 +49,28 @@ class SessionServiceTest {
     }
 
     @Test
+    fun `list sessions reports queue position and running count`() {
+        val first = service.createSession(CreateSessionRequest(profileId, "先排队的"))
+        val second = service.createSession(CreateSessionRequest(profileId, "后排队的"))
+        service.createTurn(
+            first.id,
+            CreateTurnRequest(clientMessageId = "c-1", content = "一", attachments = emptyList()),
+        )
+        service.createTurn(
+            second.id,
+            CreateTurnRequest(clientMessageId = "c-2", content = "二", attachments = emptyList()),
+        )
+
+        val listed = service.listSessions().associateBy { it.id }
+        // 队列是全局的：先入队的会话位次更靠前，总数要能看到。
+        assertEquals(1, listed.getValue(first.id).queuePosition)
+        assertEquals(2, listed.getValue(second.id).queuePosition)
+        assertEquals(2, listed.getValue(first.id).queueTotal)
+        // 没有正在跑的轮次时，运行数应为 0 而不是 null。
+        assertEquals(0, listed.getValue(first.id).activeTurns)
+    }
+
+    @Test
     fun `rename pin and delete session`() {
         val session = service.createSession(CreateSessionRequest(profileId, "旧标题"))
         val renamed = service.renameSession(session.id, "  新标题  ")
