@@ -2904,4 +2904,14 @@
     <string name="skills_error_timeout">Cloud request timed out. The network is slow or the control plane is not responding.</string>
     <string name="skills_error_unreachable">Cannot reach the cloud server. Check that the control plane is running and the address is reachable.</string>
     <string name="skills_error_network">Network unavailable. Check your connection and retry.</string>
+    <string name="cloud_container_manage">Manage container</string>
+    <string name="cloud_container_pause">Pause (keeps files)</string>
+    <string name="cloud_container_restore">Restore</string>
+    <string name="cloud_container_archive">Archive (purged after 30 days)</string>
+    <string name="cloud_container_purge">Destroy (deletes all files)</string>
+    <string name="cloud_container_state_archived">Archived, can be restored</string>
+    <string name="cloud_container_state_idle_paused">Paused after a long idle period</string>
+    <string name="cloud_container_purge_title">Destroy container</string>
+    <string name="cloud_container_purge_hint">Destroying removes the container, all files and its sessions. This cannot be undone. Type the container name \"%1$s\" to confirm.</string>
+    <string name="cloud_container_purge_confirm">Destroy</string>
 </resources>

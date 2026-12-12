@@ -36,6 +36,8 @@ data class CloudContainerProfile(
     val id: String,
     val name: String = "",
     val imageRef: String = "",
+    /** 非空表示容器已归档：记录与卷还在保留期内，可以恢复。 */
+    val archivedAt: String? = null,
 )
 
 @Serializable
@@ -44,6 +46,8 @@ data class CloudContainerInstance(
     val profileId: String = "",
     val containerId: String? = null,
     val phase: String = "",
+    /** 暂停原因；idle 表示长时间未使用被自动暂停。 */
+    val pauseReason: String? = null,
 )
 
 @Serializable
@@ -506,6 +510,43 @@ class CloudSessionApi(context: Context) {
         getJson("/api/v1/containers").let { body ->
             json.decodeFromString(ListSerializer(CloudContainer.serializer()), body)
         }
+
+    /** 暂停：停止运行但保留容器与卷，下次使用时自动拉起。 */
+    suspend fun stopContainer(profileId: String): CloudContainer =
+        json.decodeFromString(
+            CloudContainer.serializer(),
+            postJson("/api/v1/containers/$profileId/stop", "{}"),
+        )
+
+    /** 归档：删除容器、保留记录与卷，保留期内可恢复。 */
+    suspend fun archiveContainer(profileId: String): CloudContainer =
+        json.decodeFromString(
+            CloudContainer.serializer(),
+            execute(
+                authorizedRequest("/api/v1/containers/$profileId/archive?confirm=true", "application/json")
+                    .delete()
+                    .build(),
+            ),
+        )
+
+    suspend fun restoreContainer(profileId: String): CloudContainer =
+        json.decodeFromString(
+            CloudContainer.serializer(),
+            postJson("/api/v1/containers/$profileId/restore", "{}"),
+        )
+
+    /** 销毁：不可撤销，服务端要求带上手动输入的容器名。 */
+    suspend fun purgeContainer(profileId: String, confirmName: String): CloudContainer {
+        val encoded = java.net.URLEncoder.encode(confirmName, Charsets.UTF_8.name())
+        return json.decodeFromString(
+            CloudContainer.serializer(),
+            execute(
+                authorizedRequest("/api/v1/containers/$profileId?confirmName=$encoded", "application/json")
+                    .delete()
+                    .build(),
+            ),
+        )
+    }
 
     suspend fun listWorkspaces(profileId: String): List<CloudWorkspace> =
         json.decodeFromString(

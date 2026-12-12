@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -256,6 +257,11 @@ fun SettingsScreen(
     /** 云端容器与工作区选择器：技能页顶部随当前容器切换数据源。 */
     cloudContainers: List<com.mini.bot.feature.cloud.data.CloudContainer> = emptyList(),
     onSelectCloudContainer: (String?, String) -> Unit = { _, _ -> },
+    /** 容器生命周期操作：暂停、恢复、归档、销毁；成功与否由页面内提示语反馈。 */
+    onPauseCloudContainer: (String) -> Unit = {},
+    onRestoreCloudContainer: (String) -> Unit = {},
+    onArchiveCloudContainer: (String) -> Unit = {},
+    onPurgeCloudContainer: (String, String) -> Unit = { _, _ -> },
     cloudWorkspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace> = emptyList(),
     selectedCloudWorkspaceId: String? = null,
     onSelectCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace) -> Unit = {},
@@ -1559,6 +1565,10 @@ fun SettingsScreen(
                             cloudWorkspaces = cloudWorkspaces,
                             selectedCloudWorkspaceId = selectedCloudWorkspaceId,
                             onSelectCloudContainer = onSelectCloudContainer,
+                            onPauseCloudContainer = onPauseCloudContainer,
+                            onRestoreCloudContainer = onRestoreCloudContainer,
+                            onArchiveCloudContainer = onArchiveCloudContainer,
+                            onPurgeCloudContainer = onPurgeCloudContainer,
                             onSelectCloudWorkspace = onSelectCloudWorkspace,
                             onRefreshCloud = activeSkillsSource::refresh,
                         )
@@ -2537,11 +2547,16 @@ private fun SkillSourceBar(
     cloudWorkspaces: List<com.mini.bot.feature.cloud.data.CloudWorkspace>,
     selectedCloudWorkspaceId: String?,
     onSelectCloudContainer: (String?, String) -> Unit,
+    onPauseCloudContainer: (String) -> Unit = {},
+    onRestoreCloudContainer: (String) -> Unit = {},
+    onArchiveCloudContainer: (String) -> Unit = {},
+    onPurgeCloudContainer: (String, String) -> Unit = { _, _ -> },
     onSelectCloudWorkspace: (com.mini.bot.feature.cloud.data.CloudWorkspace) -> Unit,
     onRefreshCloud: () -> Unit,
 ) {
     var showContainerPicker by remember { mutableStateOf(false) }
     var showWorkspacePicker by remember { mutableStateOf(false) }
+    var purgeTarget by remember { mutableStateOf<com.mini.bot.feature.cloud.data.CloudContainer?>(null) }
 
     Column(
         modifier = Modifier
@@ -2672,13 +2687,33 @@ private fun SkillSourceBar(
                         )
                     } else {
                         cloudContainers.forEach { container ->
+                            val archived = container.profile.archivedAt != null
                             SourceDialogRow(
                                 title = container.profile.name.ifBlank { container.profile.id },
-                                subtitle = stringResource(R.string.skills_source_cloud_container_subtitle),
+                                subtitle = when {
+                                    archived -> stringResource(R.string.cloud_container_state_archived)
+                                    container.instance.pauseReason == "idle" ->
+                                        stringResource(R.string.cloud_container_state_idle_paused)
+                                    else -> stringResource(R.string.skills_source_cloud_container_subtitle)
+                                },
                                 selected = container.profile.id == activeCloudProfileId,
                                 onClick = {
+                                    if (archived) {
+                                        // 归档容器点了没意义：先恢复再切过去，避免用户以为选中了却用不了。
+                                        onRestoreCloudContainer(container.profile.id)
+                                        return@SourceDialogRow
+                                    }
                                     showContainerPicker = false
                                     onSelectCloudContainer(container.profile.id, container.profile.name)
+                                },
+                                trailing = {
+                                    CloudContainerActions(
+                                        container = container,
+                                        onPause = { onPauseCloudContainer(container.profile.id) },
+                                        onRestore = { onRestoreCloudContainer(container.profile.id) },
+                                        onArchive = { onArchiveCloudContainer(container.profile.id) },
+                                        onPurgeRequest = { purgeTarget = container },
+                                    )
                                 }
                             )
                         }
@@ -2690,6 +2725,50 @@ private fun SkillSourceBar(
                     Text(stringResource(R.string.common_cancel))
                 }
             }
+        )
+    }
+
+    purgeTarget?.let { target ->
+        var typed by remember(target.profile.id) { mutableStateOf("") }
+        val name = target.profile.name.ifBlank { target.profile.id }
+        AlertDialog(
+            onDismissRequest = { purgeTarget = null },
+            title = { Text(stringResource(R.string.cloud_container_purge_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    Text(
+                        text = stringResource(R.string.cloud_container_purge_hint, name),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.semanticColors.subtleText,
+                    )
+                    OutlinedTextField(
+                        value = typed,
+                        onValueChange = { typed = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text(name) },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = typed.trim() == name,
+                    onClick = {
+                        onPurgeCloudContainer(target.profile.id, typed.trim())
+                        purgeTarget = null
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.cloud_container_purge_confirm),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { purgeTarget = null }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
         )
     }
 
@@ -2924,7 +3003,9 @@ private fun SourceDialogRow(
     title: String,
     subtitle: String,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    /** 行尾附加操作，例如容器生命周期菜单；为空时只显示选中标记。 */
+    trailing: (@Composable () -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
@@ -2950,12 +3031,68 @@ private fun SourceDialogRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (selected) {
+        if (trailing != null) {
+            trailing()
+        } else if (selected) {
             Icon(
                 imageVector = FeatherIcons.Check,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 容器行尾的操作菜单：暂停、归档，归档状态下换成恢复，销毁单独一条。
+ *
+ * 三种动作的后果差别很大，所以菜单文字直接说明"会不会删文件"，
+ * 销毁必须走弹窗输入容器名，避免误点。
+ */
+@Composable
+private fun CloudContainerActions(
+    container: com.mini.bot.feature.cloud.data.CloudContainer,
+    onPause: () -> Unit,
+    onRestore: () -> Unit,
+    onArchive: () -> Unit,
+    onPurgeRequest: () -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val archived = container.profile.archivedAt != null
+    Box {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(28.dp)) {
+            Icon(
+                imageVector = FeatherIcons.MoreVertical,
+                contentDescription = stringResource(R.string.cloud_container_manage),
+                tint = MaterialTheme.semanticColors.subtleText,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            if (archived) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.cloud_container_restore)) },
+                    onClick = { expanded = false; onRestore() },
+                )
+            } else {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.cloud_container_pause)) },
+                    onClick = { expanded = false; onPause() },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.cloud_container_archive)) },
+                    onClick = { expanded = false; onArchive() },
+                )
+            }
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.cloud_container_purge),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                },
+                onClick = { expanded = false; onPurgeRequest() },
             )
         }
     }

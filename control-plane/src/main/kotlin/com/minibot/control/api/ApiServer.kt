@@ -396,6 +396,28 @@ fun Application.apiModule(
                 }
             }
 
+            post("/containers/{id}/restore") {
+                if (!call.requireDevice(pairingService)) return@post
+                val profileId = call.profileId() ?: return@post
+                try {
+                    call.respond(containerManager.restore(profileId))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
+            // 销毁不可撤销：必须带上用户手动输入的容器名，服务端比对一致才执行。
+            delete("/containers/{id}") {
+                if (!call.requireDevice(pairingService)) return@delete
+                val profileId = call.profileId() ?: return@delete
+                val confirmName = call.request.queryParameters["confirmName"].orEmpty()
+                try {
+                    call.respond(containerManager.purge(profileId, confirmName))
+                } catch (error: ContainerException) {
+                    call.respondContainerError(error)
+                }
+            }
+
             patch("/containers/{id}") {
                 if (!call.requireDevice(pairingService)) return@patch
                 val profileId = call.profileId() ?: return@patch

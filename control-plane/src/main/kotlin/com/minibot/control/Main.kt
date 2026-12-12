@@ -109,6 +109,24 @@ fun main(args: Array<String>) {
         ingress = ingressService,
     )
     containerManager.workspaceContainers = workspaceContainers
+    // 生命周期回收：孤儿容器与卷、到期归档、空闲暂停都在这里收口，单飞靠数据库 advisory lock。
+    val lifecycleReaper = com.minibot.control.container.LifecycleReaper(
+        store = containerStore,
+        engine = dockerEngine,
+        volumes = volumeManager,
+        containers = containerManager,
+        dataSource = database.dataSource,
+        serverId = serverId,
+        config = com.minibot.control.container.ReaperConfig(
+            enabled = config.reaperEnabled,
+            dryRun = config.reaperDryRun,
+            intervalMinutes = config.reaperIntervalMinutes,
+            idlePauseMinutes = config.reaperIdlePauseMinutes,
+            archiveRetentionDays = config.reaperArchiveRetentionDays,
+            checkpointRetentionDays = config.reaperCheckpointRetentionDays,
+            orphanVolumeRetentionHours = config.reaperOrphanVolumeRetentionHours,
+        ),
+    )
     val deploymentCatalog = DeploymentCatalog(
         registryUsername = config.registryUsername,
         registryToken = config.registryToken,
@@ -254,11 +272,13 @@ fun main(args: Array<String>) {
     approvalService.start()
     runCatching { containerManager.reconcile() }
         .onFailure { logger.warn("Container reconciliation failed; Docker may be unavailable", it) }
+    lifecycleReaper.start()
 
     Runtime.getRuntime().addShutdownHook(
         Thread {
             logger.info("Mini-AIBOT control shutting down")
             runCatching { approvalService.close() }
+            runCatching { lifecycleReaper.close() }
             runCatching { turnScheduler.close() }
             runCatching { dockerEngine.close() }
             database.close()

@@ -42,6 +42,8 @@ data class ContainerProfile(
     val components: List<String>,
     val packages: List<PackageSpec>,
     val createdAt: String,
+    /** 归档时间；非空表示容器已归档，记录与卷仍在，可恢复到保留期结束。 */
+    val archivedAt: String? = null,
 )
 
 @Serializable
@@ -53,6 +55,8 @@ data class ContainerInstance(
     val pinned: Boolean,
     val lastActivityAt: String?,
     val lastError: String?,
+    /** 暂停原因：手动暂停为空，空闲自动暂停记为 idle。 */
+    val pauseReason: String? = null,
 )
 
 @Serializable
@@ -169,6 +173,14 @@ data class DockerExecResult(
 
 interface DockerEngine {
     fun pullImage(imageRef: String)
+
+    /**
+     * 读取本地镜像的不可变引用，用于把容器固定在具体内容上。
+     *
+     * 返回形如 `repo@sha256:...` 的仓库摘要；镜像没有仓库摘要（例如 `docker save` 之后重新
+     * `load` 的镜像）时返回镜像 ID。两者都能直接用于创建容器，同名标签被覆盖也不会换运行时。
+     */
+    fun imageDigest(imageRef: String): String? = null
 
     fun createContainer(spec: CreateContainerSpec): String
 

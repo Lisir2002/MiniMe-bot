@@ -28,6 +28,15 @@ data class AppConfig(
     val compactionThresholdPercent: Int = DEFAULT_COMPACTION_THRESHOLD_PERCENT,
     /** 对外发布地址里展示的主机名；留空时退回 publicUrl 的主机部分。 */
     val ingressHost: String? = null,
+    /** 生命周期回收开关：容器孤儿、卷孤儿、到期归档、空闲暂停都由它驱动。 */
+    val reaperEnabled: Boolean = true,
+    /** 只观察不清理；首次上线先开一天，确认候选集再关。 */
+    val reaperDryRun: Boolean = false,
+    val reaperIntervalMinutes: Long = 10,
+    val reaperIdlePauseMinutes: Long = 120,
+    val reaperArchiveRetentionDays: Long = 30,
+    val reaperCheckpointRetentionDays: Long = 7,
+    val reaperOrphanVolumeRetentionHours: Long = 72,
 ) {
     companion object {
         /**
@@ -70,6 +79,18 @@ data class AppConfig(
                     ?: DEFAULT_MAX_MODEL_STEPS).coerceIn(0, MAX_MODEL_STEPS_LIMIT),
                 compactionThresholdPercent = (env["MINIBOT_COMPACTION_THRESHOLD_PERCENT"]?.toIntOrNull()
                     ?: DEFAULT_COMPACTION_THRESHOLD_PERCENT).coerceIn(1, 100),
+                reaperEnabled = env["MINIBOT_REAPER_ENABLED"]?.toBooleanStrictOrNull() ?: true,
+                reaperDryRun = env["MINIBOT_REAPER_DRY_RUN"]?.toBooleanStrictOrNull() ?: false,
+                reaperIntervalMinutes = (env["MINIBOT_REAPER_INTERVAL_MINUTES"]?.toLongOrNull() ?: 10)
+                    .coerceIn(1, 24 * 60),
+                reaperIdlePauseMinutes = (env["MINIBOT_REAPER_IDLE_PAUSE_MINUTES"]?.toLongOrNull() ?: 120)
+                    .coerceAtLeast(5),
+                reaperArchiveRetentionDays = (env["MINIBOT_REAPER_ARCHIVE_RETENTION_DAYS"]?.toLongOrNull() ?: 30)
+                    .coerceAtLeast(1),
+                reaperCheckpointRetentionDays = (env["MINIBOT_REAPER_CHECKPOINT_RETENTION_DAYS"]?.toLongOrNull() ?: 7)
+                    .coerceAtLeast(1),
+                reaperOrphanVolumeRetentionHours = (env["MINIBOT_REAPER_ORPHAN_VOLUME_RETENTION_HOURS"]?.toLongOrNull()
+                    ?: 72).coerceAtLeast(1),
                 ingressHost = env["MINIBOT_INGRESS_HOST"]?.trim()?.takeIf { it.isNotBlank() }
                     ?: env["MINIBOT_PUBLIC_URL"]?.trim()
                         ?.removePrefix("https://")?.removePrefix("http://")

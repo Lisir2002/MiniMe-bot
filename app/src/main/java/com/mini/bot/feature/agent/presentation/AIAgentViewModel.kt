@@ -3143,6 +3143,51 @@ class AIAgentViewModel @Inject constructor(
     }
 
     /**
+     * 暂停云容器：停掉运行实例，容器与卷都保留，下次进会话自动拉起。
+     *
+     * 界面只关心"动作有没有成功"，失败原因交给回调里的提示语，避免把服务端错误原文铺出去。
+     */
+    fun pauseCloudContainer(profileId: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        mutateCloudContainer(onResult) { cloudApi().stopContainer(profileId) }
+    }
+
+    /** 归档云容器：删除容器、保留记录与卷；保留期内随时可恢复。 */
+    fun archiveCloudContainer(profileId: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        mutateCloudContainer(onResult) { cloudApi().archiveContainer(profileId) }
+    }
+
+    fun restoreCloudContainer(profileId: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        mutateCloudContainer(onResult) { cloudApi().restoreContainer(profileId) }
+    }
+
+    /** 销毁云容器：不可撤销，确认名由用户在弹窗里手动输入。 */
+    fun purgeCloudContainer(profileId: String, confirmName: String, onResult: (Boolean, String?) -> Unit = { _, _ -> }) {
+        mutateCloudContainer(onResult) { cloudApi().purgeContainer(profileId, confirmName) }
+    }
+
+    private fun mutateCloudContainer(
+        onResult: (Boolean, String?) -> Unit,
+        action: suspend () -> com.mini.bot.feature.cloud.data.CloudContainer,
+    ) {
+        if (!cloudApi().isConfigured) {
+            onResult(false, null)
+            return
+        }
+        viewModelScope.launch {
+            runCatching { action() }
+                .onSuccess {
+                    // 动作成功后立即刷新列表：暂停与归档会改变阶段，销毁会直接从列表里消失。
+                    refreshCloudContainers()
+                    onResult(true, null)
+                }
+                .onFailure {
+                    FileLogger.w(TAG, "云端容器操作失败", it)
+                    onResult(false, it.message)
+                }
+        }
+    }
+
+    /**
      * 上次浏览的容器在服务器上已被删除（或者换了一台控制面）时退回本地，
      * 否则侧边栏会一直筛一个不存在的容器，列表永远是空的。
      */

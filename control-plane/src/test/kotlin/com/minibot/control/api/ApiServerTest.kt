@@ -231,8 +231,11 @@ private object NoopContainerService : ContainerService {
     override fun stop(profileId: String): ContainerSummary = unsupported()
     override fun deleteInstance(profileId: String): ContainerSummary = unsupported()
     override fun archive(profileId: String, confirm: Boolean): ContainerSummary = unsupported()
+    override fun restore(profileId: String): ContainerSummary = unsupported()
+    override fun purge(profileId: String, confirmName: String): ContainerSummary = unsupported()
     override fun setPinned(profileId: String, pinned: Boolean): ContainerSummary = unsupported()
     override fun reconcile() = Unit
+    override fun pauseIdle(profileId: String, idleSince: String): Boolean = false
 
     private fun unsupported(): Nothing = throw UnsupportedOperationException("not used in this test")
 }

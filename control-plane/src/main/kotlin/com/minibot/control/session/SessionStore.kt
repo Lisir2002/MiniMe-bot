@@ -146,6 +146,23 @@ interface SessionStore {
     fun listEvents(sessionId: String, afterSeq: Long, limit: Int): List<StoredEvent>
 
     /** 重启后把还能续跑的活跃轮次改回 QUEUED，返回被重新排队的轮次。 */
+    /**
+     * 抢占回合执行租约。
+     *
+     * 同一个回合只允许一个执行者：滚动重启时新旧进程会同时看到"这个回合并未结束"，
+     * 没有租约就会各自跑一遍，产生两份模型计费、两次文件写入和两个审批请求。
+     * 默认实现直接放行，只有落库的实现才提供真正的互斥。
+     */
+    fun acquireTurnLease(turnId: String, owner: String, ttlSeconds: Long): Boolean = true
+
+    /** 续租；返回 false 表示租约已经被别人拿走，当前执行者应尽快收手。 */
+    fun renewTurnLease(turnId: String, owner: String, ttlSeconds: Long): Boolean = true
+
+    fun releaseTurnLease(turnId: String, owner: String) {}
+
+    /** 清理本机遗留的租约；进程重启后旧租约的持有者已经不在了。 */
+    fun clearLocalTurnLeases(ownerPrefix: String): Int = 0
+
     fun requeueRecoverableTurns(): List<TurnRecord>
 
     /** 续跑次数已经用完的活跃轮次落成 INTERRUPTED。 */

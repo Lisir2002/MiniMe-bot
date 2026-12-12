@@ -961,6 +961,69 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
         }
     }
 
+    override fun acquireTurnLease(turnId: String, owner: String, ttlSeconds: Long): Boolean {
+        dataSource.connection.use { connection ->
+            // 只有租约过期（或从没租过）才能抢到；行锁 + 唯一键保证同一时刻只有一个赢家。
+            connection.prepareStatement(
+                """
+                INSERT INTO turn_leases (turn_id, lease_owner, expires_at, updated_at)
+                VALUES (?, ?, now() + make_interval(secs => ?), now())
+                ON CONFLICT (turn_id) DO UPDATE
+                SET lease_owner = EXCLUDED.lease_owner,
+                    expires_at = EXCLUDED.expires_at,
+                    updated_at = now()
+                WHERE turn_leases.expires_at < now()
+                   OR turn_leases.lease_owner = EXCLUDED.lease_owner
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setObject(1, UUID.fromString(turnId))
+                statement.setString(2, owner)
+                statement.setLong(3, ttlSeconds)
+                return statement.executeUpdate() == 1
+            }
+        }
+    }
+
+    override fun renewTurnLease(turnId: String, owner: String, ttlSeconds: Long): Boolean {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                UPDATE turn_leases
+                SET expires_at = now() + make_interval(secs => ?), updated_at = now()
+                WHERE turn_id = ? AND lease_owner = ?
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setLong(1, ttlSeconds)
+                statement.setObject(2, UUID.fromString(turnId))
+                statement.setString(3, owner)
+                return statement.executeUpdate() == 1
+            }
+        }
+    }
+
+    override fun releaseTurnLease(turnId: String, owner: String) {
+        runCatching {
+            dataSource.connection.use { connection ->
+                connection.prepareStatement("DELETE FROM turn_leases WHERE turn_id = ? AND lease_owner = ?").use { statement ->
+                    statement.setObject(1, UUID.fromString(turnId))
+                    statement.setString(2, owner)
+                    statement.executeUpdate()
+                }
+            }
+        }
+    }
+
+    override fun clearLocalTurnLeases(ownerPrefix: String): Int {
+        return runCatching {
+            dataSource.connection.use { connection ->
+                connection.prepareStatement("DELETE FROM turn_leases WHERE lease_owner LIKE ?").use { statement ->
+                    statement.setString(1, "$ownerPrefix%")
+                    statement.executeUpdate()
+                }
+            }
+        }.getOrDefault(0)
+    }
+
     override fun requeueRecoverableTurns(): List<TurnRecord> {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
@@ -972,6 +1035,10 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                     resume_count = resume_count + 1
                 WHERE status IN ('RUNNING', 'WAITING_RUNTIME')
                   AND resume_count < 2
+                  AND NOT EXISTS (
+                      SELECT 1 FROM turn_leases l
+                      WHERE l.turn_id = turns.id AND l.expires_at > now()
+                  )
                 RETURNING id, session_id, client_message_id, status, queue_order, created_seq,
                           created_at, started_at, finished_at, error_code, error_message
                 """.trimIndent(),
@@ -996,6 +1063,10 @@ class JdbcSessionStore(private val dataSource: DataSource) : SessionStore {
                     error_message = COALESCE(error_message, 'Turn could not be resumed after repeated restarts')
                 WHERE status IN ('RUNNING', 'WAITING_RUNTIME')
                   AND resume_count >= 2
+                  AND NOT EXISTS (
+                      SELECT 1 FROM turn_leases l
+                      WHERE l.turn_id = turns.id AND l.expires_at > now()
+                  )
                 RETURNING id, session_id, client_message_id, status, queue_order, created_seq,
                           created_at, started_at, finished_at, error_code, error_message
                 """.trimIndent(),

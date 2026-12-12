@@ -186,6 +186,12 @@ private class FakeDockerEngine : DockerEngine {
 }
 
 private class FakeContainerService : ContainerService {
+    private fun unsupported(): Nothing = throw UnsupportedOperationException("not used in this test")
+
+    override fun restore(profileId: String): ContainerSummary = unsupported()
+    override fun purge(profileId: String, confirmName: String): ContainerSummary = unsupported()
+    override fun pauseIdle(profileId: String, idleSince: String): Boolean = false
+
     override fun ensureRunning(profileId: String): ContainerSummary {
         val profile = ContainerProfile(
             id = profileId,

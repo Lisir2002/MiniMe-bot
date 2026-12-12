@@ -40,7 +40,7 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
             connection.prepareStatement(
                 """
                 SELECT id, kind, name, image_ref, image_digest,
-                       resource_policy_json, components_json, packages_json, created_at
+                       resource_policy_json, components_json, packages_json, created_at, archived_at
                 FROM container_profiles
                 WHERE id = ?
                 """.trimIndent(),
@@ -58,7 +58,7 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
             connection.prepareStatement(
                 """
                 SELECT id, kind, name, image_ref, image_digest,
-                       resource_policy_json, components_json, packages_json, created_at
+                       resource_policy_json, components_json, packages_json, created_at, archived_at
                 FROM container_profiles
                 ORDER BY created_at DESC
                 """.trimIndent(),
@@ -76,7 +76,7 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
                 """
-                SELECT id, profile_id, container_id, phase, pinned, last_activity_at, last_error
+                SELECT id, profile_id, container_id, phase, pinned, last_activity_at, last_error, pause_reason
                 FROM container_instances
                 WHERE profile_id = ?
                 """.trimIndent(),
@@ -94,14 +94,15 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
             connection.prepareStatement(
                 """
                 INSERT INTO container_instances (
-                    id, profile_id, container_id, phase, pinned, last_activity_at, last_error
-                ) VALUES (?, ?, ?, ?, ?, ?::timestamptz, ?)
+                    id, profile_id, container_id, phase, pinned, last_activity_at, last_error, pause_reason
+                ) VALUES (?, ?, ?, ?, ?, ?::timestamptz, ?, ?)
                 ON CONFLICT (profile_id) DO UPDATE SET
                     container_id = EXCLUDED.container_id,
                     phase = EXCLUDED.phase,
                     pinned = EXCLUDED.pinned,
                     last_activity_at = EXCLUDED.last_activity_at,
                     last_error = EXCLUDED.last_error,
+                    pause_reason = EXCLUDED.pause_reason,
                     updated_at = now()
                 """.trimIndent(),
             ).use { statement ->
@@ -112,6 +113,7 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
                 statement.setBoolean(5, instance.pinned)
                 statement.setString(6, instance.lastActivityAt)
                 statement.setString(7, instance.lastError)
+                statement.setString(8, instance.pauseReason)
                 statement.executeUpdate()
             }
         }
@@ -122,6 +124,7 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
         phase: ContainerPhase,
         containerId: String?,
         lastError: String?,
+        pauseReason: String?,
     ) {
         dataSource.connection.use { connection ->
             connection.prepareStatement(
@@ -130,6 +133,7 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
                 SET phase = ?,
                     container_id = COALESCE(?, container_id),
                     last_error = ?,
+                    pause_reason = ?,
                     last_activity_at = now(),
                     updated_at = now()
                 WHERE profile_id = ?
@@ -138,7 +142,60 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
                 statement.setString(1, phase.name)
                 statement.setString(2, containerId)
                 statement.setString(3, lastError)
-                statement.setObject(4, UUID.fromString(profileId))
+                statement.setString(4, pauseReason)
+                statement.setObject(5, UUID.fromString(profileId))
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    override fun transition(
+        profileId: String,
+        from: Set<ContainerPhase>,
+        to: ContainerPhase,
+        containerId: String?,
+        lastError: String?,
+        pauseReason: String?,
+    ): Boolean {
+        if (from.isEmpty()) return false
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                UPDATE container_instances
+                SET phase = ?,
+                    container_id = COALESCE(?, container_id),
+                    last_error = ?,
+                    pause_reason = ?,
+                    last_activity_at = now(),
+                    updated_at = now()
+                WHERE profile_id = ? AND phase = ANY (?)
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setString(1, to.name)
+                statement.setString(2, containerId)
+                statement.setString(3, lastError)
+                statement.setString(4, pauseReason)
+                statement.setObject(5, UUID.fromString(profileId))
+                statement.setArray(6, connection.createArrayOf("text", from.map { it.name }.toTypedArray()))
+                return statement.executeUpdate() == 1
+            }
+        }
+    }
+
+    override fun replaceProfile(profile: ContainerProfile) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(
+                """
+                UPDATE container_profiles
+                SET name = ?, image_ref = ?, image_digest = ?, archived_at = ?::timestamptz, updated_at = now()
+                WHERE id = ?
+                """.trimIndent(),
+            ).use { statement ->
+                statement.setString(1, profile.name)
+                statement.setString(2, profile.imageRef)
+                statement.setString(3, profile.imageDigest)
+                statement.setString(4, profile.archivedAt)
+                statement.setObject(5, UUID.fromString(profile.id))
                 statement.executeUpdate()
             }
         }
@@ -182,6 +239,7 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
                 json.decodeFromString<List<PackageSpec>>(getString("packages_json"))
             }.getOrDefault(emptyList()),
             createdAt = getTimestamp("created_at")?.toInstant()?.toString() ?: Instant.now().toString(),
+            archivedAt = getTimestamp("archived_at")?.toInstant()?.toString(),
         )
     }
 
@@ -194,6 +252,7 @@ class JdbcContainerStore(private val dataSource: DataSource) : ContainerStore {
             pinned = getBoolean("pinned"),
             lastActivityAt = getTimestamp("last_activity_at")?.toInstant()?.toString(),
             lastError = getString("last_error"),
+            pauseReason = getString("pause_reason"),
         )
     }
 }

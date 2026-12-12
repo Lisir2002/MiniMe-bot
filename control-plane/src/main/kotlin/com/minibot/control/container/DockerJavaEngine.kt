@@ -49,6 +49,22 @@ class DockerJavaEngine(
         }
     }
 
+    /**
+     * 把镜像固定到具体内容。
+     *
+     * 仓库摘要（`repo@sha256:...`）优先；某些镜像没有仓库摘要，例如 `docker save` 再 `docker load`
+     * 之后镜像不再绑定仓库，此时退回镜像 ID。两者都是不可变引用，创建容器时直接可用。
+     */
+    override fun imageDigest(imageRef: String): String? {
+        return try {
+            val image = client.inspectImageCmd(imageRef).exec()
+            image.repoDigests?.firstOrNull { it.contains("@sha256:") }
+                ?: image.id?.takeIf { it.isNotBlank() }
+        } catch (error: Exception) {
+            null
+        }
+    }
+
     override fun createContainer(spec: CreateContainerSpec): String {
         try {
             val binds = buildList {

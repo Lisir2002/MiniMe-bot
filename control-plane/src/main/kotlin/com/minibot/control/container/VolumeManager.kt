@@ -53,6 +53,58 @@ class VolumeManager(private val dataDir: Path) {
         }
     }
 
+    /** 列出磁盘上真实存在的 profile 卷目录；用于和库里的记录对账，找出没人认领的目录。 */
+    fun listProfileIds(): Set<String> {
+        if (!Files.isDirectory(volumesRoot)) return emptySet()
+        return runCatching {
+            Files.list(volumesRoot).use { stream ->
+                stream.filter { Files.isDirectory(it) }
+                    .map { it.fileName.toString() }
+                    .filter { it != ORPHAN_DIR && runCatching { UUID.fromString(it) }.isSuccess }
+                    .toList()
+                    .toSet()
+            }
+        }.getOrDefault(emptySet())
+    }
+
+    /**
+     * 把无人认领的卷目录挪进隔离区，而不是直接删除。
+     *
+     * 目录还在 `volumes` 下按原路径摆着，新工作区复用同一个 UUID 的机会极低，但误判的代价是
+     * 用户文件消失；先挪走、留几天再清，最坏情况还能人工捞回来。
+     */
+    fun archiveOrphan(profileId: String, timestamp: String): Path? {
+        val source = profileRoot(profileId)
+        if (!Files.exists(source)) return null
+        val target = orphanRoot().resolve("$profileId-$timestamp")
+        Files.createDirectories(orphanRoot())
+        return runCatching { Files.move(source, target) }.getOrNull()
+    }
+
+    /** 清掉隔离区里超过保留期的目录。 */
+    fun purgeOrphanArchives(olderThanMillis: Long): Int {
+        val root = orphanRoot()
+        if (!Files.isDirectory(root)) return 0
+        var removed = 0
+        runCatching {
+            Files.list(root).use { stream ->
+                stream.filter { Files.isDirectory(it) }
+                    .filter { Files.getLastModifiedTime(it).toMillis() < olderThanMillis }
+                    .forEach { directory ->
+                        runCatching {
+                            Files.walk(directory).use { paths ->
+                                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+                            }
+                            removed += 1
+                        }
+                    }
+            }
+        }
+        return removed
+    }
+
+    fun orphanRoot(): Path = volumesRoot.resolve(ORPHAN_DIR)
+
     private fun profileRoot(profileId: String): Path {
         val uuid = runCatching { UUID.fromString(profileId) }.getOrElse {
             throw IllegalArgumentException("Invalid profile id: $profileId")
@@ -100,5 +152,8 @@ class VolumeManager(private val dataDir: Path) {
         const val CONTAINER_UID = VolumePermissions.CONTAINER_NAMESPACE_UID
         /** 容器内 GID 1000 在宿主上的样子。 */
         const val CONTAINER_GID = CONTAINER_UID + 1000
+
+        /** 隔离区目录名；它不是 UUID，和正常 profile 目录天然区分开。 */
+        const val ORPHAN_DIR = "_orphan"
     }
 }

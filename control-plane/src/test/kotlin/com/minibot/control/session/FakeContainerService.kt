@@ -32,6 +32,12 @@ class FakeContainerService : ContainerService {
 
     override fun archive(profileId: String, confirm: Boolean): ContainerSummary = summary(profileId)
 
+    override fun restore(profileId: String): ContainerSummary = summary(profileId)
+
+    override fun purge(profileId: String, confirmName: String): ContainerSummary = summary(profileId)
+
+    override fun pauseIdle(profileId: String, idleSince: String): Boolean = false
+
     override fun setPinned(profileId: String, pinned: Boolean): ContainerSummary = summary(profileId)
 
     override fun reconcile() = Unit

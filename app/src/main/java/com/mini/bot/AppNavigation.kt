@@ -1070,6 +1070,12 @@ fun AppNavigation(
                     activeCloudWorkspaceName = cloudBrowseWorkspaceName,
                     cloudContainers = cloudContainers,
                     onSelectCloudContainer = { profileId, name -> agentViewModel.selectContainer(profileId, name) },
+                    onPauseCloudContainer = { profileId -> agentViewModel.pauseCloudContainer(profileId) },
+                    onRestoreCloudContainer = { profileId -> agentViewModel.restoreCloudContainer(profileId) },
+                    onArchiveCloudContainer = { profileId -> agentViewModel.archiveCloudContainer(profileId) },
+                    onPurgeCloudContainer = { profileId, confirmName ->
+                        agentViewModel.purgeCloudContainer(profileId, confirmName)
+                    },
                     cloudWorkspaces = cloudWorkspaces,
                     selectedCloudWorkspaceId = selectedCloudWorkspaceId,
                     onSelectCloudWorkspace = { agentViewModel.selectCloudWorkspace(it) },

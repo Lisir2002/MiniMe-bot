@@ -2,6 +2,7 @@ package com.minibot.control.container
 
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Instant
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -80,17 +81,63 @@ class ContainerManagerTest {
     }
 
     @Test
-    fun `archive requires confirmation and removes container and profile`() {
+    fun `archive keeps profile and volumes and can be restored`() {
         val deployed = manager.deploy(DeployContainerRequest("Cloud", "example/image:1"))
 
         assertFailsWith<ContainerException> {
             manager.archive(deployed.profile.id, confirm = false)
         }
 
-        manager.archive(deployed.profile.id, confirm = true)
-        assertNull(store.findProfile(deployed.profile.id))
+        val archived = manager.archive(deployed.profile.id, confirm = true)
+        assertEquals(ContainerPhase.ARCHIVED, archived.instance.phase)
+        assertNotNull(store.findProfile(deployed.profile.id))
+        assertNotNull(store.findProfile(deployed.profile.id)?.archivedAt)
         assertTrue(engine.removedContainers.contains("cnt-1"))
+        assertTrue(Files.exists(tempDir.resolve("volumes/${deployed.profile.id}")))
+
+        val restored = manager.restore(deployed.profile.id)
+        assertEquals(ContainerPhase.RUNNING, restored.instance.phase)
+        assertNull(store.findProfile(deployed.profile.id)?.archivedAt)
+    }
+
+    @Test
+    fun `purge requires the container name and clears everything`() {
+        val deployed = manager.deploy(DeployContainerRequest("Cloud", "example/image:1"))
+
+        assertFailsWith<ContainerException> {
+            manager.purge(deployed.profile.id, confirmName = "wrong")
+        }
+
+        manager.purge(deployed.profile.id, confirmName = "Cloud")
+        assertNull(store.findProfile(deployed.profile.id))
         assertTrue(!Files.exists(tempDir.resolve("volumes/${deployed.profile.id}")))
+    }
+
+    @Test
+    fun `idle pause stops a running container and marks the reason`() {
+        val deployed = manager.deploy(DeployContainerRequest("Cloud", "example/image:1"))
+
+        assertTrue(manager.pauseIdle(deployed.profile.id, idleSince = Instant.now().plusSeconds(60).toString()))
+        val instance = store.findInstance(deployed.profile.id)!!
+        assertEquals(ContainerPhase.STOPPED, instance.phase)
+        assertEquals("idle", instance.pauseReason)
+        assertTrue(engine.stoppedContainers.contains("cnt-1"))
+    }
+
+    @Test
+    fun `pinned container is never paused for being idle`() {
+        val deployed = manager.deploy(DeployContainerRequest("Cloud", "example/image:1", pinned = true))
+        assertTrue(!manager.pauseIdle(deployed.profile.id, idleSince = Instant.now().plusSeconds(60).toString()))
+        assertEquals(ContainerPhase.RUNNING, store.findInstance(deployed.profile.id)!!.phase)
+    }
+
+    @Test
+    fun `container is created from the pinned digest instead of the tag`() {
+        engine.digest = "ghcr.io/example/minibot@sha256:abc123"
+        manager.deploy(DeployContainerRequest("Cloud", "ghcr.io/example/minibot:test"))
+
+        assertEquals(listOf("ghcr.io/example/minibot@sha256:abc123"), engine.createdImages)
+        assertEquals("ghcr.io/example/minibot@sha256:abc123", store.listProfiles().first().imageDigest)
     }
 
     @Test
@@ -108,6 +155,8 @@ private class FakeDockerEngine : DockerEngine {
     val startedContainers = mutableListOf<String>()
     val stoppedContainers = mutableListOf<String>()
     val removedContainers = mutableListOf<String>()
+    val createdImages = mutableListOf<String>()
+    var digest: String? = null
     private val states = mutableMapOf<String, DockerContainerState>()
     private var nextId = 1
 
@@ -123,7 +172,10 @@ private class FakeDockerEngine : DockerEngine {
         pulledImages += imageRef
     }
 
+    override fun imageDigest(imageRef: String): String? = digest
+
     override fun createContainer(spec: CreateContainerSpec): String {
+        createdImages += spec.imageRef
         val id = "cnt-${nextId++}"
         states[id] = DockerContainerState(
             id = id,
@@ -198,13 +250,19 @@ private class InMemoryContainerStore : ContainerStore {
         phase: ContainerPhase,
         containerId: String?,
         lastError: String?,
+        pauseReason: String?,
     ) {
         val current = instances[profileId] ?: return
         instances[profileId] = current.copy(
             phase = phase,
             containerId = containerId ?: current.containerId,
             lastError = lastError,
+            pauseReason = pauseReason,
         )
+    }
+
+    override fun replaceProfile(profile: ContainerProfile) {
+        if (profiles.containsKey(profile.id)) profiles[profile.id] = profile
     }
 
     override fun setPinned(profileId: String, pinned: Boolean) {
