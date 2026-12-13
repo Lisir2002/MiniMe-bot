@@ -296,6 +296,19 @@ fun SettingsScreen(
             )
         }
     }
+    val cloudPermissionsViewModel: com.mini.bot.feature.settings.presentation.CloudPermissionsViewModel =
+        androidx.hilt.navigation.compose.hiltViewModel()
+    val cloudPermissionsState by cloudPermissionsViewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(activeCloudProfileId, activeCloudWorkspaceId, activeCloudContainerName, activeCloudWorkspaceName) {
+        if (activeCloudProfileId != null) {
+            cloudPermissionsViewModel.selectTarget(
+                profileId = activeCloudProfileId,
+                workspaceId = activeCloudWorkspaceId,
+                containerName = activeCloudContainerName,
+                workspaceName = activeCloudWorkspaceName,
+            )
+        }
+    }
     val skillSaveState by viewModel.skillSaveState.collectAsStateWithLifecycle()
     val skillImportState by viewModel.skillImportState.collectAsStateWithLifecycle()
     val skillDeleting by viewModel.skillDeleting.collectAsStateWithLifecycle()
@@ -1774,16 +1787,44 @@ fun SettingsScreen(
                     onLoadAiDetail = { logViewer.loadAiBlockDetail(it) },
                     onRefresh = { logViewer.refreshLogs(silent = true) }
                 )
-                SettingsSection.Permissions -> PermissionsSection(
-                    projectName = currentProjectName,
-                    projectRules = projectRules,
-                    globalRules = globalRules,
-                    disableSafetyInterception = disableSafetyInterception,
-                    onToggleSafetyInterception = { viewModel.setDisableSafetyInterception(it) },
-                    onDeleteProject = { viewModel.deleteProjectRule(it) },
-                    onPromote = { viewModel.promoteRuleToGlobal(it) },
-                    onDeleteGlobal = { viewModel.deleteGlobalRule(it) }
-                )
+                SettingsSection.Permissions -> {
+                    // 云端规则存在容器卷里，列表和写操作都要走控制面；本地走文件仓库。
+                    val cloud = activeCloudProfileId != null
+                    PermissionsSection(
+                        projectName = if (cloud) {
+                            cloudPermissionsState.workspaceName.ifBlank { currentProjectName }
+                        } else {
+                            currentProjectName
+                        },
+                        projectRules = if (cloud) cloudPermissionsState.projectRules else projectRules,
+                        globalRules = if (cloud) cloudPermissionsState.globalRules else globalRules,
+                        disableSafetyInterception = disableSafetyInterception,
+                        onToggleSafetyInterception = { viewModel.setDisableSafetyInterception(it) },
+                        onDeleteProject = {
+                            if (cloud) cloudPermissionsViewModel.deleteProjectRule(it)
+                            else viewModel.deleteProjectRule(it)
+                        },
+                        onPromote = {
+                            if (cloud) cloudPermissionsViewModel.promoteRuleToGlobal(it)
+                            else viewModel.promoteRuleToGlobal(it)
+                        },
+                        onDeleteGlobal = {
+                            if (cloud) cloudPermissionsViewModel.deleteGlobalRule(it)
+                            else viewModel.deleteGlobalRule(it)
+                        },
+                        showSafetySwitch = !cloud,
+                        askRules = if (cloud) cloudPermissionsState.askRules else emptyList(),
+                        onDeleteAsk = { cloudPermissionsViewModel.deleteAskRule(it) },
+                        loading = cloud && cloudPermissionsState.loading,
+                        error = if (cloud) cloudPermissionsState.error else null,
+                        onRetry = { cloudPermissionsViewModel.refresh() },
+                        footerText = if (cloud) {
+                            stringResource(R.string.perm_cloud_rules_hint)
+                        } else {
+                            null
+                        },
+                    )
+                }
                 SettingsSection.AppPermissions -> {
                     val shizukuViewModel: ShizukuViewModel =
                         androidx.hilt.navigation.compose.hiltViewModel()

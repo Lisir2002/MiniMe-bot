@@ -26,6 +26,10 @@ data class CloudChatItem(
     val turnId: String = "",
     /** 子代理里发起的审批：父会话靠这个字段标明是哪一路在等确认。 */
     val subagentTitle: String = "",
+    /** 「始终允许」会记住的前缀；为空表示只能单次放行。 */
+    val rememberablePatterns: List<String> = emptyList(),
+    /** 不可记忆的原因（高危、命令无法静态判定等），面板上要如实显示。 */
+    val rememberDisabledReason: String = "",
     /** 事件落库时刻；缺省 0 表示还不知道，展示时再兜底成当前时间。 */
     val createdAtMillis: Long = 0,
     /** 本轮这次模型调用的用量，只有助手消息有值；用于气泡下方统计。 */
@@ -343,6 +347,8 @@ class CloudChatReducer {
             approvalId = approvalId,
             turnId = event.turnId.orEmpty(),
             subagentTitle = payload.string("subagentTitle").orEmpty(),
+            rememberablePatterns = payload.stringList("rememberablePatterns"),
+            rememberDisabledReason = payload.string("rememberDisabledReason").orEmpty(),
             status = "PENDING",
             createdAtMillis = event.createdAtMillis() ?: 0,
         )

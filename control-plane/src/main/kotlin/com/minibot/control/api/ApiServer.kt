@@ -120,6 +120,7 @@ fun Application.apiModule(
     skills: com.minibot.control.tool.CloudSkillService? = null,
     promptStore: com.minibot.control.session.CloudPromptStore? = null,
     ingressService: com.minibot.control.container.IngressService? = null,
+    permissions: com.minibot.control.permission.CloudPermissionService? = null,
 ) {
     val shareLinks = containerFiles?.let { ShareLinkService(it) }
     val serverArchitecture = when (System.getProperty("os.arch")?.lowercase()) {
@@ -183,7 +184,11 @@ fun Application.apiModule(
                 approvalRoutes(
                     pairingService = pairingService,
                     approvals = it,
+                    permissions = permissions,
                 )
+            }
+            permissions?.let {
+                permissionRoutes(pairingService = pairingService, permissions = it)
             }
             sessionRoutes(
                 pairingService = pairingService,

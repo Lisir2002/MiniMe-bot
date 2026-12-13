@@ -15,6 +15,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -76,6 +77,30 @@ data class CloudPromptList(
     val fragments: List<CloudPromptEntry> = emptyList(),
     val builtinDisabled: Boolean = false,
     val workspaceId: String? = null,
+)
+
+/** 云端一条已保存的授权规则；compact 与工作区 permissions.json 里的写法完全一致。 */
+@Serializable
+data class CloudPermissionRule(
+    val scope: String,
+    val compact: String,
+    val tool: String,
+    val pattern: String,
+    val decision: String,
+)
+
+@Serializable
+data class CloudPermissionRuleList(
+    val profileId: String = "",
+    val workspaceId: String? = null,
+    val rules: List<CloudPermissionRule> = emptyList(),
+)
+
+@Serializable
+private data class CloudPromotePermissionBody(
+    val profileId: String,
+    val workspaceId: String,
+    val rule: String,
 )
 
 @Serializable
@@ -422,6 +447,8 @@ data class CloudShareLink(
 private data class CloudApprovalDecisionBody(
     val decision: String,
     val reason: String? = null,
+    /** once=只放行这次，workspace=记住到本工作区，global=记住到所有工作区；null 由服务端按 once 处理。 */
+    val remember: String? = null,
 )
 
 @Serializable
@@ -615,6 +642,48 @@ class CloudSessionApi(context: Context) {
         }.orEmpty()
         val body = json.encodeToString(CloudSkillDisabledBody.serializer(), CloudSkillDisabledBody(name, scope, disabled))
         postJson("/api/v1/containers/$profileId/skills/disabled$query", body)
+    }
+
+    /** 云端已保存的授权规则；设置页「工具授权」直接展示这份列表。 */
+    suspend fun listPermissions(profileId: String, workspaceId: String?): CloudPermissionRuleList {
+        val encodedProfile = java.net.URLEncoder.encode(profileId, Charsets.UTF_8.name())
+        val workspacePart = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "&workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        return json.decodeFromString(
+            CloudPermissionRuleList.serializer(),
+            getJson("/api/v1/permissions?profileId=$encodedProfile$workspacePart"),
+        )
+    }
+
+    suspend fun deletePermission(
+        profileId: String,
+        workspaceId: String?,
+        scope: String,
+        compact: String,
+    ) {
+        val encodedProfile = java.net.URLEncoder.encode(profileId, Charsets.UTF_8.name())
+        val encodedRule = java.net.URLEncoder.encode(compact, Charsets.UTF_8.name())
+        val workspacePart = workspaceId?.takeIf { it.isNotBlank() }?.let {
+            "&workspaceId=" + java.net.URLEncoder.encode(it, Charsets.UTF_8.name())
+        }.orEmpty()
+        execute(
+            authorizedRequest(
+                "/api/v1/permissions?profileId=$encodedProfile&scope=$scope&rule=$encodedRule$workspacePart",
+                "application/json",
+            ).delete().build(),
+        )
+    }
+
+    /** 把一条工作区规则提升为全局：服务端先写全局再删工作区，中途失败不会丢规则。 */
+    suspend fun promotePermission(profileId: String, workspaceId: String, compact: String) {
+        postJson(
+            "/api/v1/permissions/promote",
+            json.encodeToString(
+                CloudPromotePermissionBody.serializer(),
+                CloudPromotePermissionBody(profileId, workspaceId, compact),
+            ),
+        )
     }
 
     /** 云端提示词片段；项目层按工作区隔离，全局层共用。 */
@@ -1017,10 +1086,18 @@ class CloudSessionApi(context: Context) {
         postJson("/api/v1/sessions/$sessionId/model-binding", body)
     }
 
-    suspend fun decideApproval(turnId: String, approvalId: String, approve: Boolean) {
+    suspend fun decideApproval(
+        turnId: String,
+        approvalId: String,
+        approve: Boolean,
+        remember: String? = null,
+    ) {
         val body = json.encodeToString(
             CloudApprovalDecisionBody.serializer(),
-            CloudApprovalDecisionBody(decision = if (approve) "approve" else "reject"),
+            CloudApprovalDecisionBody(
+                decision = if (approve) "approve" else "reject",
+                remember = remember?.takeIf { approve },
+            ),
         )
         postJson("/api/v1/turns/$turnId/approvals/$approvalId", body)
     }
@@ -1253,6 +1330,13 @@ fun JsonObject.string(key: String): String? = this[key]?.let { element ->
 fun JsonObject.int(key: String): Int? = this[key]?.let { element ->
     runCatching { element.jsonPrimitive.content.toInt() }.getOrNull()
 }
+
+/** 字符串数组字段；缺失或类型不对时返回空列表，调用方不必到处兜底。 */
+fun JsonObject.stringList(key: String): List<String> = this[key]?.let { element ->
+    runCatching {
+        element.jsonArray.mapNotNull { item -> runCatching { item.jsonPrimitive.content }.getOrNull() }
+    }.getOrNull()
+}.orEmpty()
 
 /** 事件时间转毫秒；老数据没有 createdAt 或格式异常时返回 null，由调用方兜底成当前时间。 */
 fun CloudEvent.createdAtMillis(): Long? {

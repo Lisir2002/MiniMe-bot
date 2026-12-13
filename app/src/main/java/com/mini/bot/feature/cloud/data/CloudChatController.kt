@@ -39,6 +39,9 @@ data class CloudPendingApproval(
     val toolName: String = "",
     /** 由子代理发起时带上子代理名，卡片上要写清楚是谁在等确认。 */
     val subagentTitle: String = "",
+    /** 「始终允许」会记住的前缀；空表示只能单次放行。 */
+    val rememberablePatterns: List<String> = emptyList(),
+    val rememberDisabledReason: String = "",
 )
 
 data class CloudChatState(
@@ -449,6 +452,8 @@ class CloudChatController(
                     risk = it.risk,
                     toolName = CloudToolProjection.name(it.toolName),
                     subagentTitle = it.subagentTitle,
+                    rememberablePatterns = it.rememberablePatterns,
+                    rememberDisabledReason = it.rememberDisabledReason,
                 )
             },
             expiredApproval = expiredApprovalOf(items),
@@ -471,6 +476,8 @@ class CloudChatController(
             risk = item.risk,
             toolName = CloudToolProjection.name(item.toolName),
             subagentTitle = item.subagentTitle,
+            rememberablePatterns = item.rememberablePatterns,
+            rememberDisabledReason = item.rememberDisabledReason,
         )
     }
 
@@ -743,10 +750,14 @@ class CloudChatController(
         }
     }
 
-    fun decideApproval(approve: Boolean) {
+    /**
+     * 回传一次授权决定。
+     * remember 只在放行有记忆档时才有意义：once 不写规则，workspace/global 由服务端按前缀落库。
+     */
+    fun decideApproval(approve: Boolean, remember: String? = null) {
         val pending = _state.value.pendingApproval ?: return
         scope.launch {
-            runCatching { api.decideApproval(pending.turnId, pending.approvalId, approve) }
+            runCatching { api.decideApproval(pending.turnId, pending.approvalId, approve, remember) }
                 .onFailure { _state.value = _state.value.copy(error = it.describe()) }
             _state.value = _state.value.copy(pendingApproval = null)
         }

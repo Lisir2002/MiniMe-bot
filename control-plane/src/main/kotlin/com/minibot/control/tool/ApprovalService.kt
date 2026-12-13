@@ -13,6 +13,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -51,9 +53,17 @@ class ApprovalService(
             requestJson = buildJsonObject {
                 put("callId", request.callId)
                 put("tool", request.tool)
+                put("ruleTool", request.ruleTool)
                 put("command", request.command)
                 put("risk", request.risk.name)
                 put("timeoutMs", request.timeoutMs)
+                if (request.rememberablePatterns.isNotEmpty()) {
+                    put(
+                        "rememberablePatterns",
+                        buildJsonArray { request.rememberablePatterns.forEach { add(JsonPrimitive(it)) } },
+                    )
+                }
+                request.rememberDisabledReason?.let { put("rememberDisabledReason", it) }
             }.toString(),
             expiresAt = expiresAt,
         )
@@ -69,6 +79,14 @@ class ApprovalService(
                 put("command", request.command)
                 put("risk", request.risk.name)
                 put("expiresAt", approval.expiresAt)
+                // 把「可记忆的前缀」明给客户端：缺了这几个字段，面板上的「始终允许」只能永远是灰的。
+                if (request.rememberablePatterns.isNotEmpty()) {
+                    put(
+                        "rememberablePatterns",
+                        buildJsonArray { request.rememberablePatterns.forEach { add(JsonPrimitive(it)) } },
+                    )
+                }
+                request.rememberDisabledReason?.let { put("rememberDisabledReason", it) }
             }.toString(),
         )
 

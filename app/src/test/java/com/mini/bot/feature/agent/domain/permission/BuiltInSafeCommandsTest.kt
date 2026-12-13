@@ -1,5 +1,8 @@
 package com.mini.bot.feature.agent.domain.permission
 
+import com.minibot.kernel.permission.BuiltInSafeCommands
+import com.minibot.kernel.permission.ShellCommandParser
+
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test

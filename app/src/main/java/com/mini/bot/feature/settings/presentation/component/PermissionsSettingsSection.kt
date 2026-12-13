@@ -44,6 +44,7 @@ import com.mini.bot.feature.agent.domain.permission.PermissionRule
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.CheckCircle
 import compose.icons.feathericons.ChevronRight
+import compose.icons.feathericons.HelpCircle
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Shield
 import compose.icons.feathericons.XCircle
@@ -63,10 +64,22 @@ internal fun PermissionsSection(
     onToggleSafetyInterception: (Boolean) -> Unit,
     onDeleteProject: (PermissionRule) -> Unit,
     onPromote: (PermissionRule) -> Unit,
-    onDeleteGlobal: (PermissionRule) -> Unit
+    onDeleteGlobal: (PermissionRule) -> Unit,
+    /** 云端没有「禁用安全拦截」这个本地开关，隐藏整组而不是显示一个改不动的项。 */
+    showSafetySwitch: Boolean = true,
+    /** 云端的「总是询问」档位；本地规则文件只有 allow/deny，默认空。 */
+    askRules: List<String> = emptyList(),
+    onDeleteAsk: (String) -> Unit = {},
+    /** 云端列表要请求控制面，加载与失败都要在页面里有交代。 */
+    loading: Boolean = false,
+    error: String? = null,
+    onRetry: () -> Unit = {},
+    /** 云端页脚要说明规则落在容器卷里、对所有会话生效。 */
+    footerText: String? = null,
 ) {
     var projectExpanded by rememberSaveable { mutableStateOf(true) }
     var globalExpanded by rememberSaveable { mutableStateOf(true) }
+    var askExpanded by rememberSaveable { mutableStateOf(true) }
     // 开启「禁用安全拦截」前先弹强制确认框（确认按钮 5 秒倒计时）；关闭无需确认。
     var showSafetyConfirm by remember { mutableStateOf(false) }
 
@@ -78,22 +91,34 @@ internal fun PermissionsSection(
             .padding(bottom = Spacing.xl),
         verticalArrangement = Arrangement.spacedBy(Spacing.sm)
     ) {
-        SettingsGroupHeader(text = stringResource(R.string.perm_safety_group))
-        SettingsGroup {
-            SettingsRow(
-                icon = FeatherIcons.Shield,
-                title = stringResource(R.string.perm_disable_safety_interception),
-                subtitle = stringResource(R.string.perm_disable_safety_interception_desc),
-                trailing = {
-                    AppSwitch(
-                        checked = disableSafetyInterception,
-                        onCheckedChange = { enabled ->
-                            if (enabled) showSafetyConfirm = true
-                            else onToggleSafetyInterception(false)
-                        }
-                    )
-                }
-            )
+        if (showSafetySwitch) {
+            SettingsGroupHeader(text = stringResource(R.string.perm_safety_group))
+            SettingsGroup {
+                SettingsRow(
+                    icon = FeatherIcons.Shield,
+                    title = stringResource(R.string.perm_disable_safety_interception),
+                    subtitle = stringResource(R.string.perm_disable_safety_interception_desc),
+                    trailing = {
+                        AppSwitch(
+                            checked = disableSafetyInterception,
+                            onCheckedChange = { enabled ->
+                                if (enabled) showSafetyConfirm = true
+                                else onToggleSafetyInterception(false)
+                            }
+                        )
+                    }
+                )
+            }
+        }
+
+        if (loading) {
+            RuleEmptyHint(stringResource(R.string.perm_cloud_loading))
+        }
+        error?.let {
+            RuleEmptyHint(stringResource(R.string.perm_cloud_load_failed, it))
+            TextButton(onClick = onRetry, modifier = Modifier.padding(start = Spacing.md)) {
+                Text(stringResource(R.string.common_retry))
+            }
         }
 
         CollapsibleGroupHeader(
@@ -144,7 +169,23 @@ internal fun PermissionsSection(
             }
         }
 
-        FooterNote(stringResource(R.string.perm_rules_short))
+        if (askRules.isNotEmpty()) {
+            CollapsibleGroupHeader(
+                text = stringResource(R.string.perm_always_ask_group),
+                expanded = askExpanded,
+                onToggle = { askExpanded = !askExpanded }
+            )
+            AnimatedVisibility(visible = askExpanded) {
+                SettingsGroup {
+                    askRules.forEachIndexed { index, compact ->
+                        if (index > 0) SettingsDivider()
+                        AskRuleRow(compact = compact, onDelete = { onDeleteAsk(compact) })
+                    }
+                }
+            }
+        }
+
+        FooterNote(footerText ?: stringResource(R.string.perm_rules_short))
     }
 
     if (showSafetyConfirm) {
@@ -271,6 +312,44 @@ private fun RuleEmptyHint(text: String) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = Spacing.lg, vertical = 12.dp)
     )
+}
+
+/**
+ * 「总是询问」档位的一行：这类规则没有 allow/deny 方向，只表示这一类调用必须弹窗，
+ * 所以按原样显示 compact 字符串，左滑撤销。
+ */
+@Composable
+private fun AskRuleRow(compact: String, onDelete: () -> Unit) {
+    SwipeToDeleteRow(onDelete = onDelete) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Spacing.lg, end = Spacing.xs, top = 11.dp, bottom = 11.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = FeatherIcons.HelpCircle,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(Spacing.md))
+            Text(
+                text = compact,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = stringResource(R.string.perm_ask),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(end = Spacing.xs)
+            )
+        }
+    }
 }
 
 /** 页脚说明：灰色小字。 */

@@ -57,6 +57,8 @@ class DockerToolExecutor(
     private val skills: CloudSkillService? = null,
     /** 子代理定义目录：用于按定义裁剪工具面，并在执行层挡住越权调用。 */
     private val agentDefinitions: com.minibot.control.subagent.CloudAgentDefinitionService? = null,
+    /** 授权规则：工作区/全局 permissions.json 的读取与判定，命中放行就不再弹审批。 */
+    private val permissions: com.minibot.control.permission.ToolPermissionEvaluator? = null,
 ) : ToolExecutor {
     /** 因审批超时被跳过的命令：key 含轮次，值记录时间，过期后自然失效。 */
     private val skippedApprovals = ConcurrentHashMap<String, Long>()
@@ -167,7 +169,7 @@ class DockerToolExecutor(
                 return denied
             }
         }
-        val risk = if (
+        val baseRisk = if (
             (canonical == ToolPolicy.MEMORY && request.memory?.action in setOf("read", "list")) ||
             (canonical == ToolPolicy.TASK && request.subagent?.action in setOf("read", "list", "send")) ||
             canonical == ToolPolicy.MESSAGE_PARENT ||
@@ -185,6 +187,46 @@ class DockerToolExecutor(
                 ToolClass.WRITE -> ToolRisk.CONFIRM
                 ToolClass.EXEC -> ShellRiskClassifier.classify(request.command)
             }
+        }
+        // 授权规则先于风险分级：命中已记忆的 allow 就直接放行，命中 deny 连审批都不弹。
+        // 审批通过后的复跑（approvalId != null）不再评估，否则刚放行的调用会被自己再拦一次。
+        val ruleTool = CloudToolNames.displayName(canonical)
+        val ruleDecision = if (approvalId == null) {
+            permissions?.evaluate(
+                profileId = session.profileId,
+                workspaceId = session.workspaceId,
+                tool = ruleTool,
+                // 只有 Bash 承载真正的 shell 命令；terminal/browser 等工具的命令字段是内部信令，
+                // 按整工具规则处理，否则会把 `terminal start` 当成待分析的命令。
+                command = request.command,
+                isShell = canonical == ToolPolicy.SHELL_EXEC,
+            )
+        } else {
+            null
+        }
+        if (ruleDecision?.verdict == com.minibot.control.permission.ToolPermissionEvaluator.Verdict.DENY) {
+            val result = failedResult(request.callId, startedAt, "tool_denied_by_rule")
+                .copy(stderrPreview = ruleDecision.reason ?: "该调用被授权规则拒绝")
+            events.append(
+                sessionId = session.id,
+                turnId = turn.id,
+                messageId = null,
+                type = "tool.failed",
+                payloadJson = failurePayload(request, result),
+            )
+            return result
+        }
+        val risk = if (ruleDecision?.verdict == com.minibot.control.permission.ToolPermissionEvaluator.Verdict.ALLOW) {
+            ToolRisk.SAFE
+        } else {
+            baseRisk
+        }
+        // 高危命令即便给出可记忆前缀也不落库：灾难性删除这类操作每次都要人看一眼。
+        val rememberable = if (risk == ToolRisk.DANGER) emptyList() else ruleDecision?.rememberablePatterns.orEmpty()
+        val rememberDisabled = if (risk == ToolRisk.DANGER) {
+            "高危操作仅支持单次放行"
+        } else {
+            ruleDecision?.rememberDisabledReason
         }
         val timeoutMs = request.timeoutMs.coerceIn(1_000L, 1_800_000L)
         try {
@@ -248,10 +290,13 @@ class DockerToolExecutor(
                 sessionId = session.id,
                 request = ToolApprovalRequest(
                     callId = request.callId,
-                    tool = request.tool,
+                    tool = ruleTool,
+                    ruleTool = ruleTool,
                     command = commandPreview,
                     risk = risk,
                     timeoutMs = timeoutMs,
+                    rememberablePatterns = rememberable,
+                    rememberDisabledReason = rememberDisabled,
                 ),
                 timeoutMs = approvalTimeoutFor(risk, approvalTimeoutMs),
                 waitForDecision = false,

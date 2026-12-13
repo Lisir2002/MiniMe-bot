@@ -1,4 +1,4 @@
-package com.mini.bot.feature.agent.domain.permission
+package com.minibot.kernel.permission
 
 /**
  * 内置安全白名单：常见且确属「只读、无副作用、无网络、不派生子进程」的命令前缀，自动放行不弹窗。

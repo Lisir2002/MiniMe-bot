@@ -1831,7 +1831,9 @@ fun AIChatPanel(
                     },
                     summary = approval.risk.ifBlank { approval.command },
                     details = approval.command,
-                    argsPreview = approval.command
+                    argsPreview = approval.command,
+                    rememberablePatterns = approval.rememberablePatterns,
+                    rememberDisabledReason = approval.rememberDisabledReason.ifBlank { null },
                 )
             }
             // 云会话期间只展示服务端审批；本地审批属于另一个本地会话，不能抢占云面板。
@@ -1859,7 +1861,7 @@ fun AIChatPanel(
                         request = request,
                         onChoice = { choice ->
                             if (activeCloudSession != null || pendingPermission == null) {
-                                viewModel.resolveCloudApproval(choice != PermissionChoice.REJECT)
+                                viewModel.resolveCloudApproval(choice)
                             } else {
                                 viewModel.resolveToolPermission(request.id, choice)
                             }

@@ -24,11 +24,14 @@ class CloudApprovalDecider @Inject constructor(
     private val api = CloudSessionApi(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    /** 工具授权：approve=true 放行本次，false 拒绝。 */
+    /**
+     * 工具授权：approve=true 放行，false 拒绝。
+     * 通知栏上只有一次点击的空间，所以永远按「本次」处理，不写规则；记忆档留给会话内的授权卡片。
+     */
     fun decidePermission(turnId: String, approvalId: String, approve: Boolean) {
         if (turnId.isBlank() || approvalId.isBlank()) return
         scope.launch {
-            runCatching { api.decideApproval(turnId, approvalId, approve) }
+            runCatching { api.decideApproval(turnId, approvalId, approve, remember = null) }
             CloudNotificationBus.requestRefresh()
         }
     }

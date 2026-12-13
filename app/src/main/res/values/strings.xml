@@ -1855,6 +1855,11 @@
     <string name="perm_safety_confirm_message">禁用后，AUTO 模式下连灾难性删除也不再拦截，Shizuku 工具也不再逐次确认。请谨慎操作。</string>
     <string name="perm_safety_confirm_action">确认（%1$d）</string>
     <string name="perm_safety_confirm_action_ready">确认</string>
+    <string name="perm_cloud_loading">正在读取云端规则…</string>
+    <string name="perm_cloud_load_failed">云端规则读取失败：%1$s</string>
+    <string name="perm_always_ask_group">总是询问</string>
+    <string name="perm_ask">询问</string>
+    <string name="perm_cloud_rules_hint">规则存在云端容器的工作区里，对使用该工作区的所有会话生效</string>
 
     <!-- Provider Editor -->
     <string name="provider_section_basic">基本信息</string>

@@ -197,6 +197,16 @@ fun main(args: Array<String>) {
         events = eventStore,
         parentOf = { sessionId -> sessionStore.findSession(sessionId)?.parentSessionId },
     )
+    // 授权规则：工作区 .minibot/permissions.json（与本地同格式）+ profile 家目录的全局规则，
+    // 让「始终允许」真正记住，不必每一步都回来弹窗。
+    val permissionStore = com.minibot.control.permission.PermissionRuleStore(config.dataDir, workspaceService)
+    val permissionEvaluator = com.minibot.control.permission.ToolPermissionEvaluator(permissionStore)
+    val permissionService = com.minibot.control.permission.CloudPermissionService(
+        store = permissionStore,
+        evaluator = permissionEvaluator,
+        sessions = sessionStore,
+        events = eventStore,
+    )
     val toolExecutor = DockerToolExecutor(
         engine = dockerEngine,
         containers = containerManager,
@@ -216,6 +226,7 @@ fun main(args: Array<String>) {
         workspaceContainers = workspaceContainers,
         skills = cloudSkills,
         agentDefinitions = cloudAgents,
+        permissions = permissionEvaluator,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,
@@ -331,6 +342,7 @@ fun main(args: Array<String>) {
             skills = cloudSkills,
             promptStore = cloudPromptStore,
             ingressService = ingressService,
+            permissions = permissionService,
         )
     }.start(wait = true)
 }

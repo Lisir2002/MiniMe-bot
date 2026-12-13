@@ -19,11 +19,25 @@ import kotlinx.serialization.Serializable
 data class ApprovalDecisionRequest(
     val decision: String,
     val reason: String? = null,
+    /**
+     * 放行后要记住的范围：`once`（默认，等价于不记）、`workspace`、`global`。
+     * 老客户端只发 `decision`，按 `once` 处理，行为与之前完全一致。
+     */
+    val remember: String? = null,
+)
+
+/** 审批结果：附带本次真正写入的规则，客户端可以直接显示「已记住 Bash(git pull)」。 */
+@Serializable
+data class ApprovalDecisionResponse(
+    val approval: com.minibot.control.tool.ApprovalRecord,
+    val alreadyDecided: Boolean,
+    val remembered: List<String> = emptyList(),
 )
 
 fun Route.approvalRoutes(
     pairingService: PairingService,
     approvals: ApprovalService,
+    permissions: com.minibot.control.permission.CloudPermissionService? = null,
 ) {
     get("/approvals") {
         if (!call.requireApprovalDevice(pairingService)) return@get
@@ -51,7 +65,24 @@ fun Route.approvalRoutes(
         }
         val request = call.receive<ApprovalDecisionRequest>()
         try {
-            call.respond(approvals.decide(turnId, approvalId, request.decision))
+            val result = approvals.decide(turnId, approvalId, request.decision)
+            val scope = request.remember?.trim()?.lowercase()?.let {
+                when (it) {
+                    "workspace" -> com.minibot.control.permission.RuleScope.WORKSPACE
+                    "global" -> com.minibot.control.permission.RuleScope.GLOBAL
+                    else -> null
+                }
+            }
+            // 只有真正「本次通过」且用户选了记住范围时才落规则；重复点击（alreadyDecided）不再写。
+            val remembered = if (
+                scope != null && permissions != null &&
+                !result.alreadyDecided && result.approval.status == com.minibot.control.tool.ApprovalStatus.APPROVED
+            ) {
+                permissions.rememberForApproval(result.approval, scope).map { it.compact }
+            } else {
+                emptyList()
+            }
+            call.respond(ApprovalDecisionResponse(result.approval, result.alreadyDecided, remembered))
         } catch (error: ApprovalException) {
             call.respond(
                 HttpStatusCode.fromValue(error.status),

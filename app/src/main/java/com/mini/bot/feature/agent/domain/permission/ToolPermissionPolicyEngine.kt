@@ -1,5 +1,8 @@
 package com.mini.bot.feature.agent.domain.permission
 
+import com.minibot.kernel.permission.BuiltInSafeCommands
+import com.minibot.kernel.permission.ShellCommandParser
+
 import android.content.Context
 import com.mini.bot.R
 import com.mini.bot.feature.agent.domain.container.BackendExecutionContext

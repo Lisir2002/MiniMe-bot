@@ -141,6 +141,11 @@ data class ToolApprovalRequest(
     val command: String,
     val risk: ToolRisk,
     val timeoutMs: Long,
+    /** 规则文件里用的规范工具名（`Bash`、`writeFile`），与对模型暴露的名字一致。 */
+    val ruleTool: String = tool,
+    /** 「始终允许」会写入的规则前缀；空表示只能单次放行。 */
+    val rememberablePatterns: List<String> = emptyList(),
+    val rememberDisabledReason: String? = null,
 )
 
 interface ApprovalStore {

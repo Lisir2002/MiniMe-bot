@@ -1,4 +1,4 @@
-package com.mini.bot.feature.agent.domain.permission
+package com.minibot.kernel.permission
 
 /**
  * shell 命令的安全静态分析器——授权系统的安全核心。

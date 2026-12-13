@@ -3587,8 +3587,12 @@ class AIAgentViewModel @Inject constructor(
         cloudChat.close()
     }
 
-    fun resolveCloudApproval(approve: Boolean) {
-        cloudChat.decideApproval(approve)
+    fun resolveCloudApproval(choice: PermissionChoice) {
+        cloudChat.decideApproval(
+            approve = choice != PermissionChoice.REJECT,
+            // 「始终允许」落本工作区的规则文件，与本地项目级规则的语义一致。
+            remember = if (choice == PermissionChoice.ALWAYS) "workspace" else null,
+        )
     }
 
     /**

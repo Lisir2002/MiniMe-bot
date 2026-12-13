@@ -1836,6 +1836,11 @@
     <string name="perm_entire_tool">Entire tool</string>
     <string name="perm_deny">Deny</string>
     <string name="perm_promote_to_global">Promote to global</string>
+    <string name="perm_cloud_loading">Loading cloud rules…</string>
+    <string name="perm_cloud_load_failed">Failed to load cloud rules: %1$s</string>
+    <string name="perm_always_ask_group">Always ask</string>
+    <string name="perm_ask">Ask</string>
+    <string name="perm_cloud_rules_hint">Rules live in the cloud workspace and apply to every session using it</string>
     <string name="perm_safety_group">Safety</string>
     <string name="perm_disable_safety_interception">Disable safety interception</string>
     <string name="perm_disable_safety_interception_desc">When on, AUTO mode stops blocking catastrophic deletes and Shizuku prompts</string>
