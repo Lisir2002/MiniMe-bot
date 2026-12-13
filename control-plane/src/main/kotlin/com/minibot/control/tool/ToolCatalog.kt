@@ -21,7 +21,7 @@ object ToolCatalog {
             ToolParameter(
                 name = "path",
                 type = ParameterType.STRING,
-                description = "文件路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。",
+                description = "文件路径：工作区相对路径（a.txt）或容器内绝对路径（/workspace/a.txt、/etc/hosts）。工作区外只读写容器自身文件系统。",
             ),
             ToolParameter(
                 name = "start_line",
@@ -70,17 +70,18 @@ object ToolCatalog {
 
     private val writeFile = ToolSpec(
         name = CloudToolNames.WRITE_FILE,
-        description = "写入文件内容，文件不存在时自动创建（含父目录）。单次上限 12KB，长文件先用它写首块（≤8KB），再用 appendFile 逐块追加。局部修改请用 editFile。",
+        description = "整文件写入，文件不存在时自动创建（含父目录）。长内容会自动分块传输，单次最多 4MB，" +
+            "不需要为了长度限制手工拆多次；超限时才需要分批并配合 appendFile。局部修改请用 editFile。",
         parameters = listOf(
             ToolParameter(
                 name = "path",
                 type = ParameterType.STRING,
-                description = "目标文件：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。父目录会自动创建。",
+                description = "目标文件：工作区相对路径或容器内绝对路径（/etc/hosts、/tmp/a.sh）。父目录会自动创建；工作区外的写入落在容器自身文件系统。",
             ),
             ToolParameter(
                 name = "content",
                 type = ParameterType.STRING,
-                description = "本次写入的内容，建议 ≤8KB（硬上限 12KB）。更长的文件请用 appendFile 分块追加。",
+                description = "文件完整内容。普通源码、配置、文档直接整段传入即可；超过 4MB 才会被拒绝。",
             ),
             ToolParameter(
                 name = "overwrite",
@@ -94,17 +95,17 @@ object ToolCatalog {
 
     private val appendFile = ToolSpec(
         name = CloudToolNames.APPEND_FILE,
-        description = "把内容追加到文件末尾，文件不存在时自动创建（含父目录）。用于分块写长文件或写日志，不会覆盖已有内容。",
+        description = "把内容追加到文件末尾，文件不存在时自动创建（含父目录）。用于写日志或分段生成大文件，不会覆盖已有内容。",
         parameters = listOf(
             ToolParameter(
                 name = "path",
                 type = ParameterType.STRING,
-                description = "目标文件：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。",
+                description = "目标文件：工作区相对路径或容器内绝对路径。",
             ),
             ToolParameter(
                 name = "content",
                 type = ParameterType.STRING,
-                description = "要追加的内容，单次最多 32KB。换行需要自己带上。",
+                description = "要追加的内容，单次最多 4MB，同样会自动分块。换行需要自己带上。",
             ),
         ),
         additionalProperties = false,
@@ -117,7 +118,7 @@ object ToolCatalog {
             ToolParameter(
                 name = "path",
                 type = ParameterType.STRING,
-                description = "文件路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。",
+                description = "文件路径：工作区相对路径或容器内绝对路径（如 /etc/nginx/nginx.conf）。",
             ),
             ToolParameter(
                 name = "edits",
@@ -307,14 +308,32 @@ object ToolCatalog {
             ToolParameter(
                 name = "n",
                 type = ParameterType.INTEGER,
-                description = "生成张数，默认 1，最多 4。云端当前每次一张，超过 1 按 1 处理。",
+                description = "生成张数，默认 1，最多 4；多张会逐张生成并各自保存。",
                 required = false,
                 schemaExtras = mapOf("minimum" to 1, "maximum" to 4),
             ),
             ToolParameter(
+                name = "quality",
+                type = ParameterType.STRING,
+                description = "画质档：low/medium/high/auto/standard/hd，缺省 auto。",
+                required = false,
+            ),
+            ToolParameter(
+                name = "background",
+                type = ParameterType.STRING,
+                description = "背景：transparent 透明底（输出 png）、opaque 不透明、auto 由模型决定。",
+                required = false,
+            ),
+            ToolParameter(
+                name = "moderation",
+                type = ParameterType.STRING,
+                description = "内容审核强度（可选），服务端支持时透传。",
+                required = false,
+            ),
+            ToolParameter(
                 name = "output_path",
                 type = ParameterType.STRING,
-                description = "可选保存路径，如 generated-images/cat.jpg；缺省自动生成文件名。",
+                description = "可选保存路径，如 generated-images/cat.jpg；多张时自动加 -1、-2 序号。缺省自动命名。",
                 required = false,
             ),
         ),
@@ -421,18 +440,39 @@ object ToolCatalog {
 
     private val viewImage = ToolSpec(
         name = CloudToolNames.VIEW_IMAGE,
-        description = "读取工作区图片并提取其中的文字，由控制面直接执行，不需要安装 OCR 或依赖 App。" +
-            "适合截图、扫描件、带文字的界面图；纯照片没有文字时会返回未识别到文字。",
+        description = "用视觉模型看图片，直接拿到画面内容。支持 JPEG/PNG/GIF/WebP，单张不超过 4MB，" +
+            "一次最多 5 张。需要继续追问同几张图时带上返回的 vision_id。" +
+            "没有可用视觉模型时会退化为文字识别（OCR），只能拿到图中的文字。" +
+            "做视觉判断、看界面布局、核对截图效果时优先用它，而不是让用户描述。",
         parameters = listOf(
+            ToolParameter(
+                name = "images",
+                type = ParameterType.ARRAY,
+                description = "图片路径列表，1~5 张。可用工作区相对路径（a.png）或容器绝对路径（/workspace/a.png、/tmp/shot.png）。",
+                required = false,
+            ),
+            ToolParameter(
+                name = "id",
+                type = ParameterType.STRING,
+                description = "识图会话 id：想对同一批图片继续追问时传上一次返回的 vision_id。",
+                required = false,
+            ),
+            ToolParameter(
+                name = "prompt",
+                type = ParameterType.STRING,
+                description = "想从图片里看什么（可选）。不传则默认详细描述内容，有界面或报错时列出关键信息。",
+                required = false,
+            ),
+            ToolParameter(
+                name = "detail",
+                type = ParameterType.STRING,
+                description = "看图精度：low 只看整体（省 token）、high 默认、original 保留原始细节。",
+                required = false,
+            ),
             ToolParameter(
                 name = "path",
                 type = ParameterType.STRING,
-                description = "图片路径：/workspace 表示当前工作区根，/workspace/... 为工作区内的相对路径。",
-            ),
-            ToolParameter(
-                name = "question",
-                type = ParameterType.STRING,
-                description = "想从图片里找的内容（可选），例如“错误提示是什么”。",
+                description = "旧参数，等价于 images 只传一张；新调用请用 images。",
                 required = false,
             ),
         ),

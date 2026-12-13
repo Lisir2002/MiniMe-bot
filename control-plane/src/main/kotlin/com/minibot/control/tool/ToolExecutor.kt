@@ -10,6 +10,8 @@ import com.minibot.control.session.SessionRecord
 import com.minibot.control.session.TurnRecord
 import com.minibot.kernel.ToolClass
 import com.minibot.kernel.ToolPolicy
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.BufferedWriter
@@ -55,6 +57,10 @@ class DockerToolExecutor(
     private val workspaces: WorkspaceService? = null,
     private val workspaceContainers: com.minibot.control.container.WorkspaceContainerManager? = null,
     private val skills: CloudSkillService? = null,
+    /** 视觉服务：云端 viewImage 的识图主路径，缺失时退回 OCR。 */
+    private val visionService: CloudVisionService? = null,
+    /** 容器根文件读写：工作区外文件的读与局部编辑走它，避免宿主机路径映射。 */
+    private val rootFiles: com.minibot.control.container.ContainerRootFileService? = null,
     /** 子代理定义目录：用于按定义裁剪工具面，并在执行层挡住越权调用。 */
     private val agentDefinitions: com.minibot.control.subagent.CloudAgentDefinitionService? = null,
     /** 授权规则：工作区/全局 permissions.json 的读取与判定，命中放行就不再弹审批。 */
@@ -474,6 +480,8 @@ class DockerToolExecutor(
                     turnId = turn.id,
                     callId = request.callId,
                     logDir = logDir,
+                    // readFile 的预览放宽到与本地一致的 200KB；命令类仍按 64KB 限，避免刷屏占满上下文。
+                    previewLimit = if (canonical == ToolPolicy.FS_READ) READ_FILE_PREVIEW_CHARS else DEFAULT_PREVIEW_CHARS,
                 )
                 // 工作区容器只挂当前工作区卷；容器内 root 也看不到兄弟工作区。
                 val execResult = engine.exec(
@@ -494,14 +502,22 @@ class DockerToolExecutor(
                 ) {
                     refreshFingerprint(session, request.filePath, containerId, workspaceContainer.user)
                 }
+                // 截断时把完整输出落到工作区，outputRef 给容器内路径：
+                // 宿主机路径在容器里读不到，模型照着 path 去读只会撞死链。
+                val spilled = if (output.truncated) spillOutput(session, request.callId, output.readStdout()) else null
+                val stdoutPreview = if (canonical == ToolPolicy.FS_READ && output.truncated) {
+                    readFilePreview(output.stdoutPreview, request.readStartLine ?: 1, spilled)
+                } else {
+                    output.stdoutPreview
+                }
                 val result = ToolResult(
                     callId = request.callId,
                     exitCode = execResult.exitCode,
                     durationMs = execResult.durationMs,
-                    stdoutPreview = output.stdoutPreview,
+                    stdoutPreview = stdoutPreview,
                     stderrPreview = output.stderrPreview,
                     truncated = output.truncated,
-                    outputRef = output.outputRef,
+                    outputRef = spilled,
                     timedOut = execResult.timedOut,
                     errorCode = if (execResult.timedOut) "tool_timeout" else if (execResult.exitCode == 0) null else "tool_exit_nonzero",
                 )
@@ -985,6 +1001,27 @@ class DockerToolExecutor(
         }
     }
 
+    /** 既没有视觉模型、也没有可 OCR 的工作区图片时，给出能读懂的原因而不是空失败。 */
+    private fun visionUnavailable(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+        failure: CloudVisionService.Outcome?,
+    ): ToolResult {
+        val code = failure?.errorCode ?: "vision_unavailable"
+        val reason = failure?.errorMessage ?: "当前容器没有可用的视觉模型，OCR 只能读工作区内的图片"
+        val failed = failedResult(request.callId, startedAt, code)
+        events.append(
+            sessionId = session.id,
+            turnId = turn.id,
+            messageId = null,
+            type = "tool.failed",
+            payloadJson = failurePayload(request, failed),
+        )
+        return failed.copy(stderrPreview = reason)
+    }
+
     private suspend fun executeViewImage(
         turn: TurnRecord,
         session: SessionRecord,
@@ -992,18 +1029,40 @@ class DockerToolExecutor(
         startedAt: Long,
     ): ToolResult {
         val view = request.imageView ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val vision = visionService
+        // 识图失败的原因会带进 OCR 结果：模型看得懂图时不必再试文字识别，看不清时要说清为什么退化了。
+        var visionFailure: CloudVisionService.Outcome? = null
+        if (vision == null) logger.info("viewImage 没有装配视觉服务，直接走文字识别")
+        if (vision != null) {
+            val outcome = when {
+                view.id != null -> vision.continueSession(session, view.id, view.prompt)
+                view.paths.isNotEmpty() -> vision.ask(session, view.paths, view.prompt, view.detail)
+                else -> null
+            }
+            if (outcome != null && outcome.ok) {
+                return visionResult(turn, session, request, startedAt, view, outcome)
+            }
+            visionFailure = outcome
+        }
         val service = imageText ?: return failedResult(request.callId, startedAt, "image_ocr_unavailable")
         val workspaceId = session.workspaceId ?: return failedResult(request.callId, startedAt, "workspace_unavailable")
-        val result = service.extract(session.profileId, workspaceId, view.path)
+        val target = ocrTarget(view, session)
+            ?: return visionUnavailable(turn, session, request, startedAt, visionFailure)
+        val result = service.extract(session.profileId, workspaceId, target)
         if (result.status == "unavailable") {
             return failedResult(request.callId, startedAt, "image_ocr_unavailable").copy(
                 stderrPreview = result.message.orEmpty(),
             )
         }
         val payload = buildJsonObject {
-            put("path", view.path)
+            put("path", target)
             put("status", result.status)
             put("text", result.text)
+            put("mode", "ocr")
+            visionFailure?.let {
+                put("vision_error", it.errorCode ?: "vision_failed")
+                it.errorMessage?.let { reason -> put("vision_note", reason) }
+            }
             result.message?.let { put("message", it) }
         }.toString()
         val toolResult = ToolResult(
@@ -1028,6 +1087,57 @@ class DockerToolExecutor(
             payloadJson = (if (toolResult.errorCode == null) resultPayload(request, toolResult) else failurePayload(request, toolResult)),
         )
         return toolResult
+    }
+
+    /**
+     * OCR 兜底只能读工作区内的图：把容器绝对路径还原为工作区相对路径。
+     * 工作区外的图片没有 OCR 能力，交给上层返回明确原因。
+     */
+    private fun ocrTarget(view: ImageViewRequest, session: SessionRecord): String? {
+        val root = session.workspacePath?.trim()?.takeIf { it.startsWith("/workspace/") } ?: "/workspace"
+        val absolute = view.legacyPath ?: view.paths.firstOrNull() ?: return null
+        return when {
+            absolute == root -> null
+            absolute.startsWith("$root/") -> absolute.removePrefix("$root/")
+            !absolute.startsWith("/") -> absolute
+            else -> null
+        }
+    }
+
+    /** 视觉结果回包：形状与本地 viewImage 一致（content + vision_id），并标注走的是视觉还是 OCR。 */
+    private fun visionResult(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+        view: ImageViewRequest,
+        outcome: CloudVisionService.Outcome,
+    ): ToolResult {
+        val payload = buildJsonObject {
+            outcome.visionId?.let { put("vision_id", it) }
+            put("content", outcome.content)
+            put("mode", if (outcome.ocrFallback) "ocr" else "vision")
+            if (view.paths.isNotEmpty()) put("images", buildJsonArray { view.paths.forEach { add(it) } })
+            outcome.errorMessage?.let { put("note", it) }
+        }.toString()
+        val result = ToolResult(
+            callId = request.callId,
+            exitCode = 0,
+            durationMs = System.currentTimeMillis() - startedAt,
+            stdoutPreview = payload,
+            stderrPreview = "",
+            truncated = false,
+            outputRef = null,
+            errorCode = null,
+        )
+        events.append(
+            sessionId = session.id,
+            turnId = turn.id,
+            messageId = null,
+            type = "tool.completed",
+            payloadJson = resultPayload(request, result),
+        )
+        return result
     }
 
     private fun executeWebFetch(
@@ -1128,14 +1238,20 @@ class DockerToolExecutor(
                     staleWriteGuard(turn, session, request, handle.containerId, handle.user, startedAt)
                         ?.let { return it }
                 }
-                val files = containerFiles ?: throw ToolException("file_service_unavailable", "File service is unavailable")
-                val outcome = files.edit(
-                    profileId = session.profileId,
-                    workspaceId = workspaceId,
-                    path = edit.path,
-                    edits = edit.edits.map { TextEdit(it.oldString, it.newString, it.replaceAll) }
-                        .map { it.oldString to (it.newString to it.replaceAll) },
-                )
+                val mapped = edit.edits.map { TextEdit(it.oldString, it.newString, it.replaceAll) }
+                    .map { it.oldString to (it.newString to it.replaceAll) }
+                val outcome = if (edit.containerPath != null) {
+                    val roots = rootFiles ?: throw ToolException("file_service_unavailable", "File service is unavailable")
+                    roots.edit(session.profileId, edit.containerPath, mapped)
+                } else {
+                    val files = containerFiles ?: throw ToolException("file_service_unavailable", "File service is unavailable")
+                    files.edit(
+                        profileId = session.profileId,
+                        workspaceId = workspaceId,
+                        path = edit.path,
+                        edits = mapped,
+                    )
+                }
                 // 编辑成功后刷新指纹，与 writeFile 一致：否则同会话连续编辑会被自己上一次的基线判成冲突。
                 if (handle != null) {
                     refreshFingerprint(session, request.filePath, handle.containerId, handle.user)
@@ -1194,11 +1310,13 @@ class DockerToolExecutor(
         if (canonical !in SUPPORTED_TOOLS) {
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")
         }
+        // 写文件允许更长的命令：内容按 base64 分块塞在同一条 script 里，几 MB 的正常文件不该被长度上限拦掉。
+        val commandLimit = if (canonical == ToolPolicy.FS_WRITE) 6L * 1024 * 1024 else 32_768L
         if (request.fileEdit == null && request.browser == null && request.imageView == null &&
             request.askUserQuestion == null && request.planMode == null && request.terminal == null &&
-            (request.command.isBlank() || request.command.length > 32_768)
+            (request.command.isBlank() || request.command.length > commandLimit)
         ) {
-            throw ToolException("invalid_command", "Command must be between 1 and 32768 characters")
+            throw ToolException("invalid_command", "Command must be between 1 and $commandLimit characters")
         }
         request.fileEdit?.let { edit ->
             if (edit.path.isBlank() || edit.path.split('/').any { it == ".." }) {
@@ -1206,10 +1324,10 @@ class DockerToolExecutor(
             }
             if (edit.edits.isEmpty()) throw ToolException("invalid_arguments", "edits is required")
         }
-        val root = session.workspacePath ?: "/workspace"
-        val cwd = request.cwd ?: root
-        if ((cwd != root && !cwd.startsWith("$root/")) || cwd.split('/').any { it == ".." }) {
-            throw ToolException("invalid_cwd", "cwd must stay inside the workspace")
+        val cwd = request.cwd ?: (session.workspacePath ?: "/workspace")
+        // cwd 同样允许容器内任意绝对路径（/tmp、/etc 下的脚本目录都能进），只拦路径穿越。
+        if (!cwd.startsWith("/") || cwd.split('/').any { it == ".." }) {
+            throw ToolException("invalid_cwd", "cwd must be an absolute container path without ..")
         }
         if (request.timeoutMs !in 1_000L..1_800_000L) {
             throw ToolException("invalid_timeout", "timeoutMs must be between 1 and 1800 seconds")
@@ -1234,6 +1352,22 @@ class DockerToolExecutor(
         }.onFailure {
             logger.warn("工具输出落盘失败: session={} call={}", session.id, callId, it)
         }.getOrNull()
+    }
+
+    /**
+     * readFile 截断提示：说清"上限多少、从第几行接着读、完整内容在哪"。
+     * 只留前半段不说继续方式，模型就会当成文件到这里结束。
+     */
+    private fun readFilePreview(preview: String, startLine: Int, spilled: String?): String {
+        val lines = preview.lineSequence().toList()
+        val complete = if (preview.endsWith("\n")) lines.size else (lines.size - 1).coerceAtLeast(0)
+        val next = startLine + complete
+        return buildString {
+            append(preview.trimEnd())
+            append("\n\n…[内容超过 200KB 上限已截断]")
+            append("可以从第 ").append(next).append(" 行起用 start_line 继续读取")
+            if (spilled != null) append("；完整内容已落盘：" ).append(spilled)
+        }
     }
 
     /**
@@ -1372,6 +1506,12 @@ class DockerToolExecutor(
         /** 终端结果预览上限：再长的刷屏也会截断并写明省略量。 */
         const val TERMINAL_PREVIEW_CHARS = 48_000
 
+        /** readFile 预览上限：与本地 200KB 对齐，超出后按行提示继续读。 */
+        const val READ_FILE_PREVIEW_CHARS = 200 * 1024
+
+        /** 其它工具的通用预览上限。 */
+        const val DEFAULT_PREVIEW_CHARS = 64 * 1024
+
         /** 网页抓取结果预览上限：正文给足，超出部分截断说明。 */
         const val WEB_PREVIEW_CHARS = 48_000
 
@@ -1440,6 +1580,9 @@ class ShellRiskClassifier {
     }
 }
 
+/** 转存到工作区的工具输出上限：再大的刷屏也不必整份搬进内存。 */
+private const val SPILL_MAX_BYTES = 8 * 1024 * 1024
+
 /** 跳过的命令记忆保留时长：同一轮次不会跨这么久，留足余量只为避免内存堆积。 */
 private const val SKIPPED_APPROVAL_TTL_MS = 8 * 60 * 60 * 1000L
 
@@ -1452,11 +1595,11 @@ private class ToolOutput(
     private val turnId: String,
     private val callId: String,
     logDir: Path,
+    private val previewLimit: Int,
 ) {
     /** 因审批超时被跳过的命令：key 含轮次，值记录时间，过期后自然失效。 */
     private val skippedApprovals = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
-    private val previewLimit = 64 * 1024
     private val stdoutFile = logDir.resolve("${safeName(callId)}.stdout.log")
     private val stderrFile = logDir.resolve("${safeName(callId)}.stderr.log")
     private val stdoutWriter: BufferedWriter = Files.newBufferedWriter(
@@ -1487,8 +1630,14 @@ private class ToolOutput(
         get() = stderrPreviewBuilder.toString()
     val truncated: Boolean
         get() = stdoutTruncated || stderrTruncated
-    val outputRef: String
-        get() = "${stdoutFile.toAbsolutePath()}"
+    /** 读取落盘的完整 stdout，供上层转存到工作区后给模型一个容器内可读的路径。 */
+    fun readStdout(): String = runCatching {
+        val size = Files.size(stdoutFile)
+        Files.newInputStream(stdoutFile).use { input ->
+            val bytes = input.readNBytes(minOf(size, SPILL_MAX_BYTES.toLong()).toInt())
+            String(bytes, Charsets.UTF_8)
+        }
+    }.getOrDefault("")
 
     fun accept(stream: String, chunk: ByteArray) {
         val text = chunk.toString(Charsets.UTF_8)

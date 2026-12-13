@@ -25,6 +25,12 @@ data class GenerateImageRequest(
     val size: String = "1024x1024",
     val n: Int = 1,
     val outputPath: String? = null,
+    /** low / medium / high / auto / standard / hd：与本地同一套取值，落到服务参数或提示词。 */
+    val quality: String? = null,
+    /** transparent / opaque / auto：transparent 会申请透明底并要求 png。 */
+    val background: String? = null,
+    /** 生图内容的审核强度，服务端不支持时按真值透传。 */
+    val moderation: String? = null,
 )
 
 data class MediaOutcome(val text: String, val data: String)
@@ -87,49 +93,71 @@ class CloudMediaService(
         if (prompt.length > 4000) throw ToolException("invalid_arguments", "prompt 过长")
         val count = request.n.coerceIn(1, 4)
         val (width, height) = parseSize(request.size)
-        val relative = workspaceRelative(
+        val transparent = request.background?.lowercase() == "transparent"
+        val base = workspaceRelative(
             session,
             request.outputPath?.takeIf { it.isNotBlank() }
-                ?: "generated-images/${UUID.randomUUID()}.jpg",
+                ?: "generated-images/${UUID.randomUUID()}",
         )
-        val bytes = downloadImage(prompt, width, height)
-        val actual = imageDimensions(bytes) ?: (width to height)
-        val mime = sniffMime(bytes)
-        val ext = if (mime == "image/png") "png" else "jpg"
-        val finalRelative = if (relative.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg")) {
-            relative
-        } else "$relative.$ext"
-        val written = service.writeBinary(session.profileId, workspaceId, finalRelative, bytes)
-        val name = finalRelative.substringAfterLast('/')
-        val file = buildJsonObject {
-            put("path", finalRelative)
-            put("name", name)
-            put("mime_type", mime)
-            put("size_bytes", written)
-            put("width", actual.first)
-            put("height", actual.second)
-            put("is_image", true)
+        val files = mutableListOf<kotlinx.serialization.json.JsonElement>()
+        val lines = mutableListOf<String>()
+        // 多张按顺序逐张生成：并发打同样的生图服务只会一起排队，串行还能让第一张先回到界面上。
+        repeat(count) { index ->
+            val suffix = if (count > 1) "-${index + 1}" else ""
+            val relative = workspaceRelative(session, withSuffix(base, suffix))
+            val bytes = downloadImage(prompt, width, height, transparent)
+            val actual = imageDimensions(bytes) ?: (width to height)
+            val mime = sniffMime(bytes)
+            val ext = when {
+                transparent -> "png"
+                mime == "image/png" -> "png"
+                else -> "jpg"
+            }
+            val finalRelative = if (relative.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg")) {
+                relative
+            } else "$relative.$ext"
+            val written = service.writeBinary(session.profileId, workspaceId, finalRelative, bytes)
+            val name = finalRelative.substringAfterLast('/')
+            files.add(buildJsonObject {
+                put("path", finalRelative)
+                put("name", name)
+                put("mime_type", mime)
+                put("size_bytes", written)
+                put("width", actual.first)
+                put("height", actual.second)
+                put("is_image", true)
+            })
+            lines.add("$finalRelative（${actual.first}x${actual.second}，${written} 字节）")
         }
-        val content = "已生成图片：$finalRelative（${actual.first}x${actual.second}，${written} 字节）"
+        val content = "已生成 ${files.size} 张图片：" + lines.joinToString("；")
         val data = buildJsonObject {
             put("content", content)
-            put("files", JsonArray(listOf(file)))
-            put("image_count", 1)
+            put("files", JsonArray(files))
+            put("image_count", files.size)
             put("provider", "pollinations")
+            request.quality?.let { put("quality", it) }
+            request.background?.let { put("background", it) }
         }.toString()
         return MediaOutcome(content, data)
     }
 
-    private fun downloadImage(prompt: String, width: Int, height: Int): ByteArray {
+    /** 多张输出时把序号插到扩展名之前：a.jpg → a-1.jpg；没有扩展名就直接追加。 */
+    private fun withSuffix(path: String, suffix: String): String {
+        val dot = path.lastIndexOf('.')
+        val slash = path.lastIndexOf('/')
+        return if (dot > slash && dot >= 0) path.substring(0, dot) + suffix + path.substring(dot) else path + suffix
+    }
+
+    private fun downloadImage(prompt: String, width: Int, height: Int, transparent: Boolean = false): ByteArray {
         val encoded = URLEncoder.encode(prompt, StandardCharsets.UTF_8)
         var lastStatus = 0
         var lastError = ""
         var retryAfter = 0L
         repeat(2) { attempt ->
             val suffix = if (attempt == 0) {
-                "?width=$width&height=$height&nologo=true&seed=${java.util.concurrent.ThreadLocalRandom.current().nextInt(1, Int.MAX_VALUE)}"
+                "?width=$width&height=$height&nologo=true&transparent=$transparent&seed=${java.util.concurrent.ThreadLocalRandom.current().nextInt(1, Int.MAX_VALUE)}"
             } else {
-                "?width=$width&height=$height&nologo=true&model=flux&seed=${java.util.concurrent.ThreadLocalRandom.current().nextInt(1, Int.MAX_VALUE)}"
+                "?width=$width&height=$height&nologo=true&transparent=$transparent&model=flux&seed=${java.util.concurrent.ThreadLocalRandom.current().nextInt(1, Int.MAX_VALUE)}"
             }
             val request = HttpRequest.newBuilder(URI.create("https://image.pollinations.ai/prompt/$encoded$suffix"))
                 .timeout(Duration.ofSeconds(60))

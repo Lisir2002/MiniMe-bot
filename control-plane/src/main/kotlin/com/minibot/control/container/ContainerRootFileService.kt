@@ -81,6 +81,69 @@ class ContainerRootFileService(
         )
     }
 
+    /**
+     * 容器内按精确字符串局部修改文件：读原文 → 在内存里应用全部编辑 → 整体写回。
+     * 用于工作区以外的文件（/etc、/tmp、/usr/local/bin 等），语义与工作区编辑一致：
+     * 任一处不匹配就整体失败，不会写进去一半。
+     */
+    fun edit(profileId: String, path: String, edits: List<Pair<String, Pair<String, Boolean>>>): EditOutcome {
+        val target = normalize(path)
+        val original = String(readBytes(profileId, target, MAX_EDIT_BYTES), StandardCharsets.UTF_8)
+        val crlf = original.contains("\r\n")
+        var content = if (crlf) original.replace("\r\n", "\n") else original
+        var replacements = 0
+        edits.forEachIndexed { index, (oldRaw, newPair) ->
+            val oldString = if (crlf) oldRaw.replace("\r\n", "\n") else oldRaw
+            val newString = if (crlf) newPair.first.replace("\r\n", "\n") else newPair.first
+            if (oldString.isEmpty()) throw fileError("empty_old_string", "第 ${index + 1} 个编辑的 old_string 不能为空", 400)
+            if (oldString == newString) throw fileError("no_op", "第 ${index + 1} 个编辑的 old_string 与 new_string 相同", 400)
+            var occurrences = 0
+            var cursor = 0
+            while (true) {
+                val hit = content.indexOf(oldString, cursor)
+                if (hit < 0) break
+                occurrences++
+                cursor = hit + oldString.length
+            }
+            if (occurrences == 0) throw fileError("no_match", "第 ${index + 1} 个编辑未在文件中找到 old_string", 409)
+            if (occurrences > 1 && !newPair.second) {
+                throw fileError(
+                    "multiple_matches",
+                    "第 ${index + 1} 个编辑匹配到 $occurrences 处，请提供更长的唯一上下文，或设置 replace_all=true",
+                    409,
+                )
+            }
+            if (newPair.second) {
+                content = content.replace(oldString, newString)
+                replacements += occurrences
+            } else {
+                val hit = content.indexOf(oldString)
+                content = content.substring(0, hit) + newString + content.substring(hit + oldString.length)
+                replacements++
+            }
+        }
+        val normalizedOriginal = if (crlf) original.replace("\r\n", "\n") else original
+        if (content == normalizedOriginal) throw fileError("no_change", "编辑后文件内容没有变化", 400)
+        val bytes = (if (crlf) content.replace("\n", "\r\n") else content)
+        write(profileId, target, WriteFileRequest(target, bytes))
+        val totalLines = content.count { it == '\n' } + 1
+        val originalLines = normalizedOriginal.count { it == '\n' } + 1
+        val added = (totalLines - originalLines).coerceAtLeast(0)
+        val removed = (originalLines - totalLines).coerceAtLeast(0)
+        return EditOutcome(target, edits.size, replacements, totalLines, added, removed)
+    }
+
+    /** 按原始字节读取容器内文件；图片这类二进制内容必须走这里，不能按文本解。 */
+    fun readBytes(profileId: String, path: String, maxBytes: Long = 4L * 1024 * 1024): ByteArray {
+        val target = normalize(path)
+        val script = """
+            p=${quote(target)}
+            [ -f "${'$'}p" ] || exit 5
+            head -c ${maxBytes} -- "${'$'}p"
+        """.trimIndent()
+        return execBytes(profileId, script, "not_a_file", 60_000L)
+    }
+
     fun write(profileId: String, path: String, request: WriteFileRequest) {
         val target = normalize(path)
         val parent = target.substringBeforeLast('/', "/").ifBlank { "/" }
@@ -150,6 +213,11 @@ class ContainerRootFileService(
     }
 
     private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    private companion object {
+        /** 单文件编辑上限：与工作区编辑同一口径，超过就明确拒绝而不是悄悄截断。 */
+        const val MAX_EDIT_BYTES = 4L * 1024 * 1024
+    }
 
     private fun fileError(code: String, message: String, status: Int) =
         ContainerException(ContainerError(code, message, status))

@@ -32,6 +32,7 @@ import com.mini.bot.feature.agent.domain.tool.file.ReadFileTool
 import com.mini.bot.feature.agent.domain.tool.file.SendFileTool
 import com.mini.bot.feature.agent.domain.tool.file.GenerateImageTool
 import com.mini.bot.feature.agent.domain.tool.file.ViewImageTool
+import com.mini.bot.feature.agent.domain.tool.file.AppendFileTool
 import com.mini.bot.feature.agent.domain.tool.file.WriteFileTool
 import com.mini.bot.feature.agent.domain.tool.editor.EditFileTool
 import com.mini.bot.feature.agent.domain.tool.container.ExecuteCommandTool
@@ -39,6 +40,7 @@ import com.mini.bot.feature.agent.domain.tool.container.TerminalSessionTool
 import com.mini.bot.feature.agent.domain.tool.explorer.ListFilesTool
 import com.mini.bot.feature.agent.domain.tool.explorer.SearchCodeTool
 import com.mini.bot.feature.agent.domain.tool.shizuku.ShizukuTool
+import com.mini.bot.feature.agent.domain.tool.skill.InstallSkillTool
 import com.mini.bot.feature.agent.domain.tool.skill.LoadSkillTool
 import com.mini.bot.feature.agent.domain.tool.question.AskUserQuestionTool
 import com.mini.bot.feature.agent.domain.tool.todo.TodoTool
@@ -391,6 +393,7 @@ object AgentModule {
         sendFileTool: SendFileTool,
         viewImageTool: ViewImageTool,
         writeFileTool: WriteFileTool,
+        appendFileTool: AppendFileTool,
         editFileTool: EditFileTool,
         generateImageTool: GenerateImageTool,
         executeCommandTool: ExecuteCommandTool,
@@ -399,6 +402,7 @@ object AgentModule {
         listFilesTool: ListFilesTool,
         searchCodeTool: SearchCodeTool,
         loadSkillTool: LoadSkillTool,
+        installSkillTool: InstallSkillTool,
         askUserQuestionTool: AskUserQuestionTool,
         manageMcpTool: ManageMcpTool,
         webSearchTool: WebSearchTool,
@@ -416,6 +420,7 @@ object AgentModule {
             register("sendFile", sendFileTool)
             register("viewImage", viewImageTool)
             register("writeFile", writeFileTool)
+            register("appendFile", appendFileTool)
             register("editFile", editFileTool)
             register("generateImage", generateImageTool)
             register("Bash", executeCommandTool)
@@ -424,6 +429,7 @@ object AgentModule {
             register("list", listFilesTool)
             register("search", searchCodeTool)
             register("loadSkill", loadSkillTool)
+            register("installSkill", installSkillTool)
             register("askUserQuestion", askUserQuestionTool)
             register("manageMcp", manageMcpTool)
             register("websearch", webSearchTool)

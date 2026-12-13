@@ -42,20 +42,20 @@ class ToolExecutorTest {
         )
         assertEquals(0, result.exitCode)
         assertEquals("hello\n", result.stdoutPreview)
-        assertNotNull(result.outputRef)
-        assertTrue(Files.exists(Path.of(result.outputRef!!)))
+        // 未截断的输出不转存工作区：outputRef 只在内容超出预览上限时给出。
+        assertFalse(result.truncated)
         assertEquals("/workspace", fixture.engine.cwd)
         assertTrue(fixture.sessionStore.events().any { it.type == "tool.started" })
         assertTrue(fixture.sessionStore.events().any { it.type == "tool.completed" })
     }
 
     @Test
-    fun `cwd outside workspace is rejected before started`() = runBlocking {
+    fun `cwd with traversal is rejected before started`() = runBlocking {
         val fixture = fixture()
         val result = fixture.executor.execute(
             fixture.turn,
             fixture.session,
-            request("pwd", "/workspaceX"),
+            request("pwd", "/workspace/../etc"),
         )
         assertEquals("invalid_cwd", result.errorCode)
         assertEquals(0, fixture.engine.execCalls)

@@ -25,7 +25,10 @@ object ToolCallParser {
     private val json = Json { ignoreUnknownKeys = true }
     private const val WORKSPACE = "/workspace"
     private const val MAX_READ_LINES = 2000
+    /** 单块上限：一条命令里塞这么多 base64，容器内 sh 仍然稳定。 */
     private const val MAX_WRITE_BYTES = 12_000
+    /** 整次写入上限：超过就要求拆多次，避免单条命令大到一个异常就全丢。 */
+    private const val MAX_WRITE_TOTAL_BYTES = 4 * 1024 * 1024
     private const val MAX_LIST_LINES = 500
     private const val MAX_SEARCH_LINES = 500
     private const val DEFAULT_TIMEOUT_SECONDS = 120
@@ -132,7 +135,16 @@ object ToolCallParser {
             start + MAX_READ_LINES - 1,
         )
         val command = "sed -n ${quote("${start},${end}p")} -- ${quote(path)}"
-        return request(call, canonical, turn, session, command, workspaceRoot(session), 60_000L, filePath = path)
+        return request(
+            call,
+            canonical,
+            turn,
+            session,
+            command,
+            workspaceRoot(session),
+            60_000L,
+            filePath = path,
+        ).copy(readStartLine = start)
     }
 
     private fun parseList(
@@ -183,8 +195,11 @@ object ToolCallParser {
         val content = arguments.string("content")
             ?: throw ToolException("invalid_arguments", "content is required")
         val contentBytes = content.toByteArray(Charsets.UTF_8).size
-        if (contentBytes > MAX_WRITE_BYTES) {
-            throw ToolException("content_too_large", "单次写入不能超过 12KB：先用同样的 path 写首块，再用 appendFile 逐块追加")
+        if (contentBytes > MAX_WRITE_TOTAL_BYTES) {
+            throw ToolException(
+                "content_too_large",
+                "单次写入不能超过 ${MAX_WRITE_TOTAL_BYTES / 1024}KB：大文件请拆成多次 writeFile/appendFile，或改用 Bash 生成",
+            )
         }
         val overwrite = arguments["overwrite"]?.jsonPrimitive?.booleanOrNull ?: true
         val root = workspaceRoot(session)
@@ -194,26 +209,36 @@ object ToolCallParser {
         } else {
             "if [ -e ${quote(path)} ]; then echo ${quote("File already exists: $path")} >&2; exit 17; fi; "
         }
-        // 内容走 base64 单行传递：命令里只剩字母数字和引号包裹的无害串，
-        // 不会被 heredoc 结束符、反引号、$ 展开或多层 shell 转义咬到。
-        // 写完回显字节数：cat 不产生 stdout，空结果会让模型和用户误以为没写进去。
         // 规范 id 里 appendFile 与 writeFile 同为 fs.write，只能看模型原始给的名字区分。
         val append = call.name.equals(CloudToolNames.APPEND_FILE, ignoreCase = true) || call.name == "fs.append"
-        val redirect = if (append) ">>" else ">"
-        val payload = java.util.Base64.getEncoder().encodeToString(content.toByteArray(Charsets.UTF_8))
+        // 内容走 base64 单行传递：命令里只剩字母数字和引号包裹的无害串，
+        // 不会被 heredoc 结束符、反引号、$ 展开或多层 shell 转义咬到。
+        // 超过单块上限时按字节切块、逐块追加到临时文件，最后 mv 收口：
+        // 中途失败不会留下半截目标文件，append 模式也会先带上原有内容。
+        val chunks = chunkBytes(content.toByteArray(Charsets.UTF_8), MAX_WRITE_BYTES)
+        val temp = "$path.minibot-tmp"
         val command = buildString {
             append(existsGuard)
             append("mkdir -p -- ").append(quote(parent))
-            append(" && printf %s ").append(quote(payload))
-            append(" | base64 -d ").append(redirect).append(' ').append(quote(path))
-            append("\nrc=\$?\n")
-            append("if [ \"\$rc\" -eq 0 ]; then printf ")
+            append("\n")
+            if (append) {
+                append("if [ -f ").append(quote(path)).append(" ]; then cat -- ").append(quote(path))
+                append(" > ").append(quote(temp)).append("; else : > ").append(quote(temp)).append("; fi\n")
+            } else {
+                append(": > ").append(quote(temp)).append("\n")
+            }
+            chunks.forEach { payload ->
+                append("printf %s ").append(quote(payload)).append(" | base64 -d >> ").append(quote(temp))
+                append(" || { rm -f ").append(quote(temp)).append("; exit 1; }\n")
+            }
+            append("mv -f -- ").append(quote(temp)).append(' ').append(quote(path)).append(" || exit 1\n")
+            append("printf ")
             // 格式串里的换行必须是字面量反斜杠 n，交给 printf 自己解释；
             // 写成 Kotlin 换行转义会让单引号跨行，容器里的 sh 报语法错误。
             append(quote(if (append) "Appended %s (%s bytes)\\n" else "Wrote %s (%s bytes)\\n"))
             append(' ')
-            append(quote(path)).append(' ').append(contentBytes).append("; fi\n")
-            append("exit \"\$rc\"")
+            append(quote(path)).append(' ').append(contentBytes).append("\n")
+            append("exit 0")
         }
         return request(call, canonical, turn, session, command, root, 60_000L, filePath = path, append = append)
     }
@@ -227,11 +252,10 @@ object ToolCallParser {
     ): ToolRequest {
         val containerPath = resolvePath(arguments.string("path"), session)
         val root = workspaceRoot(session)
-        val relative = when {
-            containerPath == root -> throw ToolException("invalid_path", "不能直接编辑工作区根目录")
-            containerPath.startsWith("$root/") -> containerPath.removePrefix("$root/")
-            else -> throw ToolException("invalid_path", "path must stay inside the workspace")
-        }
+        if (containerPath == root) throw ToolException("invalid_path", "不能直接编辑工作区根目录")
+        // 工作区内走工作区文件服务（宿主机直读直写、原子替换）；工作区外走容器内读写。
+        val outside = !containerPath.startsWith("$root/")
+        val relative = if (outside) containerPath else containerPath.removePrefix("$root/")
         val rawEdits = arguments["edits"] as? kotlinx.serialization.json.JsonArray
             ?: throw ToolException("invalid_arguments", "edits is required")
         if (rawEdits.isEmpty()) throw ToolException("invalid_arguments", "edits is required")
@@ -264,7 +288,7 @@ object ToolCallParser {
             cwd = root,
             timeoutMs = 60_000L,
             filePath = containerPath,
-            fileEdit = FileEditRequest(relative, edits),
+            fileEdit = FileEditRequest(relative, edits, containerPath = if (outside) containerPath else null),
         )
     }
 
@@ -390,10 +414,15 @@ object ToolCallParser {
         val n = arguments.string("n")?.toIntOrNull()?.coerceIn(1, 4) ?: 1
         val size = arguments.string("size")?.trim()?.takeIf { it.isNotEmpty() } ?: "1024x1024"
         val output = arguments.string("output_path")?.trim()?.takeIf { it.isNotEmpty() }
+        val quality = arguments.string("quality")?.trim()?.lowercase()
+            ?.takeIf { it in setOf("low", "medium", "high", "auto", "standard", "hd") }
+        val background = arguments.string("background")?.trim()?.lowercase()
+            ?.takeIf { it in setOf("transparent", "opaque", "auto") }
+        val moderation = arguments.string("moderation")?.trim()?.takeIf { it.isNotEmpty() }
         return request(
             call = call, canonical = canonical, turn = turn, session = session,
-            command = "generateImage ${prompt.take(120)}", cwd = workspaceRoot(session), timeoutMs = 120_000L,
-        ).copy(generateImage = GenerateImageRequest(prompt, size, n, output))
+            command = "generateImage ${prompt.take(120)}", cwd = workspaceRoot(session), timeoutMs = 240_000L,
+        ).copy(generateImage = GenerateImageRequest(prompt, size, n, output, quality, background, moderation))
     }
 
     private fun parseTerminal(
@@ -598,23 +627,49 @@ object ToolCallParser {
         session: SessionRecord,
         arguments: Map<String, JsonElement>,
     ): ToolRequest {
-        val containerPath = resolvePath(arguments.string("path"), session)
         val root = workspaceRoot(session)
-        val relative = when {
-            containerPath == root -> throw ToolException("invalid_path", "不能读取工作区根目录")
-            containerPath.startsWith("$root/") -> containerPath.removePrefix("$root/")
-            else -> throw ToolException("invalid_path", "path must stay inside the workspace")
+        val images = (arguments["images"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { path -> path.isNotEmpty() } }
+            ?.map { resolvePath(it, session) }
+            .orEmpty()
+        val legacy = arguments.string("path")?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { resolvePath(it, session) }
+        val id = arguments.string("id")?.trim()?.takeIf { it.isNotEmpty() }
+        if (images.isNotEmpty() && id != null) {
+            throw ToolException("invalid_arguments", "images 与 id 只能二选一")
         }
-        val question = arguments.string("question")?.trim()?.takeIf { it.isNotEmpty() }
+        if (images.isEmpty() && id == null && legacy == null) {
+            throw ToolException(
+                "invalid_arguments",
+                "缺少参数：开新会话传 images（1~5 张图片路径），继续追问传 id 与 prompt",
+            )
+        }
+        if (images.size > 5) throw ToolException("too_many_images", "一次最多 5 张图片")
+        val prompt = (arguments.string("prompt") ?: arguments.string("question"))
+            ?.trim()?.takeIf { it.isNotEmpty() }
+        val detail = arguments.string("detail")?.trim()?.lowercase()
+            ?.takeIf { it in setOf("low", "high", "original") } ?: "high"
+        val summary = when {
+            id != null -> "viewImage #$id"
+            images.isNotEmpty() -> "viewImage " + images.joinToString(", ")
+            else -> "viewImage $legacy"
+        }
         return request(
             call = call,
             canonical = canonical,
             turn = turn,
             session = session,
-            command = "viewImage $containerPath",
+            command = summary,
             cwd = root,
-            timeoutMs = 40_000L,
-            imageView = ImageViewRequest(relative, question),
+            timeoutMs = 90_000L,
+            imageView = ImageViewRequest(
+                paths = images,
+                id = id,
+                prompt = prompt,
+                detail = detail,
+                legacyPath = legacy,
+                legacyQuestion = prompt,
+            ),
         )
     }
 
@@ -858,11 +913,11 @@ object ToolCallParser {
             else -> "$root/$value"
         }
         val segments = candidate.split('/').filter { it.isNotEmpty() }
-        if (segments.any { it == ".." }) throw ToolException("invalid_path", "path must stay inside the workspace")
+        if (segments.any { it == ".." }) throw ToolException("invalid_path", "路径里不能包含 .. 片段")
         val normalized = "/" + segments.joinToString("/")
-        if (normalized != root && !normalized.startsWith("$root/")) {
-            throw ToolException("invalid_path", "path must stay inside the workspace")
-        }
+        // 与本地一致：工作区外的容器绝对路径同样可用（/etc、/tmp、/usr/local/bin 等）。
+        // 真正的边界是"容器只挂当前工作区卷 + 出口策略"，不是路径白名单；
+        // 再拦一次只会让模型学到一套和本地相反的路径习惯。
         return normalized
     }
 
@@ -870,6 +925,20 @@ object ToolCallParser {
         session.workspacePath?.trim()?.takeIf { it.startsWith("$WORKSPACE/") } ?: WORKSPACE
 
     private fun quote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    /** 按字节切块：每块各自 base64 编码后顺序拼接，解码结果与原字节完全一致。 */
+    private fun chunkBytes(bytes: ByteArray, size: Int): List<String> {
+        if (bytes.isEmpty()) return listOf("")
+        val encoder = java.util.Base64.getEncoder()
+        val chunks = ArrayList<String>((bytes.size + size - 1) / size)
+        var offset = 0
+        while (offset < bytes.size) {
+            val end = minOf(offset + size, bytes.size)
+            chunks.add(encoder.encodeToString(bytes.copyOfRange(offset, end)))
+            offset = end
+        }
+        return chunks
+    }
 
     private fun Map<String, JsonElement>.string(key: String): String? =
         this[key]?.jsonPrimitive?.contentOrNull

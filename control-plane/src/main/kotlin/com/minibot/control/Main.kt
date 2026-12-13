@@ -207,6 +207,14 @@ fun main(args: Array<String>) {
         sessions = sessionStore,
         events = eventStore,
     )
+    val rootFiles = ContainerRootFileService(dockerEngine, containerManager)
+    val visionService = com.minibot.control.tool.CloudVisionService(
+        models = modelService,
+        gateway = modelGateway,
+        files = containerFileService,
+        rootFiles = rootFiles,
+        dataDir = config.dataDir,
+    )
     val toolExecutor = DockerToolExecutor(
         engine = dockerEngine,
         containers = containerManager,
@@ -227,6 +235,8 @@ fun main(args: Array<String>) {
         skills = cloudSkills,
         agentDefinitions = cloudAgents,
         permissions = permissionEvaluator,
+        visionService = visionService,
+        rootFiles = rootFiles,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,

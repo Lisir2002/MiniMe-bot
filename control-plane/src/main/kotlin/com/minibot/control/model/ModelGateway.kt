@@ -155,7 +155,7 @@ class ModelGateway(
             put(
                 "messages",
                 buildJsonArray {
-                    val includeImages = ModelCapabilities.supportsVision(binding.definition)
+                    val includeImages = request.allowImages || ModelCapabilities.supportsVision(binding.definition)
                     request.messages.forEach { add(messageJson(it, includeImages)) }
                 },
             )

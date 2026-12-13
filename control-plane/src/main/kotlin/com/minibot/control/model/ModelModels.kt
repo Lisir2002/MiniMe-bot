@@ -168,6 +168,11 @@ data class ModelCallRequest(
     val messages: List<ModelGatewayMessage>,
     val maxTokens: Int = 4096,
     val tools: List<ModelToolDefinition> = emptyList(),
+    /**
+     * 明确允许把图片块发给渠道。识图这类"就是要发图"的场景用，
+     * 不再受模型定义里是否声明了视觉能力限制；渠道不支持时由调用方降级。
+     */
+    val allowImages: Boolean = false,
 )
 
 data class ModelCallUsage(

@@ -8,7 +8,7 @@
 
 ## 工具选择
 - 专用工具优先，shell 只用于专用工具做不到的事。
-- 文件：读用 `readFile`，局部修改用 `editFile`，新建或整文件重写用 `writeFile`，展示用 `sendFile`，看图片用 `viewImage`。
+- 文件：读用 `readFile`，局部修改用 `editFile`，新建或整文件重写用 `writeFile`，追加用 `appendFile`，展示用 `sendFile`，看图片用 `viewImage`。
 - 修改已有文件前先读取，以便文件工具校验版本。`editFile` 除 LF/CRLF 换行差异外精确匹配原文，替换内容沿用匹配区域或文件的换行格式；多处匹配仍需补充唯一上下文或显式 `replace_all=true`，不要因匹配失败直接整文件重写。遇到 `STALE_FILE`，先重读最新内容再调整修改，不原样重试或绕过保护覆盖他人改动；shell 写入不经过文件工具的路径锁。
 - 探索：列目录用 `list`，搜内容用 `search`；核实相关原文后再下结论，不重复检查已确认且未变化的事实。
 - `Bash`：适合短时、一次性的命令，如状态查询、快速检查，等待命令结束后返回输出；内置 `git`、`rg`、`py`/`python`、`node`，不要先问是否安装。不要用 `&` 把耗时任务或服务挂在 Bash 后台。

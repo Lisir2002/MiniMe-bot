@@ -17,12 +17,22 @@ data class FileEditRequest(
     /** 相对工作区根的路径；由解析层从 /workspace/... 映射而来。 */
     val path: String,
     val edits: List<TextEdit>,
+    /** 非空表示目标在工作区外，按容器内绝对路径读写，不走宿主机文件服务。 */
+    val containerPath: String? = null,
 )
 
-/** viewImage 只接受工作区内的相对路径，OCR 由控制面执行。 */
+/**
+ * viewImage 请求：images 与 id 二选一。
+ * images 是容器内路径（工作区相对路径由解析层转成 /workspace/...），id 用于继续已有识图会话；
+ * path/question 是旧参数的兼容入口，只在不传 images/id 时生效。
+ */
 data class ImageViewRequest(
-    val path: String,
-    val question: String?,
+    val paths: List<String> = emptyList(),
+    val id: String? = null,
+    val prompt: String? = null,
+    val detail: String = "high",
+    val legacyPath: String? = null,
+    val legacyQuestion: String? = null,
 )
 
 data class ToolRequest(
@@ -44,6 +54,8 @@ data class ToolRequest(
     val filePath: String? = null,
     /** appendFile：内容是接着已有文件追加，而不是整段覆盖。 */
     val append: Boolean = false,
+    /** readFile 的起始行：结果被字节上限截断时用来算出从哪一行继续读。 */
+    val readStartLine: Int? = null,
     /** 非空时由控制面直接抓取网页，不依赖容器内的 curl。 */
     val webFetch: WebFetchRequest? = null,
     /** 非空时由控制面直接联网搜索，不依赖 App 或容器。 */

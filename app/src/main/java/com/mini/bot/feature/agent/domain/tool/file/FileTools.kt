@@ -342,3 +342,99 @@ class WriteFileTool @Inject constructor(
         const val MAX_DIFF_LINES = 2000
     }
 }
+
+/**
+ * 把内容追加到文件末尾，文件不存在时自动创建（含父目录）。
+ *
+ * 追加与覆盖写共用同一把工作区文件锁，但**不做写前版本校验**：
+ * 追加不会抹掉别人已写的内容，只要保证串行落盘即可，用严格的版本比对反而会
+ * 让「两个会话各写一段日志」这种正当场景互相拒绝。
+ */
+class AppendFileTool @Inject constructor(
+    private val fileAccess: FileAccessProvider,
+    private val fileLock: WorkspaceFileLock
+) : AgentTool() {
+    override val name = "appendFile"
+    override val description =
+        "把内容追加到文件末尾，文件不存在时自动创建（含父目录）。用于写日志或分段生成大文件，不会覆盖已有内容。"
+    override val permissionPolicy = ToolPermissionPolicy.ASK
+    override val capabilities = setOf(ToolCapability.WRITE_WORKSPACE)
+    override val parameters = mapOf(
+        "path" to ToolParameter(
+            "path",
+            ParameterType.STRING,
+            "目标文件：~/workspace/... 为项目文件；其它绝对路径（如 /etc/...、/root/...）为容器系统文件。",
+            required = true
+        ),
+        "content" to ToolParameter("content", ParameterType.STRING, "要追加的内容，换行需要自己带上。", required = true)
+    )
+
+    override fun buildPermissionRequest(
+        callId: String,
+        args: Map<String, JsonElement>,
+        argsPreview: String
+    ): PendingToolPermission {
+        val path = args["path"]?.jsonPrimitive?.contentOrNull ?: "未知文件"
+        val content = args["content"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        return PendingToolPermission(
+            id = callId,
+            toolName = name,
+            title = "确认追加内容",
+            summary = "AI 请求追加到 $path",
+            details = "字符数：${content.length}\n行数：${content.lines().size}",
+            argsPreview = argsPreview
+        )
+    }
+
+    override suspend fun executeWithContext(
+        args: Map<String, JsonElement>,
+        context: AgentContext
+    ): ToolResult {
+        val path = args["path"]?.jsonPrimitive?.contentOrNull
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
+        val key = fileAccess.toDisplayPath(path)
+        return fileLock.withLock(key) { performAppend(path, args) }
+    }
+
+    override suspend fun execute(args: Map<String, JsonElement>): ToolResult {
+        val path = args["path"]?.jsonPrimitive?.contentOrNull
+            ?: return com.minibot.tool.ToolResult.Error("缺少必需参数：path", "MISSING_PATH")
+        return performAppend(path, args)
+    }
+
+    private suspend fun performAppend(path: String, args: Map<String, JsonElement>): ToolResult =
+        withContext(Dispatchers.IO) {
+            try {
+                val content = args["content"]?.jsonPrimitive?.contentOrNull ?: ""
+                val existed = fileAccess.exists(path)
+                val existing = if (existed) fileAccess.readFile(path) else ""
+                val total = existing.length + content.length
+                if (total > MAX_TOTAL_CHARS) {
+                    return@withContext com.minibot.tool.ToolResult.Error(
+                        "追加后文件会超过 ${MAX_TOTAL_CHARS / 1024 / 1024}MB，已拒绝：请分段写或用 Bash 生成",
+                        "FILE_TOO_LARGE"
+                    )
+                }
+                fileAccess.writeFile(path, existing + content, overwrite = true)
+                FileLogger.d(TAG, "append_file 成功 path=$path (+${content.length} 字符, 合计 $total)")
+                com.minibot.tool.ToolResult.Success(
+                    JsonObject(
+                        mapOf(
+                            "path" to JsonPrimitive(fileAccess.toDisplayPath(path)),
+                            "created" to JsonPrimitive(!existed),
+                            "bytes_appended" to JsonPrimitive(content.length),
+                            "total_chars" to JsonPrimitive(total)
+                        )
+                    )
+                )
+            } catch (e: Exception) {
+                FileLogger.w(TAG, "append_file 失败: $path", e)
+                com.minibot.tool.ToolResult.Error("追加内容失败：${e.message ?: e.javaClass.simpleName}", "APPEND_FAILED")
+            }
+        }
+
+    private companion object {
+        /** 追加后的文件总字符上限：整文件内容必须进内存，超过就不该再用工具追加。 */
+        const val MAX_TOTAL_CHARS = 4 * 1024 * 1024
+    }
+}

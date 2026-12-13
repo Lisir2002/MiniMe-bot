@@ -54,9 +54,15 @@ class ToolCallParserTest {
         assertFailsWith<ToolException> {
             ToolCallParser.parse(call("fs.read", """{"path":"../../etc/passwd"}"""), turn, session)
         }
-        assertFailsWith<ToolException> {
-            ToolCallParser.parse(call("fs.write", """{"path":"/etc/passwd","content":"x"}"""), turn, session)
-        }
+    }
+
+    @Test
+    fun `container absolute path outside workspace is allowed`() {
+        // 与本地一致：容器自身文件系统可以直接读写，真正的边界是容器隔离而非路径白名单。
+        val read = ToolCallParser.parse(call("fs.read", """{"path":"/etc/passwd"}"""), turn, session)
+        assertTrue(read.command.endsWith("'/etc/passwd'"), read.command)
+        val write = ToolCallParser.parse(call("fs.write", """{"path":"/tmp/a.sh","content":"x"}"""), turn, session)
+        assertTrue(write.command.contains("'/tmp/a.sh'"), write.command)
     }
 
     @Test
@@ -143,7 +149,11 @@ class ToolCallParserTest {
             turn,
             session,
         )
-        assertTrue(request.command.contains("base64 -d >> '/workspace/log.md'"), request.command)
+        // 追加先拷原文件到临时文件，再逐块 >> 到临时文件，最后 mv 收口，不会写坏已有内容。
+        val command = request.command
+        assertTrue(command.contains("cat -- '/workspace/log.md' > '/workspace/log.md.minibot-tmp'"), command)
+        assertTrue(command.contains("base64 -d >> '/workspace/log.md.minibot-tmp'"), command)
+        assertTrue(command.contains("mv -f -- '/workspace/log.md.minibot-tmp' '/workspace/log.md'"), command)
         assertTrue(request.append)
     }
 
@@ -158,9 +168,16 @@ class ToolCallParserTest {
         assertTrue(tricky.command.contains("base64 -d"), tricky.command)
         assertTrue(!tricky.command.contains("MINIBOT_EOF"), tricky.command)
         assertTrue(!tricky.command.contains("rm -rf"), tricky.command)
+        // 40KB 现在会自动分块，不再要求模型自己拆；只有超过 4MB 才拒绝。
+        val large = ToolCallParser.parse(
+            call("fs.write", """{"path":"a.txt","content":"${"x".repeat(40_000)}"}"""),
+            turn,
+            session,
+        )
+        assertTrue(large.command.split("base64 -d").size - 1 >= 4, "应分成多块写入")
         assertFailsWith<ToolException> {
             ToolCallParser.parse(
-                call("fs.write", """{"path":"a.txt","content":"${"x".repeat(40_000)}"}"""),
+                call("fs.write", """{"path":"a.txt","content":"${"x".repeat(5 * 1024 * 1024)}"}"""),
                 turn,
                 session,
             )
@@ -237,14 +254,13 @@ class ToolCallParserTest {
     }
 
     @Test
-    fun `editFile rejects path outside workspace`() {
-        assertFailsWith<ToolException> {
-            ToolCallParser.parse(
-                call("editFile", """{"path":"/etc/passwd","edits":[{"old_string":"a","new_string":"b"}]}"""),
-                turn,
-                session,
-            )
-        }
+    fun `editFile outside workspace routes to container path`() {
+        val request = ToolCallParser.parse(
+            call("editFile", """{"path":"/etc/hosts","edits":[{"old_string":"a","new_string":"b"}]}"""),
+            turn,
+            session,
+        )
+        assertEquals("/etc/hosts", request.fileEdit?.containerPath)
     }
 
     @Test
@@ -269,7 +285,7 @@ class ToolCallParserTest {
         assertTrue(request.command.contains("if [ -e '/workspace/a.txt' ]"))
         assertTrue(request.command.contains("exit 17"))
         assertTrue(request.command.contains("Wrote %s (%s bytes)"))
-        assertTrue(request.command.contains("'/workspace/a.txt' 1; fi"))
+        assertTrue(request.command.contains("mv -f -- '/workspace/a.txt.minibot-tmp' '/workspace/a.txt'"))
     }
 
     @Test
@@ -385,5 +401,56 @@ class ToolCallParserTest {
         assertFailsWith<ToolException> {
             ToolCallParser.parse(call("terminal", """{"action":"sleep"}"""), turn, session)
         }
+    }
+
+    @Test
+    fun `viewImage takes local parameter names`() {
+        val multiple = ToolCallParser.parse(
+            call("viewImage", """{"images":["a.png","/tmp/shot.jpg"],"prompt":"看报错","detail":"original"}""" ),
+            turn,
+            session,
+        )
+        assertEquals(listOf("/workspace/a.png", "/tmp/shot.jpg"), multiple.imageView?.paths)
+        assertEquals("看报错", multiple.imageView?.prompt)
+        assertEquals("original", multiple.imageView?.detail)
+
+        val followUp = ToolCallParser.parse(
+            call("viewImage", """{"id":"ab12cd34","prompt":"第二张里的数字是多少"}"""),
+            turn,
+            session,
+        )
+        assertEquals("ab12cd34", followUp.imageView?.id)
+        assertEquals(emptyList<String>(), followUp.imageView?.paths)
+
+        // images 与 id 同时给是歧义用法，直接报错；空 images + id 是正常的追问。
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(call("viewImage", """{"images":["a.png"],"id":"x"}"""), turn, session)
+        }
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(
+                call("viewImage", """{"images":["a.png","b.png","c.png","d.png","e.png","f.png"]}"""),
+                turn,
+                session,
+            )
+        }
+        assertFailsWith<ToolException> {
+            ToolCallParser.parse(call("viewImage", """{}"""), turn, session)
+        }
+    }
+
+    @Test
+    fun `generateImage accepts quality and background`() {
+        val image = ToolCallParser.parse(
+            call(
+                "generateImage",
+                """{"prompt":"贴纸","n":3,"quality":"hd","background":"transparent","moderation":"strict"}""",
+            ),
+            turn,
+            session,
+        )
+        assertEquals("hd", image.generateImage?.quality)
+        assertEquals("transparent", image.generateImage?.background)
+        assertEquals("strict", image.generateImage?.moderation)
+        assertEquals(3, image.generateImage?.n)
     }
 }
