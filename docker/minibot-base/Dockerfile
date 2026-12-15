@@ -43,7 +43,8 @@ RUN apt-get update \
     && (id -u minibot >/dev/null 2>&1 || useradd -u 1000 -m -s /bin/sh minibot)
 
 FROM ubuntu:24.04 AS base-ubuntu
-# ports.ubuntu.com 在 arm64 模拟下偶发超时，重试几次比整档失败更划算。
+# ubuntu 官方镜像自带占用 UID 1000 的 ubuntu 用户，直接 useradd -u 1000 会因 UID 冲突失败；
+# 这里把既有用户改名复用，保证宿主侧仍按 1000:1000 挂卷。
 RUN apt-get -o Acquire::Retries=5 update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -58,7 +59,10 @@ RUN apt-get -o Acquire::Retries=5 update \
         tzdata \
         unzip \
     && rm -rf /var/lib/apt/lists/* \
-    && (id -u minibot >/dev/null 2>&1 || useradd -u 1000 -m -s /bin/sh minibot)
+    && (id -u minibot >/dev/null 2>&1 \
+        || { old=$(getent passwd 1000 | cut -d: -f1); \
+             usermod -l minibot -d /home/minibot -m "$old" \
+             && groupmod -n minibot "$old"; })
 
 FROM base-${DISTRO}
 
