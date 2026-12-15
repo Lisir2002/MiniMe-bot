@@ -43,7 +43,8 @@ RUN apt-get update \
     && (id -u minibot >/dev/null 2>&1 || useradd -u 1000 -m -s /bin/sh minibot)
 
 FROM ubuntu:24.04 AS base-ubuntu
-RUN apt-get update \
+# ports.ubuntu.com 在 arm64 模拟下偶发超时，重试几次比整档失败更划算。
+RUN apt-get -o Acquire::Retries=5 update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
