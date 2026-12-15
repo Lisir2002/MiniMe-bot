@@ -57,12 +57,14 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
+      # 镜像仓库 minibot-base 是手工推上来的老包，仓库自带的 GITHUB_TOKEN 没有它的写权限，
+      # 因此优先用 CR_PAT（拥有 write:packages）；配了就能自动出图，没配就退回默认令牌。
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ secrets.CR_PAT && 'Lisir2002' || github.actor }}
+          password: ${{ secrets.CR_PAT || secrets.GITHUB_TOKEN }}
 
       # 同一档镜像同时出 amd64 与 arm64，标签沿用既有的 <distro>-<arch> 约定，
       # 控制面的 DeploymentCatalog 直接按这套标签挑镜像，不需要改配置。
