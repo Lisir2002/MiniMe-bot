@@ -215,6 +215,27 @@ fun main(args: Array<String>) {
         rootFiles = rootFiles,
         dataDir = config.dataDir,
     )
+    // 云端插件：包解到 profile 卷的 .minibot/plugins，进程跑在用户容器里，
+    // 因此插件的文件、命令、联网都发生在容器内，与本地容器同一套语义。
+    val cloudPluginStore = com.minibot.control.plugin.CloudPluginStore(
+        database.dataSource,
+        SecretVault(masterKey),
+    )
+    val cloudPlugins = com.minibot.control.plugin.CloudPluginService(
+        engine = dockerEngine,
+        containers = containerManager,
+        volumes = volumeManager,
+        store = cloudPluginStore,
+        host = com.minibot.control.plugin.CloudPluginHost(
+            containers = containerManager,
+            engine = dockerEngine,
+            rootFiles = rootFiles,
+            store = cloudPluginStore,
+            serverName = config.serverName,
+            version = BuildInfo.VERSION,
+        ),
+        serverVersion = BuildInfo.VERSION,
+    )
     val toolExecutor = DockerToolExecutor(
         engine = dockerEngine,
         containers = containerManager,
@@ -237,6 +258,7 @@ fun main(args: Array<String>) {
         permissions = permissionEvaluator,
         visionService = visionService,
         rootFiles = rootFiles,
+        plugins = cloudPlugins,
     )
     val contextCompactor = com.minibot.control.session.CloudContextCompactor(
         store = sessionStore,
@@ -263,6 +285,7 @@ fun main(args: Array<String>) {
             compactor = contextCompactor,
             prompts = cloudPromptService,
             agentDefinitions = cloudAgents,
+            plugins = cloudPlugins,
         ),
         // 并发上限不写死：按当前可用内存与排队中最贵的容器档位现算，见 TurnCapacityPlanner。
         containerMemoryMb = { profileId ->
@@ -319,6 +342,7 @@ fun main(args: Array<String>) {
             runCatching { approvalService.close() }
             runCatching { lifecycleReaper.close() }
             runCatching { turnScheduler.close() }
+            runCatching { cloudPlugins.stopAll() }
             runCatching { dockerEngine.close() }
             database.close()
         },
@@ -353,6 +377,7 @@ fun main(args: Array<String>) {
             promptStore = cloudPromptStore,
             ingressService = ingressService,
             permissions = permissionService,
+            plugins = cloudPlugins,
         )
     }.start(wait = true)
 }

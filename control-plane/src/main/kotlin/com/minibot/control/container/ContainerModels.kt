@@ -220,4 +220,18 @@ interface DockerEngine {
         onOutput: (stream: String, chunk: ByteArray) -> Unit,
         user: String? = null,
     ): InteractiveExec
+
+    /**
+     * 打开长期 stdio 进程（插件运行时）：命令直接 exec，不经 shell；stdin/stdout 都是活管道。
+     * 不支持的实现直接抛异常，插件子系统会把"引擎不支持"讲清楚，而不是静默失败。
+     */
+    fun openStdioProcess(
+        containerId: String,
+        command: List<String>,
+        environment: Map<String, String> = emptyMap(),
+        cwd: String? = null,
+        user: String? = null,
+        onStdout: (ByteArray) -> Unit,
+        onStderr: (ByteArray) -> Unit,
+    ): StdioProcess = throw UnsupportedOperationException("stdio exec is not supported by this engine")
 }

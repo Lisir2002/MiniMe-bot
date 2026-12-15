@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.minibot"
-version = "0.8.12"
+version = "0.8.13"
 
 java {
     sourceCompatibility = JavaVersion.VERSION_11

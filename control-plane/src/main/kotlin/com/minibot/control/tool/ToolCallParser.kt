@@ -24,6 +24,9 @@ import kotlinx.serialization.json.jsonPrimitive
 object ToolCallParser {
     private val json = Json { ignoreUnknownKeys = true }
     private const val WORKSPACE = "/workspace"
+    /** 插件工具统一前缀，与本地容器及插件 SDK 的命名保持一致。 */
+    private const val PLUGIN_TOOL_PREFIX = "plugin__"
+    private const val PLUGIN_TOOL_TIMEOUT_MS = 120_000L
     private const val MAX_READ_LINES = 2000
     /** 单块上限：一条命令里塞这么多 base64，容器内 sh 仍然稳定。 */
     private const val MAX_WRITE_BYTES = 12_000
@@ -42,6 +45,25 @@ object ToolCallParser {
     )
 
     fun parse(call: ModelToolCall, turn: TurnRecord, session: SessionRecord): ToolRequest {
+        // 插件工具名不在内置工具表里，先按前缀分流，参数原样交给插件。
+        if (call.name.startsWith(PLUGIN_TOOL_PREFIX)) {
+            val arguments = runCatching { json.parseToJsonElement(call.arguments).jsonObject }.getOrNull()
+                ?: throw ToolException("invalid_arguments", "Tool arguments must be a JSON object")
+            return request(
+                call = call,
+                canonical = call.name,
+                turn = turn,
+                session = session,
+                command = "plugin:${call.name}",
+                cwd = null,
+                timeoutMs = PLUGIN_TOOL_TIMEOUT_MS,
+            ).copy(
+                pluginTool = com.minibot.control.tool.PluginToolRequest(
+                    name = call.name,
+                    arguments = arguments,
+                ),
+            )
+        }
         val canonical = CloudToolNames.canonical(call.name)
             ?: throw ToolException("unsupported_tool", "Unsupported tool: ${call.name}")
         val arguments = runCatching { json.parseToJsonElement(call.arguments).jsonObject }.getOrNull()

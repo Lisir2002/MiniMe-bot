@@ -59,6 +59,8 @@ class RealTurnExecutor(
     private val prompts: CloudPromptService = CloudPromptService(),
     /** 子代理定义目录：决定子代理能用哪些工具、以什么身份运行。 */
     private val agentDefinitions: com.minibot.control.subagent.CloudAgentDefinitionService? = null,
+    /** 云端插件：用户装的插件工具要出现在模型可见的工具面里。 */
+    private val plugins: com.minibot.control.plugin.CloudPluginService? = null,
 ) : TurnExecutor {
     private val json = Json { ignoreUnknownKeys = true }
     private val logger = LoggerFactory.getLogger(RealTurnExecutor::class.java)
@@ -106,7 +108,16 @@ class RealTurnExecutor(
         // 子代理定义的白名单在这里落到模型可见的工具定义上；执行层还会再挡一次越权调用。
         val agentDefinition = agentDefinitions?.definitionOf(session)
         val allowedTools = agentDefinition?.filterTools(ToolCatalog.specNames())?.toSet()
-        val toolDefinitions = if (tools != null) ToolCatalog.definitions(session, allowedTools) else emptyList()
+        val pluginTools = plugins?.let { service ->
+            runCatching { service.definitions(session.profileId) }
+                .onFailure { logger.warn("读取插件工具定义失败 profile={}", session.profileId, it) }
+                .getOrDefault(emptyList())
+        }.orEmpty()
+        val toolDefinitions = if (tools != null) {
+            ToolCatalog.definitions(session, allowedTools, pluginTools)
+        } else {
+            emptyList()
+        }
         val conversation = buildHistory(session, binding.definition.contextWindow, vision).toMutableList()
 
         if (isCompressCommand(session)) {

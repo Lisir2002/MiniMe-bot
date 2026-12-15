@@ -88,6 +88,19 @@ data class ToolRequest(
     val skillSource: String? = null,
     /** 非空时由 App 内置 WebView 执行浏览器动作。 */
     val browser: BrowserActionRequest? = null,
+    /** 非空时调用用户安装的插件工具。 */
+    val pluginTool: PluginToolRequest? = null,
+)
+
+/**
+ * 插件工具调用：只带模型给的参数，插件与工具身份由工具名反解（plugin__<插件>__<工具>），
+ * 与本地容器同一套命名，因此同一段提示词在两端都成立。
+ */
+data class PluginToolRequest(
+    val name: String,
+    val arguments: kotlinx.serialization.json.JsonObject,
+    val pluginId: String = "",
+    val toolId: String = "",
 )
 
 data class ToolResult(

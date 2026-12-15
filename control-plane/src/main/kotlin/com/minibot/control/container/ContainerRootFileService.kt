@@ -145,13 +145,23 @@ class ContainerRootFileService(
     }
 
     fun write(profileId: String, path: String, request: WriteFileRequest) {
+        writeBytes(profileId, path, request.content.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    /** 按原始字节写入；插件宿主 API 的 writeBinary 走这里，避免二进制被文本编码毁掉。 */
+    fun writeBytes(profileId: String, path: String, bytes: ByteArray, append: Boolean = false) {
         val target = normalize(path)
         val parent = target.substringBeforeLast('/', "/").ifBlank { "/" }
-        val encoded = Base64.getEncoder().encodeToString(request.content.toByteArray(StandardCharsets.UTF_8))
+        if (bytes.isEmpty() && append) {
+            exec(profileId, "mkdir -p -- ${quote(parent)}; touch -- ${quote(target)}", "write_failed", 30_000L)
+            return
+        }
+        val encoded = Base64.getEncoder().encodeToString(bytes)
+        val redirect = if (append) ">>" else ">"
         val script = """
             mkdir -p -- ${quote(parent)}
             if [ -e ${quote(target)} ] && [ ! -w ${quote(target)} ]; then exit 6; fi
-            printf '%s' ${quote(encoded)} | base64 -d > ${quote(target)}
+            printf '%s' ${quote(encoded)} | base64 -d $redirect ${quote(target)}
         """.trimIndent()
         exec(profileId, script, "write_failed", 30_000L)
     }

@@ -65,6 +65,8 @@ class DockerToolExecutor(
     private val agentDefinitions: com.minibot.control.subagent.CloudAgentDefinitionService? = null,
     /** 授权规则：工作区/全局 permissions.json 的读取与判定，命中放行就不再弹审批。 */
     private val permissions: com.minibot.control.permission.ToolPermissionEvaluator? = null,
+    /** 插件运行时：plugin__ 前缀的工具交给用户容器里的插件进程执行。 */
+    private val plugins: com.minibot.control.plugin.CloudPluginService? = null,
 ) : ToolExecutor {
     /** 因审批超时被跳过的命令：key 含轮次，值记录时间，过期后自然失效。 */
     private val skippedApprovals = ConcurrentHashMap<String, Long>()
@@ -176,6 +178,12 @@ class DockerToolExecutor(
             }
         }
         val baseRisk = if (
+            // 插件工具的行为由插件自己决定，宿主看不到它做什么，默认按"需要人看一眼"处理，
+            // 用户选"始终允许"后由授权规则记住，后续同类调用不再弹窗。
+            request.pluginTool != null
+        ) {
+            ToolRisk.CONFIRM
+        } else if (
             (canonical == ToolPolicy.MEMORY && request.memory?.action in setOf("read", "list")) ||
             (canonical == ToolPolicy.TASK && request.subagent?.action in setOf("read", "list", "send")) ||
             canonical == ToolPolicy.MESSAGE_PARENT ||
@@ -417,6 +425,10 @@ class DockerToolExecutor(
 
         if (request.webFetch != null) {
             return executeWebFetch(turn, session, request, startedAt)
+        }
+
+        if (request.pluginTool != null) {
+            return executePluginTool(turn, session, request, startedAt)
         }
 
         if (request.fileEdit != null) {
@@ -1190,6 +1202,49 @@ class DockerToolExecutor(
         }
     }
 
+    /**
+     * 插件工具执行：进程与工具调用都在用户容器里完成，宿主只负责转发与事件记录。
+     * 审批在调用之前已经走过同一条链路，这里只处理执行结果。
+     */
+    private suspend fun executePluginTool(
+        turn: TurnRecord,
+        session: SessionRecord,
+        request: ToolRequest,
+        startedAt: Long,
+    ): ToolResult {
+        val call = request.pluginTool ?: return failedResult(request.callId, startedAt, "invalid_arguments")
+        val service = plugins ?: return failedResult(request.callId, startedAt, "plugin_runtime_unavailable")
+        val outcome = service.invoke(
+            profileId = session.profileId,
+            workspacePath = session.workspacePath,
+            toolName = call.name,
+            arguments = call.arguments,
+            timeoutMs = request.timeoutMs,
+        )
+        val result = if (outcome.failed) {
+            failedResult(request.callId, startedAt, outcome.errorCode ?: "plugin_tool_failed")
+                .copy(stderrPreview = outcome.text, stdoutPreview = outcome.text)
+        } else {
+            ToolResult(
+                callId = request.callId,
+                exitCode = 0,
+                durationMs = System.currentTimeMillis() - startedAt,
+                stdoutPreview = outcome.text,
+                stderrPreview = "",
+                truncated = false,
+                outputRef = null,
+            )
+        }
+        events.append(
+            sessionId = session.id,
+            turnId = turn.id,
+            messageId = null,
+            type = if (outcome.failed) "tool.failed" else "tool.completed",
+            payloadJson = if (outcome.failed) failurePayload(request, result) else resultPayload(request, result),
+        )
+        return result
+    }
+
     private suspend fun executeFileEdit(
         turn: TurnRecord,
         session: SessionRecord,
@@ -1306,6 +1361,13 @@ class DockerToolExecutor(
     }
 
     private fun validate(request: ToolRequest, session: SessionRecord) {
+        if (request.pluginTool != null) {
+            // 插件工具的参数结构由插件自己校验，宿主只保证超时在合法区间。
+            if (request.timeoutMs !in 1_000L..1_800_000L) {
+                throw ToolException("invalid_timeout", "timeoutMs must be between 1 and 1800 seconds")
+            }
+            return
+        }
         val canonical = CloudToolNames.canonical(request.tool) ?: request.tool
         if (canonical !in SUPPORTED_TOOLS) {
             throw ToolException("unsupported_tool", "Unsupported tool: ${request.tool}")

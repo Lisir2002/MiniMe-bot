@@ -553,16 +553,22 @@ object ToolCatalog {
      * [allowedTools] 不为 null 时按子代理定义的裁剪结果过滤：模型看不到的工具，
      * 执行层也会再挡一次（见 DockerToolExecutor），避免模型凭历史记忆直接调用。
      */
-    fun definitions(session: SessionRecord?, allowedTools: Set<String>? = null): List<ModelToolDefinition> {
+    fun definitions(
+        session: SessionRecord?,
+        allowedTools: Set<String>? = null,
+        /** 内置工具之外的定义，例如用户装的插件工具；白名单同样作用于它们。 */
+        extra: List<ModelToolDefinition> = emptyList(),
+    ): List<ModelToolDefinition> {
         val specs = specs(session)
         val effective = if (allowedTools == null) specs else specs.filter { it.name in allowedTools }
+        val extraEffective = if (allowedTools == null) extra else extra.filter { it.name in allowedTools }
         return effective.map { spec ->
             ModelToolDefinition(
                 name = spec.name,
                 description = spec.description,
                 parametersJson = spec.toJsonString(),
             )
-        }
+        } + extraEffective
     }
 
     /** 全部工具名，供子代理定义做白名单裁剪。 */

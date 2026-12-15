@@ -1,0 +1,82 @@
+name: Build Workspace Base Image
+
+# 工作区基础镜像的唯一构建入口。
+# 之前镜像是服务器上手工 build 的，仓库里查不到它装了什么；改成这里统一出图以后，
+# 镜像内容与代码一起审查，插件运行时（node/python/git/curl）也随之固定下来。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docker/minibot-base/**'
+      - '.github/workflows/container-base.yml'
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: '只构建某一档（alpine/debian/ubuntu），留空构建全部'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: container-base-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - id: set
+        run: |
+          set -e
+          requested="${{ github.event.inputs.distro }}"
+          if [ -n "$requested" ]; then
+            matrix=$(printf '["%s"]' "$requested")
+          else
+            matrix='["alpine","debian","ubuntu"]'
+          fi
+          echo "matrix={\"distro\":$matrix}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 同一档镜像同时出 amd64 与 arm64，标签沿用既有的 <distro>-<arch> 约定，
+      # 控制面的 DeploymentCatalog 直接按这套标签挑镜像，不需要改配置。
+      - name: Build and push ${{ matrix.distro }}
+        uses: docker/build-push-action@v6
+        with:
+          context: docker/minibot-base
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            DISTRO=${{ matrix.distro }}
+          push: true
+          tags: |
+            ghcr.io/lisir2002/minibot-base:${{ matrix.distro }}-amd64
+            ghcr.io/lisir2002/minibot-base:${{ matrix.distro }}-arm64
+          labels: |
+            org.opencontainers.image.source=https://github.com/Lisir2002/MiniMe-bot
+            org.opencontainers.image.revision=${{ github.sha }}

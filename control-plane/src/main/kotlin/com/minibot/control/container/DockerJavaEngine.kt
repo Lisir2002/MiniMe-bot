@@ -251,6 +251,20 @@ class DockerJavaEngine(
         throw DockerEngineException("Failed to open interactive exec in $containerId", error)
     }
 
+    override fun openStdioProcess(
+        containerId: String,
+        command: List<String>,
+        environment: Map<String, String>,
+        cwd: String?,
+        user: String?,
+        onStdout: (ByteArray) -> Unit,
+        onStderr: (ByteArray) -> Unit,
+    ): StdioProcess = try {
+        client.openStdioProcess(containerId, command, environment, cwd, user, onStdout, onStderr)
+    } catch (error: Exception) {
+        throw DockerEngineException("Failed to open stdio process in $containerId", error)
+    }
+
     override fun close() {
         client.close()
     }
